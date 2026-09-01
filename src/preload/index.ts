@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { clipboard, contextBridge, ipcRenderer } from 'electron'
 import type {
   AiSettings,
   ChatMessage,
@@ -53,6 +53,14 @@ const api = {
   files: {
     saveText: (defaultFileName: string, content: string): Promise<boolean> =>
       ipcRenderer.invoke('files:saveText', defaultFileName, content)
+  },
+  clipboard: {
+    // Uses Electron's native clipboard module (synchronous, no permission
+    // prompt) rather than navigator.clipboard, which Electron doesn't grant
+    // read access to by default — this is the reliable path for terminal
+    // copy/paste.
+    writeText: (text: string): void => clipboard.writeText(text),
+    readText: (): string => clipboard.readText()
   }
 }
 

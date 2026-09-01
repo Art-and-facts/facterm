@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react'
-import { AlertTriangle, Download, Loader2, Network, Radar } from 'lucide-react'
+import { AlertTriangle, Download, Loader2, Network, Radar, Zap } from 'lucide-react'
 import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
 import { Button } from '@renderer/components/ui/button'
 import { cn } from '@renderer/lib/utils'
 import type { DeviceAnalysis, InterfaceStatus } from '../../../shared/types'
+
+export type AnalysisSource = 'ai' | 'local'
 
 interface DeviceAnalysisPanelProps {
   open: boolean
@@ -11,10 +13,11 @@ interface DeviceAnalysisPanelProps {
   loading: boolean
   error: string | null
   analysis: DeviceAnalysis | null
+  source: AnalysisSource
 }
 
 const STATUS_STYLES: Record<InterfaceStatus, string> = {
-  up: 'bg-primary/15 text-primary',
+  up: 'bg-success/15 text-success',
   down: 'bg-destructive/15 text-destructive',
   'admin-down': 'bg-muted text-muted-foreground',
   unknown: 'bg-muted text-muted-foreground'
@@ -25,7 +28,8 @@ export default function DeviceAnalysisPanel({
   onOpenChange,
   loading,
   error,
-  analysis
+  analysis,
+  source
 }: DeviceAnalysisPanelProps): React.JSX.Element {
   const [exporting, setExporting] = useState(false)
 
@@ -45,7 +49,17 @@ export default function DeviceAnalysisPanel({
       <DialogContent className="max-w-3xl">
         <div className="mb-3 flex items-center justify-between">
           <DialogTitle className="flex items-center gap-2 text-sm font-semibold">
-            <Radar className="h-4 w-4 text-primary" /> Device Analysis
+            {source === 'local' ? (
+              <Zap className="h-4 w-4 text-primary" />
+            ) : (
+              <Radar className="h-4 w-4 text-primary" />
+            )}
+            Device Analysis
+            {!loading && analysis && (
+              <span className="rounded-full border border-border px-2 py-0.5 font-mono text-[10px] font-normal uppercase tracking-wide text-muted-foreground">
+                {source === 'local' ? 'Quick scan' : 'AI'}
+              </span>
+            )}
           </DialogTitle>
           {analysis && (
             <Button size="sm" variant="outline" onClick={handleExportJson} disabled={exporting}>
@@ -79,7 +93,7 @@ export default function DeviceAnalysisPanel({
 
             {analysis.interfaces.length > 0 && (
               <section>
-                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="mb-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
                   Interfaces
                 </h3>
                 <div className="overflow-hidden rounded-lg border border-border">
@@ -121,7 +135,7 @@ export default function DeviceAnalysisPanel({
             )}
 
             <section>
-              <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <h3 className="mb-2 flex items-center gap-1.5 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
                 <Network className="h-3.5 w-3.5" /> Neighbor topology
               </h3>
               {analysis.neighbors.length > 0 ? (
@@ -135,7 +149,7 @@ export default function DeviceAnalysisPanel({
 
             {analysis.notes.length > 0 && (
               <section>
-                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="mb-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
                   Notes
                 </h3>
                 <ul className="list-inside list-disc space-y-1 text-xs text-foreground">
@@ -156,7 +170,7 @@ function Badge({ label, value }: { label: string; value: string }): React.JSX.El
   return (
     <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-accent px-2.5 py-1 text-xs">
       <span className="text-muted-foreground">{label}</span>
-      <span className="font-medium">{value}</span>
+      <span className="font-mono font-medium">{value}</span>
     </span>
   )
 }
@@ -196,7 +210,7 @@ function NeighborDiagram({
               x={(centerX + n.x) / 2}
               y={(centerY + n.y) / 2 - 6}
               textAnchor="middle"
-              className="fill-muted-foreground"
+              className="fill-muted-foreground font-mono"
               fontSize={9}
             >
               {n.localPort || '?'} ↔ {n.remotePort || '?'}
@@ -206,16 +220,16 @@ function NeighborDiagram({
 
         {nodes.map((n, i) => (
           <g key={`node-${i}`} transform={`translate(${n.x}, ${n.y})`}>
-            <rect x={-60} y={-16} width={120} height={32} rx={8} className="fill-card stroke-border" strokeWidth={1} />
-            <text textAnchor="middle" dy={4} fontSize={10} className="fill-foreground" fontWeight={500}>
+            <rect x={-60} y={-16} width={120} height={32} rx={4} className="fill-card stroke-border" strokeWidth={1} />
+            <text textAnchor="middle" dy={4} fontSize={10} className="fill-foreground font-mono" fontWeight={500}>
               {truncate(n.remoteDevice, 18)}
             </text>
           </g>
         ))}
 
         <g transform={`translate(${centerX}, ${centerY})`}>
-          <rect x={-70} y={-20} width={140} height={40} rx={10} className="fill-primary" />
-          <text textAnchor="middle" dy={5} fontSize={11} fontWeight={600} className="fill-primary-foreground">
+          <rect x={-70} y={-20} width={140} height={40} rx={6} className="fill-primary" />
+          <text textAnchor="middle" dy={5} fontSize={11} fontWeight={600} className="fill-primary-foreground font-mono">
             {truncate(hostname === 'unknown' ? 'This device' : hostname, 20)}
           </text>
         </g>

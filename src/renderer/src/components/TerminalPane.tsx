@@ -20,6 +20,8 @@ export interface TerminalPaneHandle {
   findPrevious: (term: string) => void
   clear: () => void
   focus: () => void
+  /** Types text at the current prompt without pressing Enter — the human still decides whether to run it. */
+  write: (data: string) => void
 }
 
 interface TerminalPaneProps {
@@ -28,24 +30,28 @@ interface TerminalPaneProps {
   onStatusChange: (id: string, status: SessionStatus, error?: string) => void
 }
 
+// The terminal glass always renders dark — amber phosphor on graphite,
+// echoing VT220/IBM 3278 terminals — regardless of the app's light/dark
+// theme. ANSI green/red/yellow keep their real signal meaning (up/down/
+// warning) rather than being overridden by the brand color.
 const XTERM_THEME = {
-  background: '#0f1219',
-  foreground: '#e6e9ef',
-  cursor: '#2dd4a7',
-  cursorAccent: '#0f1219',
-  selectionBackground: '#2dd4a740',
-  black: '#1a1e27',
-  red: '#f16d75',
-  green: '#2dd4a7',
-  yellow: '#e8c56a',
+  background: '#0a0c0f',
+  foreground: '#ece8e1',
+  cursor: '#f2a93b',
+  cursorAccent: '#0a0c0f',
+  selectionBackground: '#f2a93b33',
+  black: '#1a1c22',
+  red: '#f1584f',
+  green: '#35d08d',
+  yellow: '#f2a93b',
   blue: '#6fa8ff',
   magenta: '#c893ff',
   cyan: '#5fd9d1',
-  white: '#e6e9ef',
-  brightBlack: '#4b5261',
-  brightRed: '#ff8b92',
-  brightGreen: '#5fe8c4',
-  brightYellow: '#f5d98a',
+  white: '#ece8e1',
+  brightBlack: '#5b6270',
+  brightRed: '#ff8b86',
+  brightGreen: '#5fe8ac',
+  brightYellow: '#ffc766',
   brightBlue: '#8fbeff',
   brightMagenta: '#dab3ff',
   brightCyan: '#8be8e1',
@@ -67,7 +73,10 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
     findNext: (term: string) => searchAddonRef.current?.findNext(term),
     findPrevious: (term: string) => searchAddonRef.current?.findPrevious(term),
     clear: () => xtermRef.current?.clear(),
-    focus: () => xtermRef.current?.focus()
+    focus: () => xtermRef.current?.focus(),
+    write: (data: string) => {
+      if (sessionIdRef.current) window.api.terminal.write(sessionIdRef.current, data)
+    }
   }))
 
   // Mount xterm.js and open the underlying session exactly once for this tab's lifetime.
@@ -80,8 +89,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
     const term = new XTerm({
       cursorBlink: true,
       cursorStyle: 'bar',
-      fontFamily:
-        '"JetBrains Mono", "Fira Code", Menlo, Consolas, "SFMono-Regular", monospace',
+      fontFamily: '"IBM Plex Mono", Menlo, Consolas, "SFMono-Regular", monospace',
       fontSize: 13.5,
       lineHeight: 1.35,
       letterSpacing: 0.2,
@@ -103,6 +111,33 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
     fitAddonRef.current = fitAddon
     searchAddonRef.current = searchAddon
 
+    // Cmd+C / Ctrl+Shift+C copies the selection instead of being sent to
+    // the shell as ^C; Cmd+V / Ctrl+Shift+V pastes from the system
+    // clipboard. Routed through Electron's native clipboard (via preload)
+    // rather than navigator.clipboard, which needs a permission prompt
+    // Electron doesn't grant by default.
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== 'keydown') return true
+      const isMac = navigator.platform.toUpperCase().includes('MAC')
+      const copyChord = isMac
+        ? event.metaKey && !event.shiftKey && event.key === 'c'
+        : event.ctrlKey && event.shiftKey && event.key === 'C'
+      const pasteChord = isMac
+        ? event.metaKey && !event.shiftKey && event.key === 'v'
+        : event.ctrlKey && event.shiftKey && event.key === 'V'
+
+      if (copyChord && term.hasSelection()) {
+        window.api.clipboard.writeText(term.getSelection())
+        return false
+      }
+      if (pasteChord) {
+        const text = window.api.clipboard.readText()
+        if (text && sessionIdRef.current) window.api.terminal.write(sessionIdRef.current, text)
+        return false
+      }
+      return true
+    })
+
     const resizeObserver = new ResizeObserver(() => {
       fitAddon.fit()
       if (sessionIdRef.current) {
@@ -110,6 +145,8 @@ const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function 
       }
     })
     resizeObserver.observe(containerRef.current)
+
+    document.fonts.ready.then(() => fitAddon.fit()).catch(() => {})
 
     async function start(): Promise<void> {
       onStatusChange(session.id, 'connecting')
