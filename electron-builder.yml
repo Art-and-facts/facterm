@@ -1,0 +1,25 @@
+appId: com.netpet.app
+productName: NetPet
+directories:
+  buildResources: resources
+files:
+  - '!**/.vscode/*'
+  - '!src/*'
+  - '!electron.vite.config.{js,ts,mjs,cjs}'
+  - '!{.eslintignore,.eslintrc.cjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
+asarUnpack:
+  - resources/**
+extraResources:
+  - from: resources/icon.png
+    to: icon.png
+win:
+  icon: resources/icon.ico
+  target: nsis
+mac:
+  icon: resources/icon.png
+  target: dmg
+linux:
+  icon: resources/icon.png
+  target: AppImage
+  category: Network
+npmRebuild: true
