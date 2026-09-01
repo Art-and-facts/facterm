@@ -4,21 +4,75 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+  Design system: "amber phosphor". The accent color and the terminal's own
+  glow are drawn from amber-phosphor CRT terminals (VT220, IBM 3278) and
+  the green / amber / red indicator language of real network hardware —
+  not a generic SaaS teal. Dark is the primary mode (an ops-room screen);
+  light is a clean control-panel surface with the same amber running
+  through it, recalibrated for contrast on paper-white.
+*/
 @layer base {
   :root {
-    --background: 222 20% 9%;
-    --foreground: 210 20% 92%;
-    --card: 222 18% 12%;
-    --card-foreground: 210 20% 92%;
-    --border: 220 14% 20%;
-    --sidebar: 222 22% 8%;
-    --primary: 158 64% 45%;
-    --primary-foreground: 222 20% 9%;
-    --muted: 220 14% 20%;
-    --muted-foreground: 215 14% 65%;
-    --accent: 220 14% 16%;
-    --destructive: 0 72% 51%;
-    --radius: 0.5rem;
+    --background: 216 18% 5%;
+    --foreground: 39 22% 90%;
+    --card: 216 19% 11%;
+    --card-foreground: 39 22% 90%;
+    --border: 217 15% 17%;
+    --sidebar: 217 20% 8%;
+    --primary: 36 88% 59%;
+    --primary-foreground: 36 9% 6%;
+    --success: 154 62% 51%;
+    --success-foreground: 154 9% 6%;
+    --muted: 218 18% 14%;
+    --muted-foreground: 222 10% 61%;
+    --accent: 218 18% 14%;
+    --destructive: 3 85% 63%;
+    --radius: 0.375rem;
+
+    --font-display: 'Space Grotesk', system-ui, sans-serif;
+    --font-sans: 'IBM Plex Sans', system-ui, sans-serif;
+    --font-mono: 'IBM Plex Mono', Menlo, Consolas, 'SFMono-Regular', monospace;
+  }
+
+  /* Three theme states, same convention used across the app: an explicit
+     choice (data-theme) always wins; with no explicit choice, the OS
+     preference decides; the plain :root values above are the dark default
+     when neither applies. */
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme='dark']) {
+      --background: 220 16% 96%;
+      --foreground: 218 17% 9%;
+      --card: 0 0% 100%;
+      --card-foreground: 218 17% 9%;
+      --border: 218 15% 85%;
+      --sidebar: 217 20% 92%;
+      --primary: 33 89% 38%;
+      --primary-foreground: 0 0% 100%;
+      --success: 155 84% 34%;
+      --success-foreground: 0 0% 100%;
+      --muted: 219 15% 93%;
+      --muted-foreground: 220 10% 40%;
+      --accent: 219 15% 93%;
+      --destructive: 3 62% 45%;
+    }
+  }
+
+  :root[data-theme='light'] {
+    --background: 220 16% 96%;
+    --foreground: 218 17% 9%;
+    --card: 0 0% 100%;
+    --card-foreground: 218 17% 9%;
+    --border: 218 15% 85%;
+    --sidebar: 217 20% 92%;
+    --primary: 33 89% 38%;
+    --primary-foreground: 0 0% 100%;
+    --success: 155 84% 34%;
+    --success-foreground: 0 0% 100%;
+    --muted: 219 15% 93%;
+    --muted-foreground: 220 10% 40%;
+    --accent: 219 15% 93%;
+    --destructive: 3 62% 45%;
   }
 }
 
@@ -33,6 +87,21 @@
   }
   body {
     @apply bg-background text-foreground antialiased;
+    font-family: var(--font-sans);
+  }
+  ::selection {
+    background-color: hsl(var(--primary) / 0.28);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -55,9 +124,60 @@
   background-clip: padding-box;
 }
 
+/* The terminal glass always stays dark, like a lit screen in a room of any
+   brightness — the one part of the UI that doesn't follow the app theme. */
 .xterm .xterm-viewport {
   background-color: transparent !important;
 }
 .xterm-screen {
   padding-top: 2px;
+}
+
+/*
+  Signal LEDs — the app's signature motif. Session/interface status reads as
+  a real backlit indicator (radial gradient + soft bloom) rather than a flat
+  dot, echoing the link/activity lights on network hardware. The glow is
+  intentionally softer in light mode, where a hardware-strength bloom would
+  look like a rendering glitch rather than a light source.
+*/
+.led {
+  position: relative;
+  display: inline-block;
+  border-radius: 999px;
+}
+.led-amber {
+  background: radial-gradient(circle at 35% 30%, hsl(36 95% 72%), hsl(36 88% 50%));
+  box-shadow: 0 0 6px 1px hsl(36 88% 59% / 0.65);
+}
+.led-success {
+  background: radial-gradient(circle at 35% 30%, hsl(154 75% 68%), hsl(154 62% 42%));
+  box-shadow: 0 0 6px 1px hsl(154 62% 51% / 0.6);
+}
+.led-danger {
+  background: radial-gradient(circle at 35% 30%, hsl(3 90% 75%), hsl(3 75% 52%));
+  box-shadow: 0 0 6px 1px hsl(3 85% 63% / 0.55);
+}
+.led-muted {
+  background: hsl(var(--muted-foreground) / 0.5);
+  box-shadow: none;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) .led-amber {
+    box-shadow: 0 0 4px 0.5px hsl(36 88% 50% / 0.7);
+  }
+  :root:not([data-theme='dark']) .led-success {
+    box-shadow: 0 0 4px 0.5px hsl(154 62% 40% / 0.7);
+  }
+  :root:not([data-theme='dark']) .led-danger {
+    box-shadow: 0 0 4px 0.5px hsl(3 75% 50% / 0.7);
+  }
+}
+:root[data-theme='light'] .led-amber {
+  box-shadow: 0 0 4px 0.5px hsl(36 88% 50% / 0.7);
+}
+:root[data-theme='light'] .led-success {
+  box-shadow: 0 0 4px 0.5px hsl(154 62% 40% / 0.7);
+}
+:root[data-theme='light'] .led-danger {
+  box-shadow: 0 0 4px 0.5px hsl(3 75% 50% / 0.7);
 }

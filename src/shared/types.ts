@@ -10,12 +10,14 @@ export interface SshProfile {
   passphrase?: string
 }
 
-export type AiProvider = 'openai' | 'anthropic'
+export type AiProvider = 'openai' | 'anthropic' | 'gemini' | 'local'
 
 export interface AiSettings {
   provider: AiProvider
   apiKey: string
   model: string
+  /** Base URL for an OpenAI-compatible local server (Ollama, LM Studio, llama.cpp, vLLM...). Only used when provider is 'local'. */
+  baseUrl?: string
 }
 
 export interface ChatMessage {
