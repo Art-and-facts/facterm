@@ -1,63 +1,121 @@
-import { useRef, useState } from 'react'
-import { Settings2 } from 'lucide-react'
+import { useEffect } from 'react'
+import { useWorkspace, applyTheme, useActivePane } from '@renderer/store/workspace'
+import { startSessionBus } from '@renderer/lib/sessionBus'
+import { paneHandle } from '@renderer/lib/paneRegistry'
+import { runCommand, useAnalysis } from '@renderer/lib/commands'
+import Toolbar from '@renderer/components/Toolbar'
 import Sidebar from '@renderer/components/Sidebar'
-import TerminalWorkspace, {
-  type TerminalWorkspaceHandle
-} from '@renderer/components/TerminalWorkspace'
+import TabBar from '@renderer/components/TabBar'
+import Workspace from '@renderer/components/Workspace'
+import StatusBar from '@renderer/components/StatusBar'
+import CommandPalette from '@renderer/components/CommandPalette'
+import SessionDialog from '@renderer/components/SessionDialog'
 import AIChatPanel from '@renderer/components/AIChatPanel'
-import ThemeToggle from '@renderer/components/ThemeToggle'
-import { Button } from '@renderer/components/ui/button'
-import netpetIcon from '@renderer/assets/netpet-icon.png'
+import DeviceAnalysisPanel from '@renderer/components/DeviceAnalysisPanel'
+import { ContextMenuHost } from '@renderer/components/ContextMenu'
+import { DialogHost } from '@renderer/lib/dialogs'
+
+const isMac = window.api.platform === 'darwin'
 
 export default function App(): React.JSX.Element {
-  const [aiPanelOpen, setAiPanelOpen] = useState(false)
-  const getBufferRef = useRef<() => string>(() => '')
-  const workspaceRef = useRef<TerminalWorkspaceHandle | null>(null)
+  const loaded = useWorkspace((s) => s.loaded)
+  const ui = useWorkspace((s) => s.ui)
+  const setUi = useWorkspace((s) => s.setUi)
+  const pane = useActivePane()
+  const analysis = useAnalysis()
+
+  useEffect(() => {
+    applyTheme(useWorkspace.getState().ui.theme)
+    startSessionBus()
+    void useWorkspace.getState().init()
+    return window.api.menu.onCommand(runCommand)
+  }, [])
+
+  // Cmd+1..9 (macOS) / Alt+1..9 jump to a tab. They are not menu items, so
+  // the page sees them directly.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      const chord = isMac
+        ? e.metaKey && !e.ctrlKey && !e.altKey
+        : e.altKey && !e.ctrlKey && !e.metaKey
+      if (!chord || e.shiftKey || !/^[1-9]$/.test(e.key)) return
+      const { tabs, selectTab } = useWorkspace.getState()
+      const target = e.key === '9' ? tabs[tabs.length - 1] : tabs[Number(e.key) - 1]
+      if (target) {
+        e.preventDefault()
+        selectTab(target.id)
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [])
+
+  // Opening the sidebar from the keyboard should land in its search box.
+  useEffect(() => {
+    if (ui.sidebar && loaded) document.getElementById('session-search')?.focus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ui.sidebar])
+
+  const startSidebarDrag = (e: React.PointerEvent): void => {
+    e.preventDefault()
+    const el = e.currentTarget as HTMLElement
+    el.setPointerCapture(e.pointerId)
+    const left = el.parentElement!.getBoundingClientRect().left
+    const move = (ev: PointerEvent): void =>
+      setUi({ sidebarW: Math.max(180, Math.min(520, ev.clientX - left)) })
+    const up = (): void => {
+      el.removeEventListener('pointermove', move)
+      el.removeEventListener('pointerup', up)
+    }
+    el.addEventListener('pointermove', move)
+    el.addEventListener('pointerup', up)
+  }
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden">
-      <header className="flex h-10 shrink-0 items-center justify-between border-b border-border bg-sidebar px-3">
-        <span className="flex items-center gap-2">
-          <img src={netpetIcon} alt="" className="h-[18px] w-[18px]" />
-          <span className="font-display text-[13px] font-semibold tracking-tight text-foreground">
-            NetPet
-          </span>
-        </span>
-        <div className="flex items-center gap-1">
-          <ThemeToggle />
-          <Button
-            size="icon"
-            variant={aiPanelOpen ? 'default' : 'ghost'}
-            className="h-7 w-7"
-            onClick={() => setAiPanelOpen((v) => !v)}
-            title="AI panel"
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      </header>
-
+      <Toolbar />
       <div className="flex min-h-0 flex-1">
-        <Sidebar onSelectProfile={(profile) => workspaceRef.current?.openSsh(profile)} />
-
-        <main className="min-w-0 flex-1 bg-background">
-          <TerminalWorkspace
-            registerOpeners={(handle) => {
-              workspaceRef.current = handle
-            }}
-            onActiveBufferChange={(getBuffer) => {
-              getBufferRef.current = getBuffer
-            }}
-          />
+        {ui.sidebar && (
+          <>
+            <div className="shrink-0" style={{ width: ui.sidebarW }}>
+              <Sidebar />
+            </div>
+            <div
+              className="w-[5px] shrink-0 cursor-col-resize border-x border-border bg-sidebar hover:bg-primary/40"
+              onPointerDown={startSidebarDrag}
+              title="Drag to resize"
+            />
+          </>
+        )}
+        <main className="flex min-w-0 flex-1 flex-col">
+          <TabBar />
+          <Workspace />
         </main>
-
         <AIChatPanel
-          open={aiPanelOpen}
-          onClose={() => setAiPanelOpen(false)}
-          getTerminalBuffer={() => getBufferRef.current()}
-          onInsertCommand={(text) => workspaceRef.current?.sendToActive(text)}
+          open={ui.ai}
+          onClose={() => setUi({ ai: false })}
+          getTerminalBuffer={() => paneHandle(pane?.id)?.getBuffer() ?? ''}
+          onInsertCommand={(text) => {
+            const h = paneHandle(pane?.id)
+            h?.write(text)
+            h?.focus()
+          }}
         />
       </div>
+      <StatusBar />
+
+      <DeviceAnalysisPanel
+        open={analysis.open}
+        onOpenChange={(open) => useAnalysis.setState({ open })}
+        loading={analysis.loading}
+        error={analysis.error}
+        analysis={analysis.result}
+        source={analysis.source}
+      />
+      <SessionDialog />
+      <CommandPalette />
+      <ContextMenuHost />
+      <DialogHost />
     </div>
   )
 }

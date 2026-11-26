@@ -1,5 +1,5 @@
-appId: com.netpet.app
-productName: NetPet
+appId: com.facterm.app
+productName: facterm
 directories:
   buildResources: resources
 files:
@@ -9,6 +9,7 @@ files:
   - '!{.eslintignore,.eslintrc.cjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
 asarUnpack:
   - resources/**
+  - node_modules/node-pty/**
 extraResources:
   - from: resources/icon.png
     to: icon.png
