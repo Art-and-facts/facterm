@@ -1,9 +1,9 @@
 /// <reference types="vite/client" />
 
-import type { NetPetApi } from '../../preload/index'
+import type { FactermApi } from '../../preload/index'
 
 declare global {
   interface Window {
-    api: NetPetApi
+    api: FactermApi
   }
 }

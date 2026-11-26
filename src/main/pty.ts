@@ -1,63 +1,82 @@
 import * as pty from 'node-pty'
-import { randomUUID } from 'crypto'
 import os from 'os'
+import { chmodSync, existsSync } from 'fs'
+import { join } from 'path'
 import type { WebContents } from 'electron'
-import { safeSend } from './safeSend'
+import { localBackend } from './fs/local'
+import { makeEmitter, type LiveSession } from './sessions'
 
-interface LocalSession {
-  proc: pty.IPty
+/**
+ * npm drops the executable bit from node-pty's prebuilt `spawn-helper`,
+ * which makes every spawn fail with "posix_spawnp failed". Restore it once.
+ */
+let helperFixed = false
+function ensureSpawnHelper(): void {
+  if (helperFixed || process.platform === 'win32') return
+  helperFixed = true
+  const roots = [
+    join(__dirname, '../../node_modules/node-pty'),
+    join(process.resourcesPath ?? '', 'app.asar.unpacked/node_modules/node-pty')
+  ]
+  for (const root of roots) {
+    for (const dir of [`prebuilds/${process.platform}-${process.arch}`, 'build/Release']) {
+      const helper = join(root, dir, 'spawn-helper')
+      try {
+        if (existsSync(helper)) chmodSync(helper, 0o755)
+      } catch {
+        // Read-only install: nothing we can do, node-pty will report the failure.
+      }
+    }
+  }
 }
-
-const sessions = new Map<string, LocalSession>()
 
 function defaultShell(): string {
   if (process.platform === 'win32') return process.env.COMSPEC || 'powershell.exe'
-  return process.env.SHELL || '/bin/zsh'
+  const shell = process.env.SHELL
+  return shell && existsSync(shell) ? shell : '/bin/zsh'
 }
 
-export function open(sender: WebContents, cols: number, rows: number): string {
-  const sessionId = randomUUID()
-
-  const proc = pty.spawn(defaultShell(), [], {
+export function openLocal(
+  sessionId: string,
+  sender: WebContents,
+  cols: number,
+  rows: number
+): LiveSession {
+  const out = makeEmitter(sender, sessionId)
+  ensureSpawnHelper()
+  const proc = pty.spawn(defaultShell(), process.platform === 'win32' ? [] : ['-l'], {
     name: 'xterm-256color',
     cols,
     rows,
     cwd: os.homedir(),
-    env: process.env as Record<string, string>
+    env: { ...process.env, TERM_PROGRAM: 'facterm', COLORTERM: 'truecolor' } as Record<
+      string,
+      string
+    >
   })
 
-  sessions.set(sessionId, { proc })
-
-  proc.onData((data) => {
-    safeSend(sender, 'terminal:data', { sessionId, data })
-  })
+  let closed = false
+  proc.onData((data) => out.data(data))
   proc.onExit(() => {
-    safeSend(sender, 'terminal:closed', { sessionId })
-    sessions.delete(sessionId)
+    if (closed) return
+    closed = true
+    out.status('closed')
   })
+  out.status('connected')
 
-  return sessionId
-}
-
-export function write(sessionId: string, data: string): void {
-  sessions.get(sessionId)?.proc.write(data)
-}
-
-export function resize(sessionId: string, cols: number, rows: number): void {
-  try {
-    sessions.get(sessionId)?.proc.resize(cols, rows)
-  } catch {
-    // The pty may have already exited; ignore stale resize requests.
+  return {
+    write: (data) => proc.write(data),
+    resize: (c, r) => {
+      try {
+        proc.resize(c, r)
+      } catch {
+        // The pty may already have exited; ignore stale resize requests.
+      }
+    },
+    close: () => {
+      closed = true
+      proc.kill()
+    },
+    backend: async () => localBackend
   }
-}
-
-export function close(sessionId: string): void {
-  const session = sessions.get(sessionId)
-  if (!session) return
-  session.proc.kill()
-  sessions.delete(sessionId)
-}
-
-export function closeAll(): void {
-  for (const id of Array.from(sessions.keys())) close(id)
 }

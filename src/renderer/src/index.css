@@ -1,78 +1,118 @@
 @import '@xterm/xterm/css/xterm.css';
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
 
 /*
-  Design system: "amber phosphor". The accent color and the terminal's own
-  glow are drawn from amber-phosphor CRT terminals (VT220, IBM 3278) and
-  the green / amber / red indicator language of real network hardware —
-  not a generic SaaS teal. Dark is the primary mode (an ops-room screen);
-  light is a clean control-panel surface with the same amber running
-  through it, recalibrated for contrast on paper-white.
+  Design tokens. Colours point at the theme variables below so that every
+  utility (bg-primary, text-muted-foreground, border-border/50 ...) follows
+  light/dark automatically; opacity modifiers work on any of them.
+*/
+@theme {
+  --font-sans: 'IBM Plex Sans', system-ui, sans-serif;
+  --font-display: 'IBM Plex Sans', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', Menlo, Consolas, 'SFMono-Regular', monospace;
+
+  /* Dense type scale. */
+  --text-2xs: 10px;
+  --text-2xs--line-height: 14px;
+  --text-xs: 11px;
+  --text-xs--line-height: 16px;
+  --text-sm: 12px;
+  --text-sm--line-height: 16px;
+  --text-base: 13px;
+  --text-base--line-height: 18px;
+
+  /* Small, square-ish corners. */
+  --radius-xs: 2px;
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 4px;
+
+  --color-border: hsl(var(--border));
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-sidebar: hsl(var(--sidebar));
+  --color-chrome: hsl(var(--chrome));
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-success: hsl(var(--success));
+  --color-success-foreground: hsl(var(--success-foreground));
+  --color-warning: hsl(var(--warning));
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-accent: hsl(var(--accent));
+  --color-destructive: hsl(var(--destructive));
+}
+
+/*
+  Design system: graphite. Flat surfaces, 1px gray borders, a single
+  restrained blue for selection/focus and a muted green for "connected".
+  No gradients, glows or decorative motion: this is an instrument panel.
+  Amber is reserved for one meaning only: SIMULATED.
+
+  Theme resolution: an explicit data-theme wins; otherwise the OS preference;
+  the plain :root values are the dark default. The terminal itself is always
+  near-black regardless of theme.
 */
 @layer base {
   :root {
-    --background: 216 18% 5%;
-    --foreground: 39 22% 90%;
-    --card: 216 19% 11%;
-    --card-foreground: 39 22% 90%;
-    --border: 217 15% 17%;
-    --sidebar: 217 20% 8%;
-    --primary: 36 88% 59%;
-    --primary-foreground: 36 9% 6%;
-    --success: 154 62% 51%;
-    --success-foreground: 154 9% 6%;
-    --muted: 218 18% 14%;
-    --muted-foreground: 222 10% 61%;
-    --accent: 218 18% 14%;
-    --destructive: 3 85% 63%;
-    --radius: 0.375rem;
-
-    --font-display: 'Space Grotesk', system-ui, sans-serif;
-    --font-sans: 'IBM Plex Sans', system-ui, sans-serif;
-    --font-mono: 'IBM Plex Mono', Menlo, Consolas, 'SFMono-Regular', monospace;
+    --background: 220 7% 9%;
+    --foreground: 215 12% 86%;
+    --chrome: 220 7% 13%;
+    --sidebar: 220 7% 11%;
+    --card: 220 7% 14%;
+    --card-foreground: 215 12% 86%;
+    --border: 220 6% 21%;
+    --muted: 220 7% 17%;
+    --muted-foreground: 215 7% 60%;
+    --accent: 220 7% 18%;
+    --primary: 212 62% 56%;
+    --primary-foreground: 0 0% 100%;
+    --success: 142 32% 50%;
+    --success-foreground: 0 0% 100%;
+    --warning: 38 62% 54%;
+    --destructive: 4 58% 58%;
+    color-scheme: dark;
   }
 
-  /* Three theme states, same convention used across the app: an explicit
-     choice (data-theme) always wins; with no explicit choice, the OS
-     preference decides; the plain :root values above are the dark default
-     when neither applies. */
   @media (prefers-color-scheme: light) {
     :root:not([data-theme='dark']) {
-      --background: 220 16% 96%;
-      --foreground: 218 17% 9%;
+      --background: 210 14% 95%;
+      --foreground: 215 20% 14%;
+      --chrome: 210 14% 90%;
+      --sidebar: 210 14% 92%;
       --card: 0 0% 100%;
-      --card-foreground: 218 17% 9%;
-      --border: 218 15% 85%;
-      --sidebar: 217 20% 92%;
-      --primary: 33 89% 38%;
-      --primary-foreground: 0 0% 100%;
-      --success: 155 84% 34%;
-      --success-foreground: 0 0% 100%;
-      --muted: 219 15% 93%;
-      --muted-foreground: 220 10% 40%;
-      --accent: 219 15% 93%;
-      --destructive: 3 62% 45%;
+      --card-foreground: 215 20% 14%;
+      --border: 210 10% 80%;
+      --muted: 210 12% 88%;
+      --muted-foreground: 215 8% 40%;
+      --accent: 210 12% 86%;
+      --primary: 212 70% 42%;
+      --success: 142 40% 32%;
+      --warning: 34 75% 34%;
+      --destructive: 4 60% 45%;
+      color-scheme: light;
     }
   }
 
   :root[data-theme='light'] {
-    --background: 220 16% 96%;
-    --foreground: 218 17% 9%;
+    --background: 210 14% 95%;
+    --foreground: 215 20% 14%;
+    --chrome: 210 14% 90%;
+    --sidebar: 210 14% 92%;
     --card: 0 0% 100%;
-    --card-foreground: 218 17% 9%;
-    --border: 218 15% 85%;
-    --sidebar: 217 20% 92%;
-    --primary: 33 89% 38%;
-    --primary-foreground: 0 0% 100%;
-    --success: 155 84% 34%;
-    --success-foreground: 0 0% 100%;
-    --muted: 219 15% 93%;
-    --muted-foreground: 220 10% 40%;
-    --accent: 219 15% 93%;
-    --destructive: 3 62% 45%;
+    --card-foreground: 215 20% 14%;
+    --border: 210 10% 80%;
+    --muted: 210 12% 88%;
+    --muted-foreground: 215 8% 40%;
+    --accent: 210 12% 86%;
+    --primary: 212 70% 42%;
+    --success: 142 40% 32%;
+    --warning: 34 75% 34%;
+    --destructive: 4 60% 45%;
+    color-scheme: light;
   }
 }
 
@@ -86,98 +126,98 @@
     height: 100%;
   }
   body {
-    @apply bg-background text-foreground antialiased;
+    @apply overflow-hidden bg-background text-sm text-foreground antialiased;
     font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+  input,
+  textarea {
+    user-select: text;
   }
   ::selection {
-    background-color: hsl(var(--primary) / 0.28);
+    background-color: hsl(var(--primary) / 0.32);
+  }
+  button {
+    @apply cursor-default;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+@layer components {
+  /* Thin square scrollbars: present but quiet. */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background-color: hsl(var(--border));
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: hsl(var(--muted-foreground) / 0.6);
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  /* Window dragging (macOS hidden title bar). Interactive children opt out. */
+  .app-drag {
+    -webkit-app-region: drag;
+  }
+  .app-drag button,
+  .app-drag input,
+  .app-drag a,
+  .no-drag {
+    -webkit-app-region: no-drag;
+  }
+
+  /* Terminal surface: always near-black. */
+  .term-surface {
+    background: #0b0c0d;
+  }
+  .xterm .xterm-viewport {
+    background-color: transparent !important;
+  }
+  .xterm {
+    padding: 0;
+  }
+
+  /* Status dots: flat, 6px. */
+  .dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    flex: none;
+  }
+
+  /* Keyboard hint chip. */
+  .kbd {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    line-height: 14px;
+    padding: 0 4px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 2px;
+    color: hsl(var(--muted-foreground));
+    background: hsl(var(--background));
   }
 }
 
-/* Thin, unobtrusive scrollbars used across the sidebar, panels, and the terminal viewport. */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background-color: hsl(var(--border));
-  border-radius: 999px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
-}
-::-webkit-scrollbar-thumb:hover {
-  background-color: hsl(var(--muted-foreground));
-  background-clip: padding-box;
-}
-
-/* The terminal glass always stays dark, like a lit screen in a room of any
-   brightness — the one part of the UI that doesn't follow the app theme. */
-.xterm .xterm-viewport {
-  background-color: transparent !important;
-}
-.xterm-screen {
-  padding-top: 2px;
-}
-
-/*
-  Signal LEDs — the app's signature motif. Session/interface status reads as
-  a real backlit indicator (radial gradient + soft bloom) rather than a flat
-  dot, echoing the link/activity lights on network hardware. The glow is
-  intentionally softer in light mode, where a hardware-strength bloom would
-  look like a rendering glitch rather than a light source.
-*/
-.led {
-  position: relative;
-  display: inline-block;
-  border-radius: 999px;
-}
-.led-amber {
-  background: radial-gradient(circle at 35% 30%, hsl(36 95% 72%), hsl(36 88% 50%));
-  box-shadow: 0 0 6px 1px hsl(36 88% 59% / 0.65);
-}
-.led-success {
-  background: radial-gradient(circle at 35% 30%, hsl(154 75% 68%), hsl(154 62% 42%));
-  box-shadow: 0 0 6px 1px hsl(154 62% 51% / 0.6);
-}
-.led-danger {
-  background: radial-gradient(circle at 35% 30%, hsl(3 90% 75%), hsl(3 75% 52%));
-  box-shadow: 0 0 6px 1px hsl(3 85% 63% / 0.55);
-}
-.led-muted {
-  background: hsl(var(--muted-foreground) / 0.5);
-  box-shadow: none;
-}
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme='dark']) .led-amber {
-    box-shadow: 0 0 4px 0.5px hsl(36 88% 50% / 0.7);
+@layer base {
+  /* Focus ring for keyboard navigation: 1px inset, never a glow. */
+  :focus-visible {
+    outline: 1px solid hsl(var(--primary));
+    outline-offset: -1px;
   }
-  :root:not([data-theme='dark']) .led-success {
-    box-shadow: 0 0 4px 0.5px hsl(154 62% 40% / 0.7);
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: none;
   }
-  :root:not([data-theme='dark']) .led-danger {
-    box-shadow: 0 0 4px 0.5px hsl(3 75% 50% / 0.7);
-  }
-}
-:root[data-theme='light'] .led-amber {
-  box-shadow: 0 0 4px 0.5px hsl(36 88% 50% / 0.7);
-}
-:root[data-theme='light'] .led-success {
-  box-shadow: 0 0 4px 0.5px hsl(154 62% 40% / 0.7);
-}
-:root[data-theme='light'] .led-danger {
-  box-shadow: 0 0 4px 0.5px hsl(3 75% 50% / 0.7);
 }
