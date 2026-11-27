@@ -157,6 +157,7 @@ pub struct TerminalView<'a> {
     font_size: f32,
     id: egui::Id,
     active: bool,
+    grab_focus: bool,
     find: Option<(&'a [Match], Option<usize>)>,
 }
 
@@ -188,8 +189,15 @@ impl<'a> TerminalView<'a> {
             font_size,
             id,
             active,
+            grab_focus: false,
             find: None,
         }
+    }
+
+    /// Take keyboard focus this frame (e.g. after focus moved here by a shortcut).
+    pub fn grab_focus(mut self, grab: bool) -> Self {
+        self.grab_focus = grab;
+        self
     }
 
     pub fn find_highlights(mut self, matches: &'a [Match], active: Option<usize>) -> Self {
@@ -214,7 +222,11 @@ impl<'a> TerminalView<'a> {
         if self.active && !response.has_focus() && ui.memory(|m| m.focused().is_none()) {
             response.request_focus();
         }
-        if response.clicked() || response.drag_started() || response.secondary_clicked() {
+        if self.grab_focus
+            || response.clicked()
+            || response.drag_started()
+            || response.secondary_clicked()
+        {
             response.request_focus();
         }
         let focused = response.has_focus();
@@ -681,10 +693,22 @@ pub fn select_all(model: &mut TermModel) {
     model.term_mut().selection = Some(sel);
 }
 
-/// Clear screen and scrollback (keeps the current line).
+/// Clear the scrollback and the screen above the cursor line, keeping the
+/// cursor line (usually the prompt) at the top. In full-screen apps only the
+/// screen is cleared.
 pub fn clear(model: &mut TermModel) {
-    // ED 3 (scrollback) + cursor home + ED 2 (screen), handled locally.
-    model.feed(b"\x1b[3J\x1b[H\x1b[2J");
+    if model.mode().alt_screen {
+        model.feed(b"\x1b[H\x1b[2J");
+        return;
+    }
+    model.scroll_to_bottom();
+    let row = model.term().grid().cursor.point.line.0;
+    if row > 0 {
+        // Scroll the cursor line to the top (content moves into history), move
+        // the cursor up with it, then drop the history.
+        model.feed(format!("\x1b[{row}S\x1b[{row}A").as_bytes());
+    }
+    model.feed(b"\x1b[3J");
 }
 
 #[cfg(test)]
@@ -795,6 +819,31 @@ mod tests {
             resolve(Color::Named(NamedColor::Red), &colors),
             egui::Color32::from_rgb(9, 9, 9)
         );
+    }
+
+    #[test]
+    fn clear_keeps_cursor_line_and_drops_history() {
+        let mut m = TermModel::new(TermSize::new(40, 10));
+        let mut s = String::new();
+        for i in 0..30 {
+            s.push_str(&format!("old {i}\r\n"));
+        }
+        s.push_str("prompt$ ");
+        m.feed(s.as_bytes());
+        clear(&mut m);
+        assert_eq!(m.screen_text(), "prompt$\n");
+        assert_eq!(m.lines_text(), "prompt$\n");
+        // Typing continues on the same line, at the top.
+        m.feed(b"ls");
+        assert_eq!(m.screen_text(), "prompt$ ls\n");
+    }
+
+    #[test]
+    fn clear_in_alt_screen_only_clears_screen() {
+        let mut m = TermModel::new(TermSize::new(40, 10));
+        m.feed(b"\x1b[?1049hfull screen app");
+        clear(&mut m);
+        assert_eq!(m.screen_text(), "\n");
     }
 
     #[test]

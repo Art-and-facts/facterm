@@ -1037,6 +1037,7 @@ name = "facterm"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "eframe",
  "egui",
  "facterm-core",

@@ -3,7 +3,10 @@
 mod app;
 mod fonts;
 mod session;
+mod shortcuts;
 mod smoke;
+mod theme;
+mod ui;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
