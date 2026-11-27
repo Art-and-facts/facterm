@@ -1036,8 +1036,17 @@ dependencies = [
 name = "facterm"
 version = "0.2.0"
 dependencies = [
+ "anyhow",
  "eframe",
  "egui",
+ "facterm-core",
+ "facterm-term",
+ "facterm-transports",
+ "parking_lot 0.13.0",
+ "png",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
