@@ -109,3 +109,54 @@ fn alloc_id_is_monotonic() {
     let b = s.alloc_id();
     assert!(b > a);
 }
+
+fn tab_with(pane: u64, tab_id: u64) -> Tab {
+    Tab {
+        id: tab_id,
+        title: None,
+        root: PaneNode::Leaf {
+            pane: PaneId(pane),
+            profile: SessionProfile::local_default(),
+        },
+        focused: PaneId(pane),
+        zoomed: None,
+    }
+}
+
+#[test]
+fn repair_fixes_indices_and_ids() {
+    let mut s = WorkspaceState::default();
+    s.workspaces[0].tabs.push(tab_with(50, 51));
+    s.workspaces[0].tabs[0].focused = PaneId(999);
+    s.workspaces[0].tabs[0].zoomed = Some(PaneId(998));
+    s.workspaces[0].active_tab = 7;
+    s.active = 3;
+    s.next_id = 2;
+    s.repair();
+    assert_eq!(s.active, 0);
+    assert_eq!(s.workspaces[0].active_tab, 0);
+    assert_eq!(s.workspaces[0].tabs[0].focused, PaneId(50));
+    assert_eq!(s.workspaces[0].tabs[0].zoomed, None);
+    assert!(s.next_id > 51, "next_id {}", s.next_id);
+}
+
+#[test]
+fn repair_restores_a_workspace_when_none() {
+    let mut s = WorkspaceState::default();
+    s.workspaces.clear();
+    s.repair();
+    assert_eq!(s.workspaces.len(), 1);
+    assert_eq!(s.active, 0);
+}
+
+#[test]
+fn repair_renumbers_duplicate_pane_ids() {
+    let mut s = WorkspaceState::default();
+    s.workspaces[0].tabs.push(tab_with(5, 6));
+    s.workspaces[0].tabs.push(tab_with(5, 7));
+    s.repair();
+    let a = s.workspaces[0].tabs[0].root.leaves()[0];
+    let b = s.workspaces[0].tabs[1].root.leaves()[0];
+    assert_ne!(a, b);
+    assert_eq!(s.workspaces[0].tabs[1].focused, b);
+}

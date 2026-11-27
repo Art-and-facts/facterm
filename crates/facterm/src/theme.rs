@@ -58,6 +58,40 @@ pub const LIGHT: Tokens = Tokens {
     destructive: hex(0xb8372e),
 };
 
+/// The user's theme setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePref {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// Whether the effective theme is dark. `os_dark = None` (unknown) counts as dark.
+pub fn resolve(pref: ThemePref, os_dark: Option<bool>) -> bool {
+    match pref {
+        ThemePref::System => os_dark.unwrap_or(true),
+        ThemePref::Light => false,
+        ThemePref::Dark => true,
+    }
+}
+
+/// The explicit preference opposite to what is shown now.
+pub fn toggle(pref: ThemePref, os_dark: Option<bool>) -> ThemePref {
+    if resolve(pref, os_dark) {
+        ThemePref::Light
+    } else {
+        ThemePref::Dark
+    }
+}
+
+/// The OS appearance as egui reports it, if known.
+pub fn os_dark(ctx: &egui::Context) -> Option<bool> {
+    ctx.input(|i| i.raw.system_theme)
+        .map(|t| t == egui::Theme::Dark)
+}
+
 pub fn tokens(dark: bool) -> Tokens {
     if dark { DARK } else { LIGHT }
 }
@@ -92,4 +126,27 @@ pub fn apply(ctx: &egui::Context, t: &Tokens) {
     v.widgets.active.bg_fill = t.accent;
     v.widgets.active.weak_bg_fill = t.accent;
     ctx.set_visuals(v);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_rules() {
+        assert!(!resolve(ThemePref::System, Some(false)));
+        assert!(resolve(ThemePref::System, Some(true)));
+        assert!(resolve(ThemePref::System, None));
+        assert!(!resolve(ThemePref::Light, Some(true)));
+        assert!(resolve(ThemePref::Dark, Some(false)));
+    }
+
+    #[test]
+    fn toggle_from_system_flips_effective() {
+        // OS is light, pref is System: effective light, toggle must give Dark.
+        assert_eq!(toggle(ThemePref::System, Some(false)), ThemePref::Dark);
+        assert_eq!(toggle(ThemePref::System, Some(true)), ThemePref::Light);
+        assert_eq!(toggle(ThemePref::Dark, Some(true)), ThemePref::Light);
+        assert_eq!(toggle(ThemePref::Light, None), ThemePref::Dark);
+    }
 }

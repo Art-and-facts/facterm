@@ -7,6 +7,7 @@ pub enum TabBarAction {
     Select(usize),
     Close(usize),
     New,
+    ToggleTheme,
 }
 
 pub struct TabInfo {
@@ -22,6 +23,7 @@ pub fn show(
     tabs: &[TabInfo],
     active: usize,
     t: &Tokens,
+    _os: crate::shortcuts::Os,
 ) -> Option<TabBarAction> {
     let mut action = None;
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
@@ -125,6 +127,30 @@ pub fn show(
     );
     if plus_resp.on_hover_text("New local terminal").clicked() {
         action = Some(TabBarAction::New);
+    }
+    // Theme toggle at the right end.
+    let label = if t.dark { "Light" } else { "Dark" };
+    let tw = 56.0;
+    let theme_rect = egui::Rect::from_min_size(
+        egui::pos2(bar.right() - tw - 6.0, bar.top() + 5.0),
+        vec2(tw, HEIGHT - 10.0),
+    );
+    let theme_resp = ui.interact(theme_rect, ui.scope_id().with("theme"), Sense::click());
+    if theme_resp.hovered() {
+        ui.painter().rect_filled(theme_rect, 4.0, t.accent);
+    }
+    ui.painter().text(
+        theme_rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        small,
+        t.muted_fg,
+    );
+    if theme_resp
+        .on_hover_text(format!("Switch to the {} theme", label.to_lowercase()))
+        .clicked()
+    {
+        action = Some(TabBarAction::ToggleTheme);
     }
     action
 }
