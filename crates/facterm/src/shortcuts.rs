@@ -1,0 +1,305 @@
+//! App keyboard shortcuts.
+//!
+//! On macOS the app owns Cmd+key. On Windows/Linux it owns Ctrl+Shift+key
+//! (plus Alt+digit for tabs and Ctrl+Alt+arrows for focus), so a bare
+//! Ctrl+letter always reaches the shell.
+
+use egui::{Key, Modifiers};
+pub use facterm_core::layout::Direction;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppCommand {
+    NewLocalTab,
+    SplitRight,
+    SplitDown,
+    ClosePane,
+    CloseTab,
+    NextTab,
+    PrevTab,
+    GotoTab(usize),
+    Focus(Direction),
+    ToggleZoom,
+    FontBigger,
+    FontSmaller,
+    FontReset,
+    Copy,
+    Paste,
+    Find,
+    Clear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Os {
+    Mac,
+    Other,
+}
+
+impl Os {
+    pub fn current() -> Os {
+        if cfg!(target_os = "macos") {
+            Os::Mac
+        } else {
+            Os::Other
+        }
+    }
+}
+
+fn digit(key: Key) -> Option<usize> {
+    use Key::*;
+    [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9]
+        .iter()
+        .position(|k| *k == key)
+}
+
+fn arrow(key: Key) -> Option<Direction> {
+    match key {
+        Key::ArrowLeft => Some(Direction::Left),
+        Key::ArrowRight => Some(Direction::Right),
+        Key::ArrowUp => Some(Direction::Up),
+        Key::ArrowDown => Some(Direction::Down),
+        _ => None,
+    }
+}
+
+pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
+    use AppCommand::*;
+    // Ctrl+Tab cycles tabs on every OS.
+    if key == Key::Tab && m.ctrl && !m.alt && !m.mac_cmd {
+        return Some(if m.shift { PrevTab } else { NextTab });
+    }
+    match os {
+        Os::Mac => {
+            if !m.mac_cmd || m.ctrl {
+                return None;
+            }
+            if m.alt {
+                return arrow(key).map(Focus);
+            }
+            if let Some(i) = digit(key).filter(|_| !m.shift) {
+                return Some(GotoTab(i));
+            }
+            Some(match (key, m.shift) {
+                (Key::T, false) => NewLocalTab,
+                (Key::D, false) => SplitRight,
+                (Key::D, true) => SplitDown,
+                (Key::W, false) => ClosePane,
+                (Key::W, true) => CloseTab,
+                (Key::Equals | Key::Plus, _) => FontBigger,
+                (Key::Minus, false) => FontSmaller,
+                (Key::Num0, false) => FontReset,
+                (Key::C, false) => Copy,
+                (Key::V, false) => Paste,
+                (Key::F, false) => Find,
+                (Key::K, false) => Clear,
+                (Key::Enter, true) => ToggleZoom,
+                (Key::OpenBracket, true) => PrevTab,
+                (Key::CloseBracket, true) => NextTab,
+                _ => return None,
+            })
+        }
+        Os::Other => {
+            if key == Key::Insert && m.shift && !m.ctrl && !m.alt {
+                return Some(Paste);
+            }
+            if m.alt && !m.ctrl && !m.shift {
+                return digit(key).map(GotoTab);
+            }
+            if m.ctrl && m.alt && !m.shift {
+                return arrow(key).map(Focus);
+            }
+            if !(m.ctrl && m.shift) || m.alt {
+                return None;
+            }
+            Some(match key {
+                Key::T => NewLocalTab,
+                Key::D => SplitRight,
+                Key::E => SplitDown,
+                Key::W => ClosePane,
+                Key::Q => CloseTab,
+                Key::Equals | Key::Plus => FontBigger,
+                Key::Minus => FontSmaller,
+                Key::Num0 => FontReset,
+                Key::C => Copy,
+                Key::V => Paste,
+                Key::F => Find,
+                Key::K => Clear,
+                Key::Enter => ToggleZoom,
+                _ => return None,
+            })
+        }
+    }
+}
+
+/// Label for menus and tooltips, e.g. "Cmd+D" or "Ctrl+Shift+D".
+pub fn label(cmd: AppCommand, os: Os) -> String {
+    use AppCommand::*;
+    let (mac, other) = match cmd {
+        NewLocalTab => ("Cmd+T", "Ctrl+Shift+T"),
+        SplitRight => ("Cmd+D", "Ctrl+Shift+D"),
+        SplitDown => ("Cmd+Shift+D", "Ctrl+Shift+E"),
+        ClosePane => ("Cmd+W", "Ctrl+Shift+W"),
+        CloseTab => ("Cmd+Shift+W", "Ctrl+Shift+Q"),
+        NextTab => ("Ctrl+Tab", "Ctrl+Tab"),
+        PrevTab => ("Ctrl+Shift+Tab", "Ctrl+Shift+Tab"),
+        GotoTab(_) => ("Cmd+1…9", "Alt+1…9"),
+        Focus(_) => ("Cmd+Alt+Arrows", "Ctrl+Alt+Arrows"),
+        ToggleZoom => ("Cmd+Shift+Enter", "Ctrl+Shift+Enter"),
+        FontBigger => ("Cmd+=", "Ctrl+Shift+="),
+        FontSmaller => ("Cmd+-", "Ctrl+Shift+-"),
+        FontReset => ("Cmd+0", "Ctrl+Shift+0"),
+        Copy => ("Cmd+C", "Ctrl+Shift+C"),
+        Paste => ("Cmd+V", "Ctrl+Shift+V"),
+        Find => ("Cmd+F", "Ctrl+Shift+F"),
+        Clear => ("Cmd+K", "Ctrl+Shift+K"),
+    };
+    match os {
+        Os::Mac => mac.to_string(),
+        Os::Other => other.to_string(),
+    }
+}
+
+/// Collect app shortcuts from this frame's input and remove those key events,
+/// so the terminal never sees them.
+pub fn take_commands(ctx: &egui::Context, os: Os) -> Vec<AppCommand> {
+    let mut out = Vec::new();
+    ctx.input_mut(|i| {
+        i.events.retain(|e| match e {
+            egui::Event::Key {
+                key,
+                pressed,
+                modifiers,
+                ..
+            } => match match_shortcut(*key, *modifiers, os) {
+                Some(cmd) => {
+                    if *pressed {
+                        out.push(cmd);
+                    }
+                    false
+                }
+                None => true,
+            },
+            _ => true,
+        });
+    });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Key, Modifiers};
+
+    const N: Modifiers = Modifiers::NONE;
+    fn cmd() -> Modifiers {
+        Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..N
+        }
+    }
+    fn ctrl() -> Modifiers {
+        Modifiers {
+            ctrl: true,
+            command: true,
+            ..N
+        }
+    }
+    fn mac(k: Key, m: Modifiers) -> Option<AppCommand> {
+        match_shortcut(k, m, Os::Mac)
+    }
+    fn oth(k: Key, m: Modifiers) -> Option<AppCommand> {
+        match_shortcut(k, m, Os::Other)
+    }
+    fn plus(a: Modifiers, b: Modifiers) -> Modifiers {
+        a | b
+    }
+
+    #[test]
+    fn mac_table() {
+        use AppCommand::*;
+        assert_eq!(mac(Key::T, cmd()), Some(NewLocalTab));
+        assert_eq!(mac(Key::D, cmd()), Some(SplitRight));
+        assert_eq!(mac(Key::D, plus(cmd(), Modifiers::SHIFT)), Some(SplitDown));
+        assert_eq!(mac(Key::W, cmd()), Some(ClosePane));
+        assert_eq!(mac(Key::W, plus(cmd(), Modifiers::SHIFT)), Some(CloseTab));
+        assert_eq!(mac(Key::Num1, cmd()), Some(GotoTab(0)));
+        assert_eq!(mac(Key::Num9, cmd()), Some(GotoTab(8)));
+        assert_eq!(
+            mac(Key::ArrowLeft, plus(cmd(), Modifiers::ALT)),
+            Some(Focus(Direction::Left))
+        );
+        assert_eq!(
+            mac(Key::ArrowDown, plus(cmd(), Modifiers::ALT)),
+            Some(Focus(Direction::Down))
+        );
+        assert_eq!(mac(Key::Equals, cmd()), Some(FontBigger));
+        assert_eq!(mac(Key::Plus, cmd()), Some(FontBigger));
+        assert_eq!(mac(Key::Minus, cmd()), Some(FontSmaller));
+        assert_eq!(mac(Key::Num0, cmd()), Some(FontReset));
+        assert_eq!(mac(Key::C, cmd()), Some(Copy));
+        assert_eq!(mac(Key::V, cmd()), Some(Paste));
+        assert_eq!(mac(Key::F, cmd()), Some(Find));
+        assert_eq!(mac(Key::K, cmd()), Some(Clear));
+        assert_eq!(
+            mac(Key::Enter, plus(cmd(), Modifiers::SHIFT)),
+            Some(ToggleZoom)
+        );
+        assert_eq!(mac(Key::Tab, Modifiers::CTRL), Some(NextTab));
+        assert_eq!(
+            mac(Key::Tab, plus(Modifiers::CTRL, Modifiers::SHIFT)),
+            Some(PrevTab)
+        );
+    }
+
+    #[test]
+    fn other_table() {
+        use AppCommand::*;
+        let cs = plus(ctrl(), Modifiers::SHIFT);
+        assert_eq!(oth(Key::T, cs), Some(NewLocalTab));
+        assert_eq!(oth(Key::D, cs), Some(SplitRight));
+        assert_eq!(oth(Key::E, cs), Some(SplitDown));
+        assert_eq!(oth(Key::W, cs), Some(ClosePane));
+        assert_eq!(oth(Key::Q, cs), Some(CloseTab));
+        assert_eq!(oth(Key::Num1, Modifiers::ALT), Some(GotoTab(0)));
+        assert_eq!(oth(Key::Num9, Modifiers::ALT), Some(GotoTab(8)));
+        assert_eq!(
+            oth(Key::ArrowRight, plus(ctrl(), Modifiers::ALT)),
+            Some(Focus(Direction::Right))
+        );
+        assert_eq!(oth(Key::C, cs), Some(Copy));
+        assert_eq!(oth(Key::V, cs), Some(Paste));
+        assert_eq!(oth(Key::F, cs), Some(Find));
+        assert_eq!(oth(Key::K, cs), Some(Clear));
+        assert_eq!(oth(Key::Tab, ctrl()), Some(NextTab));
+        assert_eq!(oth(Key::Tab, cs), Some(PrevTab));
+        assert_eq!(oth(Key::Equals, cs), Some(FontBigger));
+        assert_eq!(oth(Key::Minus, cs), Some(FontSmaller));
+        assert_eq!(oth(Key::Num0, cs), Some(FontReset));
+        assert_eq!(oth(Key::Enter, cs), Some(ToggleZoom));
+        // Shift+Insert pastes, as in most terminals.
+        assert_eq!(oth(Key::Insert, Modifiers::SHIFT), Some(Paste));
+    }
+
+    #[test]
+    fn bare_ctrl_letters_go_to_shell() {
+        for k in letters() {
+            assert_eq!(oth(k, ctrl()), None, "Other: Ctrl+{k:?}");
+            assert_eq!(mac(k, Modifiers::CTRL), None, "Mac: Ctrl+{k:?}");
+        }
+    }
+
+    #[test]
+    fn plain_and_alt_letters_go_to_shell() {
+        for k in letters() {
+            assert_eq!(oth(k, N), None);
+            assert_eq!(oth(k, Modifiers::ALT), None);
+            assert_eq!(mac(k, Modifiers::ALT), None);
+        }
+    }
+
+    fn letters() -> Vec<Key> {
+        (b'A'..=b'Z')
+            .map(|c| Key::from_name(&(c as char).to_string()).unwrap())
+            .collect()
+    }
+}

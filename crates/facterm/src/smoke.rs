@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 pub struct Smoke {
     pub input: Option<String>,
+    /// `FACTERM_SMOKE_SPLITS=n`: open a local tab split n times.
+    pub layout: Option<usize>,
     shot: Option<(PathBuf, Instant)>,
 }
 
@@ -19,6 +21,7 @@ impl Smoke {
         if !cfg!(debug_assertions) {
             return Smoke {
                 input: None,
+                layout: None,
                 shot: None,
             };
         }
@@ -27,6 +30,9 @@ impl Smoke {
             .and_then(|s| s.parse::<f64>().ok())
             .unwrap_or(3.0);
         Smoke {
+            layout: std::env::var("FACTERM_SMOKE_SPLITS")
+                .ok()
+                .and_then(|s| s.parse().ok()),
             input: std::env::var("FACTERM_SMOKE_INPUT")
                 .ok()
                 .map(|s| s.replace("\\r", "\r")),
