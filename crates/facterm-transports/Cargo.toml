@@ -8,3 +8,12 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+facterm-core.workspace = true
+portable-pty.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+anyhow.workspace = true
+directories.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

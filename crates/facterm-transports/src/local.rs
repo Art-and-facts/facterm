@@ -1,0 +1,188 @@
+//! Local shell sessions over a pseudo-terminal (ConPTY on Windows).
+
+use crate::shell::{ShellSpec, default_shell};
+use facterm_core::transport::{ConnState, Control, Event, TermSize, Transport};
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use std::io::{Read, Write};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+
+pub struct LocalTransport {
+    shell: Option<String>,
+}
+
+impl LocalTransport {
+    /// `shell`: program to run, or `None` for the platform default.
+    pub fn new(shell: Option<String>) -> LocalTransport {
+        LocalTransport { shell }
+    }
+
+    fn spec(&self) -> ShellSpec {
+        match &self.shell {
+            Some(p) if !p.trim().is_empty() => {
+                let def = default_shell();
+                // Same login flag as the default when the user picks another Unix shell.
+                let args = if cfg!(windows) { Vec::new() } else { def.args };
+                ShellSpec {
+                    program: p.clone(),
+                    args,
+                }
+            }
+            _ => default_shell(),
+        }
+    }
+}
+
+fn pty_size(s: TermSize) -> PtySize {
+    let s = s.clamped();
+    PtySize {
+        rows: s.rows,
+        cols: s.cols,
+        pixel_width: s.px_w,
+        pixel_height: s.px_h,
+    }
+}
+
+#[async_trait::async_trait]
+impl Transport for LocalTransport {
+    async fn run(
+        self: Box<Self>,
+        size: TermSize,
+        mut ctl: mpsc::Receiver<Control>,
+        ev: mpsc::Sender<Event>,
+    ) {
+        let _ = ev.send(Event::State(ConnState::Connecting)).await;
+        let spec = self.spec();
+        let pty = match native_pty_system().openpty(pty_size(size)) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = ev
+                    .send(Event::Exited {
+                        error: Some(format!("Could not open a terminal: {e}")),
+                    })
+                    .await;
+                return;
+            }
+        };
+        let mut cmd = CommandBuilder::new(&spec.program);
+        cmd.args(&spec.args);
+        if let Some(home) = directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()) {
+            cmd.cwd(home);
+        }
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        cmd.env("TERM_PROGRAM", "facterm");
+        let mut child = match pty.slave.spawn_command(cmd) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = ev
+                    .send(Event::Exited {
+                        error: Some(format!("Could not start {}: {e}", spec.program)),
+                    })
+                    .await;
+                return;
+            }
+        };
+        drop(pty.slave);
+        let master = pty.master;
+        let mut killer = child.clone_killer();
+
+        // Child waiter: tells us when the shell exits (ConPTY never EOFs on its own).
+        let (exit_tx, mut exit_rx) = oneshot::channel::<()>();
+        std::thread::Builder::new()
+            .name("pty-wait".into())
+            .spawn(move || {
+                let _ = child.wait();
+                let _ = exit_tx.send(());
+            })
+            .expect("spawn pty-wait thread");
+
+        // Reader: PTY output → events.
+        let (reader_done_tx, reader_done_rx) = oneshot::channel::<()>();
+        match master.try_clone_reader() {
+            Ok(mut reader) => {
+                let ev = ev.clone();
+                std::thread::Builder::new()
+                    .name("pty-read".into())
+                    .spawn(move || {
+                        let mut buf = vec![0u8; 64 * 1024];
+                        loop {
+                            match reader.read(&mut buf) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    if ev.blocking_send(Event::Output(buf[..n].to_vec())).is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        let _ = reader_done_tx.send(());
+                    })
+                    .expect("spawn pty-read thread");
+            }
+            Err(e) => {
+                let _ = killer.kill();
+                let _ = ev
+                    .send(Event::Exited {
+                        error: Some(format!("Terminal read failed: {e}")),
+                    })
+                    .await;
+                return;
+            }
+        }
+
+        // Writer: a thread, so a child that stops reading never blocks the runtime.
+        let (wtx, wrx) = std::sync::mpsc::channel::<Vec<u8>>();
+        match master.take_writer() {
+            Ok(mut writer) => {
+                std::thread::Builder::new()
+                    .name("pty-write".into())
+                    .spawn(move || {
+                        while let Ok(bytes) = wrx.recv() {
+                            if writer
+                                .write_all(&bytes)
+                                .and_then(|_| writer.flush())
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    })
+                    .expect("spawn pty-write thread");
+            }
+            Err(e) => {
+                let _ = killer.kill();
+                let _ = ev
+                    .send(Event::Exited {
+                        error: Some(format!("Terminal write failed: {e}")),
+                    })
+                    .await;
+                return;
+            }
+        }
+
+        let _ = ev.send(Event::State(ConnState::Connected)).await;
+
+        let mut child_exited = false;
+        loop {
+            tokio::select! {
+                _ = &mut exit_rx => { child_exited = true; break; }
+                msg = ctl.recv() => match msg {
+                    Some(Control::Input(bytes)) => { let _ = wtx.send(bytes); }
+                    Some(Control::Resize(s)) => { let _ = master.resize(pty_size(s)); }
+                    Some(Control::Close) | None => break,
+                }
+            }
+        }
+
+        if !child_exited {
+            let _ = killer.kill();
+            let _ = tokio::time::timeout(Duration::from_secs(5), &mut exit_rx).await;
+        }
+        // Closing the master ends the reader on every OS; let it flush what's left.
+        drop(wtx);
+        drop(master);
+        let _ = tokio::time::timeout(Duration::from_secs(2), reader_done_rx).await;
+        let _ = ev.send(Event::Exited { error: None }).await;
+    }
+}
