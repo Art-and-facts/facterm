@@ -1,1 +1,8 @@
-//! facterm-core
+//! facterm-core: data model, layout tree, storage and the transport contract.
+//! No UI and no network I/O live here.
+
+pub mod layout;
+pub mod profile;
+pub mod store;
+pub mod transport;
+pub mod workspace;
