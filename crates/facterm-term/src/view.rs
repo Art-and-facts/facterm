@@ -413,28 +413,10 @@ impl<'a> TerminalView<'a> {
 
         // Keyboard.
         if focused {
-            let mut skip_text = false;
-            for ev in &events {
-                match ev {
-                    egui::Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } => {
-                        if let Some(b) = encode_key(*key, *modifiers, mode) {
-                            input.extend(b);
-                            if modifiers.alt || modifiers.ctrl {
-                                skip_text = true;
-                            }
-                        }
-                    }
-                    egui::Event::Text(t) if !skip_text => input.extend(t.as_bytes()),
-                    egui::Event::Ime(egui::ImeEvent::Commit(t)) => input.extend(t.as_bytes()),
-                    _ => {}
-                }
-            }
-            if !input.is_empty() {
+            let typed = crate::keys::keyboard_bytes(&events, mode, crate::keys::ALT_IS_META);
+            let typed_any = !typed.is_empty();
+            input.extend(typed);
+            if typed_any {
                 model.scroll_to_bottom();
                 model.term_mut().selection = None;
             }

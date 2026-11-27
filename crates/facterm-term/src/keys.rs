@@ -26,7 +26,74 @@ fn letter(key: Key) -> Option<u8> {
     (b.len() == 1 && b[0].is_ascii_uppercase()).then(|| b[0])
 }
 
+/// Whether Alt acts as Meta (ESC prefix) by default: not on macOS, where
+/// Option types characters such as | [ { ~ on many layouts.
+pub const ALT_IS_META: bool = !cfg!(target_os = "macos");
+
 pub fn encode_key(key: Key, mods: Modifiers, mode: TermModeFlags) -> Option<Vec<u8>> {
+    encode_key_with(key, mods, mode, ALT_IS_META)
+}
+
+/// Bytes for every key and text event of one frame, in order. Text produced
+/// by an Alt+key that was already sent as ESC+key is skipped (that one event
+/// only); with `alt_is_meta`, text from Alt+punctuation gets an ESC prefix.
+pub fn keyboard_bytes(events: &[egui::Event], mode: TermModeFlags, alt_is_meta: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    // What to do with the next Text event, set by the key that produces it.
+    enum Next {
+        Plain,
+        Skip,
+        Meta,
+    }
+    let mut next = Next::Plain;
+    for ev in events {
+        match ev {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                let meta = alt_is_meta && modifiers.alt && !modifiers.ctrl && !modifiers.mac_cmd;
+                match encode_key_with(*key, *modifiers, mode, alt_is_meta) {
+                    Some(b) => {
+                        out.extend(b);
+                        next = if meta && letter(*key).is_some() {
+                            Next::Skip
+                        } else {
+                            Next::Plain
+                        };
+                    }
+                    None => next = if meta { Next::Meta } else { Next::Plain },
+                }
+            }
+            egui::Event::Text(t) => {
+                match next {
+                    Next::Skip => {}
+                    Next::Meta => {
+                        out.push(0x1b);
+                        out.extend(t.as_bytes());
+                    }
+                    Next::Plain => out.extend(t.as_bytes()),
+                }
+                next = Next::Plain;
+            }
+            egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
+                out.extend(t.as_bytes());
+                next = Next::Plain;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn encode_key_with(
+    key: Key,
+    mods: Modifiers,
+    mode: TermModeFlags,
+    alt_is_meta: bool,
+) -> Option<Vec<u8>> {
     if mods.mac_cmd {
         return None;
     }
@@ -131,7 +198,7 @@ pub fn encode_key(key: Key, mods: Modifiers, mode: TermModeFlags) -> Option<Vec<
     // Alt as Meta (ESC prefix). Not on macOS, where Option types characters
     // such as | [ { ~ on many layouts.
     if mods.alt
-        && !cfg!(target_os = "macos")
+        && alt_is_meta
         && let Some(l) = letter(key)
     {
         let ch = if mods.shift {
@@ -318,5 +385,71 @@ mod tests {
         let s = String::from_utf8(out).unwrap();
         assert_eq!(s.matches("\x1b[201~").count(), 1);
         assert!(s.ends_with("\x1b[201~"));
+    }
+
+    fn key(k: Key, m: Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: m,
+        }
+    }
+    fn text(t: &str) -> egui::Event {
+        egui::Event::Text(t.to_string())
+    }
+
+    #[test]
+    fn typing_after_meta_letter_in_same_frame_is_kept() {
+        let ev = [key(Key::B, Modifiers::ALT), text("b"), text("x"), text("y")];
+        assert_eq!(keyboard_bytes(&ev, md(), true), b"\x1bbxy");
+    }
+
+    #[test]
+    fn typing_after_ctrl_c_in_same_frame_is_kept() {
+        let ev = [
+            key(Key::C, ctrl()),
+            key(Key::L, N),
+            text("l"),
+            key(Key::S, N),
+            text("s"),
+        ];
+        assert_eq!(keyboard_bytes(&ev, md(), true), b"\x03ls");
+    }
+
+    #[test]
+    fn alt_punctuation_is_meta_when_alt_is_meta() {
+        let ev = [key(Key::Period, Modifiers::ALT), text("."), text("z")];
+        assert_eq!(keyboard_bytes(&ev, md(), true), b"\x1b.z");
+    }
+
+    #[test]
+    fn option_text_passes_through_when_alt_is_not_meta() {
+        let ev = [
+            key(
+                Key::L,
+                Modifiers {
+                    alt: true,
+                    shift: true,
+                    ..N
+                },
+            ),
+            text("|"),
+            text("a"),
+        ];
+        assert_eq!(keyboard_bytes(&ev, md(), false), b"|a");
+    }
+
+    #[test]
+    fn alt_enter_then_text() {
+        let ev = [key(Key::Enter, Modifiers::ALT), text("a")];
+        assert_eq!(keyboard_bytes(&ev, md(), true), b"\x1b\ra");
+    }
+
+    #[test]
+    fn ime_commit_is_text() {
+        let ev = [egui::Event::Ime(egui::ImeEvent::Commit("日本".into()))];
+        assert_eq!(keyboard_bytes(&ev, md(), true), "日本".as_bytes());
     }
 }

@@ -17,11 +17,17 @@ pub enum LoadOutcome<T> {
     Loaded(T),
     /// No file yet; the default value.
     Missing(T),
-    /// The file was unreadable or from a newer version. It was moved to
+    /// The file was corrupt or from a newer version. It was moved to
     /// `moved_to` and the default value is returned.
     Recovered {
         value: T,
         moved_to: PathBuf,
+    },
+    /// The file exists but could not be read, or was bad and could not be
+    /// moved aside. It is left untouched; the caller must not save over it.
+    Failed {
+        value: T,
+        error: String,
     },
 }
 
@@ -29,7 +35,7 @@ impl<T> LoadOutcome<T> {
     pub fn into_value(self) -> T {
         match self {
             LoadOutcome::Loaded(v) | LoadOutcome::Missing(v) => v,
-            LoadOutcome::Recovered { value, .. } => value,
+            LoadOutcome::Recovered { value, .. } | LoadOutcome::Failed { value, .. } => value,
         }
     }
 }
@@ -66,7 +72,12 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return LoadOutcome::Missing(T::default());
             }
-            Err(_) => return self.recover(&path),
+            Err(e) => {
+                return LoadOutcome::Failed {
+                    value: T::default(),
+                    error: format!("could not read {}: {e}", path.display()),
+                };
+            }
         };
         match serde_json::from_slice::<T>(&bytes) {
             Ok(v) if v.version() <= T::VERSION => LoadOutcome::Loaded(v),
@@ -94,10 +105,12 @@ impl Store {
                 value: T::default(),
                 moved_to,
             },
-            // Could not move it: leave the original in place and report where it is.
-            Err(_) => LoadOutcome::Recovered {
+            Err(e) => LoadOutcome::Failed {
                 value: T::default(),
-                moved_to: path.to_path_buf(),
+                error: format!(
+                    "{} is unreadable and could not be moved aside: {e}",
+                    path.display()
+                ),
             },
         }
     }
