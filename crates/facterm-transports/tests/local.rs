@@ -41,10 +41,22 @@ impl Running {
                 return true;
             }
             match tokio::time::timeout_at(deadline, self.ev.recv()).await {
-                Ok(Some(Event::Output(b))) => self.seen.push_str(&String::from_utf8_lossy(&b)),
+                Ok(Some(Event::Output(b))) => {
+                    self.answer_queries(&b);
+                    self.seen.push_str(&String::from_utf8_lossy(&b));
+                }
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => return false,
             }
+        }
+    }
+
+    /// Answer cursor-position requests like a real terminal would. ConPTY
+    /// (PSEUDOCONSOLE_INHERIT_CURSOR) asks once at startup and blocks the shell
+    /// until it gets a reply.
+    fn answer_queries(&self, out: &[u8]) {
+        if out.windows(4).any(|w| w == b"\x1b[6n") {
+            let _ = self.ctl.send(Control::Input(b"\x1b[1;1R".to_vec()));
         }
     }
 
@@ -54,6 +66,7 @@ impl Running {
         loop {
             match tokio::time::timeout_at(deadline, self.ev.recv()).await {
                 Ok(Some(Event::Exited { error })) => return Some(error),
+                Ok(Some(Event::Output(b))) => self.answer_queries(&b),
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => return None,
             }
