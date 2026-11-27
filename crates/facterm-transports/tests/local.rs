@@ -5,14 +5,14 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 struct Running {
-    ctl: mpsc::Sender<Control>,
+    ctl: mpsc::UnboundedSender<Control>,
     ev: mpsc::Receiver<Event>,
     task: JoinHandle<()>,
     seen: String,
 }
 
 fn start() -> Running {
-    let (ctl_tx, ctl_rx) = mpsc::channel(64);
+    let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = mpsc::channel(256);
     let t: Box<dyn Transport> = Box::new(LocalTransport::new(None));
     let task = tokio::spawn(t.run(TermSize::new(80, 24), ctl_rx, ev_tx));
@@ -30,7 +30,6 @@ impl Running {
     async fn send_line(&self, line: &str) {
         self.ctl
             .send(Control::Input(format!("{line}{NL}").into_bytes()))
-            .await
             .unwrap();
     }
 
@@ -68,7 +67,7 @@ async fn echo_roundtrip() {
     r.send_line("echo facterm-ok").await;
     // The command line itself is echoed too; wait for the output line.
     assert!(r.wait_output("facterm-ok", 15).await, "output: {}", r.seen);
-    r.ctl.send(Control::Close).await.unwrap();
+    r.ctl.send(Control::Close).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -91,7 +90,7 @@ async fn exit_emits_exited() {
 async fn close_kills_child() {
     let mut r = start();
     assert!(r.wait_output("", 1).await);
-    r.ctl.send(Control::Close).await.unwrap();
+    r.ctl.send(Control::Close).unwrap();
     assert!(r.wait_exit(10).await.is_some());
     tokio::time::timeout(Duration::from_secs(5), r.task)
         .await
@@ -129,16 +128,15 @@ async fn resize_zero_is_clamped() {
             px_w: 0,
             px_h: 0,
         }))
-        .await
         .unwrap();
     r.send_line("echo still-alive").await;
     assert!(r.wait_output("still-alive", 15).await, "output: {}", r.seen);
-    r.ctl.send(Control::Close).await.unwrap();
+    r.ctl.send(Control::Close).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn bad_shell_reports_error() {
-    let (ctl_tx, ctl_rx) = mpsc::channel(4);
+    let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
     let (ev_tx, mut ev_rx) = mpsc::channel(16);
     let t: Box<dyn Transport> = Box::new(LocalTransport::new(Some(
         "/definitely/not/a/shell-xyz".into(),

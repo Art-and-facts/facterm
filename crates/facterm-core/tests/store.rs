@@ -160,3 +160,52 @@ fn repair_renumbers_duplicate_pane_ids() {
     assert_ne!(a, b);
     assert_eq!(s.workspaces[0].tabs[1].focused, b);
 }
+
+#[cfg(unix)]
+fn chmod(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A file we cannot read right now (locked, permissions) is not "corrupt":
+/// it must stay where it is, and the caller is told not to save over it.
+#[cfg(unix)]
+#[test]
+fn unreadable_file_is_left_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().to_path_buf());
+    store.save("workspaces", &sample_state()).unwrap();
+    let path = dir.path().join("workspaces.json");
+    chmod(&path, 0o000);
+    if std::fs::read(&path).is_ok() {
+        chmod(&path, 0o644);
+        return; // running as root: permissions are not enforced
+    }
+    let out = store.load::<WorkspaceState>("workspaces");
+    chmod(&path, 0o644);
+    assert!(matches!(out, LoadOutcome::Failed { .. }), "{out:?}");
+    assert!(path.exists());
+}
+
+/// A corrupt file that cannot be moved aside must not be reported as moved,
+/// and must not be overwritten later.
+#[cfg(unix)]
+#[test]
+fn corrupt_file_that_cannot_be_moved_is_reported_as_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("ro");
+    std::fs::create_dir(&sub).unwrap();
+    let path = sub.join("workspaces.json");
+    std::fs::write(&path, "{not json").unwrap();
+    chmod(&sub, 0o555);
+    let probe = sub.join("probe");
+    if std::fs::write(&probe, "x").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        chmod(&sub, 0o755);
+        return; // running as root
+    }
+    let out = Store::new(sub.clone()).load::<WorkspaceState>("workspaces");
+    chmod(&sub, 0o755);
+    assert!(matches!(out, LoadOutcome::Failed { .. }), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{not json");
+}

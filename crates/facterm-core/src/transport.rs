@@ -45,7 +45,8 @@ impl Default for TermSize {
     }
 }
 
-/// UI → transport.
+/// UI → transport. Sent on an unbounded channel so input and `Close` are
+/// never dropped; transports bound what they queue towards the remote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Control {
     Input(Vec<u8>),
@@ -75,7 +76,7 @@ pub trait Transport: Send + 'static {
     async fn run(
         self: Box<Self>,
         size: TermSize,
-        ctl: mpsc::Receiver<Control>,
+        ctl: mpsc::UnboundedReceiver<Control>,
         ev: mpsc::Sender<Event>,
     );
 }

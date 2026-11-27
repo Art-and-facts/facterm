@@ -7,6 +7,27 @@ use std::io::{Read, Write};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
+/// Most pending writes to the PTY. When the child stops reading stdin, further
+/// input (including terminal replies) is dropped instead of queued forever.
+const WRITE_QUEUE_CAP: usize = 256;
+
+/// Bounded, non-blocking queue feeding the PTY writer thread.
+pub(crate) struct WriteQueue {
+    tx: std::sync::mpsc::SyncSender<Vec<u8>>,
+}
+
+impl WriteQueue {
+    pub(crate) fn new(cap: usize) -> (WriteQueue, std::sync::mpsc::Receiver<Vec<u8>>) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(cap);
+        (WriteQueue { tx }, rx)
+    }
+
+    /// Queue `bytes`; false (and dropped) when full or the writer is gone.
+    pub(crate) fn push(&self, bytes: Vec<u8>) -> bool {
+        self.tx.try_send(bytes).is_ok()
+    }
+}
+
 pub struct LocalTransport {
     shell: Option<String>,
 }
@@ -48,7 +69,7 @@ impl Transport for LocalTransport {
     async fn run(
         self: Box<Self>,
         size: TermSize,
-        mut ctl: mpsc::Receiver<Control>,
+        mut ctl: mpsc::UnboundedReceiver<Control>,
         ev: mpsc::Sender<Event>,
     ) {
         let _ = ev.send(Event::State(ConnState::Connecting)).await;
@@ -132,7 +153,7 @@ impl Transport for LocalTransport {
         }
 
         // Writer: a thread, so a child that stops reading never blocks the runtime.
-        let (wtx, wrx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let (wtx, wrx) = WriteQueue::new(WRITE_QUEUE_CAP);
         match master.take_writer() {
             Ok(mut writer) => {
                 std::thread::Builder::new()
@@ -168,7 +189,7 @@ impl Transport for LocalTransport {
             tokio::select! {
                 _ = &mut exit_rx => { child_exited = true; break; }
                 msg = ctl.recv() => match msg {
-                    Some(Control::Input(bytes)) => { let _ = wtx.send(bytes); }
+                    Some(Control::Input(bytes)) => { let _ = wtx.push(bytes); }
                     Some(Control::Resize(s)) => { let _ = master.resize(pty_size(s)); }
                     Some(Control::Close) | None => break,
                 }
@@ -184,5 +205,36 @@ impl Transport for LocalTransport {
         drop(master);
         let _ = tokio::time::timeout(Duration::from_secs(2), reader_done_rx).await;
         let _ = ev.send(Event::Exited { error: None }).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_queue_is_bounded_and_never_blocks() {
+        let (q, _rx) = WriteQueue::new(4);
+        for _ in 0..4 {
+            assert!(q.push(b"\x1b[?1;2c".to_vec()));
+        }
+        let start = std::time::Instant::now();
+        assert!(
+            !q.push(b"more".to_vec()),
+            "a full queue must refuse, not grow"
+        );
+        assert!(
+            start.elapsed() < Duration::from_millis(50),
+            "push must not block"
+        );
+    }
+
+    #[test]
+    fn write_queue_delivers_in_order() {
+        let (q, rx) = WriteQueue::new(4);
+        q.push(b"a".to_vec());
+        q.push(b"b".to_vec());
+        assert_eq!(rx.recv().unwrap(), b"a");
+        assert_eq!(rx.recv().unwrap(), b"b");
     }
 }

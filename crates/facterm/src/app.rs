@@ -37,6 +37,9 @@ pub struct FactermApp {
     pub(crate) settings: Settings,
     saved_settings: Settings,
     layout_save: Debounce,
+    /// False when the layout file exists but could not be read: never save over it.
+    layout_writable: bool,
+    settings_writable: bool,
     /// A one-line notice shown above the panes (e.g. a layout file that could not be read).
     notice: Option<String>,
     os: Os,
@@ -58,12 +61,32 @@ impl FactermApp {
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(Store::default_dir),
         );
-        let settings = store
-            .load::<Settings>(Settings::FILE)
-            .into_value()
-            .normalized();
+        let mut notices = Vec::new();
+        let settings_out = store.load::<Settings>(Settings::FILE);
+        let settings_writable = !matches!(settings_out, LoadOutcome::Failed { .. });
+        match &settings_out {
+            LoadOutcome::Failed { error, .. } => notices.push(format!(
+                "Settings could not be read ({error}). Changes will not be saved this session."
+            )),
+            LoadOutcome::Recovered { moved_to, .. } => notices.push(format!(
+                "Your settings could not be read and were moved to {}.",
+                moved_to.display()
+            )),
+            _ => {}
+        }
+        let settings = settings_out.into_value().normalized();
+        let mut layout_writable = true;
         let (mut state, notice) = match store.load::<WorkspaceState>(WORKSPACES_FILE) {
             LoadOutcome::Loaded(s) | LoadOutcome::Missing(s) => (s, None),
+            LoadOutcome::Failed { value, error } => {
+                layout_writable = false;
+                (
+                    value,
+                    Some(format!(
+                        "Your saved layout could not be read ({error}). It was left untouched, and layout changes will not be saved this session."
+                    )),
+                )
+            }
             LoadOutcome::Recovered { value, moved_to } => (
                 value,
                 Some(format!(
@@ -73,6 +96,8 @@ impl FactermApp {
             ),
         };
         state.repair();
+        notices.extend(notice);
+        let notice = (!notices.is_empty()).then(|| notices.join(" "));
         let layout_json = serde_json::to_string(&state).unwrap_or_default();
         let tokens = theme::tokens(theme::resolve(settings.theme, theme::os_dark(&cc.egui_ctx)));
         theme::apply(&cc.egui_ctx, &tokens);
@@ -91,6 +116,8 @@ impl FactermApp {
             saved_settings: settings.clone(),
             settings,
             layout_save: Debounce::new(layout_json, SAVE_QUIET),
+            layout_writable,
+            settings_writable,
             notice,
             os: Os::current(),
             tokens,
@@ -520,13 +547,16 @@ impl FactermApp {
 
     /// Write the typed state (pretty, versioned); the debouncer only decides when.
     fn write_layout(&mut self) {
+        if !self.layout_writable {
+            return;
+        }
         if let Err(e) = self.store.save(WORKSPACES_FILE, &self.state) {
             self.notice = Some(format!("Could not save the layout: {e:#}"));
         }
     }
 
     fn persist(&mut self, ctx: &egui::Context) {
-        if self.settings != self.saved_settings {
+        if self.settings_writable && self.settings != self.saved_settings {
             self.settings = self.settings.clone().normalized();
             match self.store.save(Settings::FILE, &self.settings) {
                 Ok(()) => self.saved_settings = self.settings.clone(),
@@ -774,12 +804,16 @@ impl eframe::App for FactermApp {
                         .inner_margin(egui::Margin::symmetric(10, 6)),
                 )
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(t.warning, "●");
-                        ui.label(msg);
+                    // Button first (right-aligned) so long messages wrap instead of
+                    // pushing it off-screen.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("Dismiss").clicked() {
                             self.notice = None;
                         }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.colored_label(t.warning, "●");
+                            ui.add(egui::Label::new(msg).wrap());
+                        });
                     });
                 });
         }

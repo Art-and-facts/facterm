@@ -24,7 +24,7 @@ pub enum PaneStatus {
 const MAX_BATCH: usize = 512 * 1024;
 
 struct Live {
-    ctl: mpsc::Sender<Control>,
+    ctl: mpsc::UnboundedSender<Control>,
     model: Arc<Mutex<TermModel>>,
     status: Arc<Mutex<PaneStatus>>,
 }
@@ -52,13 +52,17 @@ impl SessionRuntime {
 
     /// Start (or restart) the session for `pane`.
     pub fn start(&mut self, pane: PaneId, profile: &SessionProfile, size: TermSize) {
+        self.start_transport(pane, transport_for(profile), size);
+    }
+
+    /// Start `pane` on an explicit transport.
+    pub fn start_transport(&mut self, pane: PaneId, transport: Box<dyn Transport>, size: TermSize) {
         self.close(pane);
-        let (ctl_tx, ctl_rx) = mpsc::channel::<Control>(256);
+        let (ctl_tx, ctl_rx) = mpsc::unbounded_channel::<Control>();
         let (ev_tx, mut ev_rx) = mpsc::channel::<Event>(256);
         let model = Arc::new(Mutex::new(TermModel::new(size)));
         let status = Arc::new(Mutex::new(PaneStatus::Connecting));
-        self.rt
-            .spawn(transport_for(profile).run(size.clamped(), ctl_rx, ev_tx));
+        self.rt.spawn(transport.run(size.clamped(), ctl_rx, ev_tx));
 
         let (m, st, ctx, reply) = (
             model.clone(),
@@ -100,7 +104,7 @@ impl SessionRuntime {
                     }
                 }
                 for r in replies {
-                    let _ = reply.send(Control::Input(r)).await;
+                    let _ = reply.send(Control::Input(r));
                 }
                 ctx.request_repaint();
             }
@@ -124,21 +128,21 @@ impl SessionRuntime {
 
     pub fn input(&self, pane: PaneId, bytes: Vec<u8>) {
         if let Some(l) = self.panes.get(&pane) {
-            let _ = l.ctl.try_send(Control::Input(bytes));
+            let _ = l.ctl.send(Control::Input(bytes));
         }
     }
 
     pub fn resize(&self, pane: PaneId, size: TermSize) {
         if let Some(l) = self.panes.get(&pane) {
             l.model.lock().resize(size);
-            let _ = l.ctl.try_send(Control::Resize(size.clamped()));
+            let _ = l.ctl.send(Control::Resize(size.clamped()));
         }
     }
 
     /// End the session and forget it; the pane becomes Idle.
     pub fn close(&mut self, pane: PaneId) {
         if let Some(l) = self.panes.remove(&pane) {
-            let _ = l.ctl.try_send(Control::Close);
+            let _ = l.ctl.send(Control::Close);
         }
     }
 
@@ -271,5 +275,48 @@ mod tests {
         };
         assert!(wait_until(15, replied), "{}", model.lock().screen_text());
         sr.close(pane);
+    }
+
+    /// Accepts input only after a delay, then reports how many inputs it got.
+    struct SlowCounter;
+
+    #[async_trait::async_trait]
+    impl Transport for SlowCounter {
+        async fn run(
+            self: Box<Self>,
+            _size: TermSize,
+            mut ctl: mpsc::UnboundedReceiver<Control>,
+            ev: mpsc::Sender<Event>,
+        ) {
+            let _ = ev.send(Event::State(ConnState::Connected)).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let mut n = 0;
+            while let Some(c) = ctl.recv().await {
+                match c {
+                    Control::Input(b) if b == b"END" => break,
+                    Control::Input(_) => n += 1,
+                    Control::Close => return,
+                    Control::Resize(_) => {}
+                }
+            }
+            let _ = ev.send(Event::Output(format!("n={n}").into_bytes())).await;
+        }
+    }
+
+    #[test]
+    fn input_burst_is_never_dropped() {
+        let (_rt, mut sr) = runtime();
+        let pane = PaneId(9);
+        sr.start_transport(pane, Box::new(SlowCounter), TermSize::default());
+        for _ in 0..1000 {
+            sr.input(pane, b"x".to_vec());
+        }
+        sr.input(pane, b"END".to_vec());
+        let model = sr.model(pane).unwrap();
+        assert!(
+            wait_until(10, || model.lock().screen_text().contains("n=1000")),
+            "{:?}",
+            model.lock().screen_text()
+        );
     }
 }
