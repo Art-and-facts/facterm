@@ -2,7 +2,9 @@
 
 mod app;
 mod fonts;
+mod persist;
 mod session;
+mod settings;
 mod shortcuts;
 mod smoke;
 mod theme;

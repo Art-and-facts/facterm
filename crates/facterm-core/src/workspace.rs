@@ -74,6 +74,55 @@ impl WorkspaceState {
     }
 }
 
+impl WorkspaceState {
+    /// Make a loaded state self-consistent: at least one workspace, indices in
+    /// range, focus/zoom pointing at panes that exist, unique pane ids, and a
+    /// `next_id` above every id in use.
+    pub fn repair(&mut self) {
+        if self.workspaces.is_empty() {
+            let next = self.next_id;
+            *self = WorkspaceState::default();
+            self.next_id = self.next_id.max(next);
+        }
+        let mut max = 0u64;
+        for ws in &self.workspaces {
+            max = max.max(ws.id);
+            for t in &ws.tabs {
+                max = max.max(t.id);
+                for p in t.root.leaves() {
+                    max = max.max(p.0);
+                }
+            }
+        }
+        let mut next = max.max(self.next_id.saturating_sub(1)) + 1;
+        let mut seen = std::collections::HashSet::new();
+        for ws in &mut self.workspaces {
+            for t in &mut ws.tabs {
+                t.root.for_each_pane_mut(&mut |p| {
+                    if !seen.insert(*p) {
+                        *p = PaneId(next);
+                        seen.insert(*p);
+                        next += 1;
+                    }
+                });
+                if !t.root.contains(t.focused) {
+                    t.focused = t.root.leaves()[0];
+                }
+                if t.zoomed.is_some_and(|z| !t.root.contains(z)) {
+                    t.zoomed = None;
+                }
+            }
+            if ws.active_tab >= ws.tabs.len() {
+                ws.active_tab = 0;
+            }
+        }
+        if self.active >= self.workspaces.len() {
+            self.active = 0;
+        }
+        self.next_id = next;
+    }
+}
+
 impl Versioned for WorkspaceState {
     const VERSION: u32 = 1;
     fn version(&self) -> u32 {

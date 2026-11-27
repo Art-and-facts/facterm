@@ -1,6 +1,8 @@
 //! Top-level application state and frame layout.
 
+use crate::persist::Debounce;
 use crate::session::{PaneStatus, SessionRuntime};
+use crate::settings::{FONT_DEFAULT, FONT_MAX, FONT_MIN, Settings};
 use crate::shortcuts::{AppCommand, Os, take_commands};
 use crate::theme::{self, Tokens};
 use crate::ui::panes::{self, PaneEvent, PaneOpts};
@@ -8,15 +10,16 @@ use crate::ui::tabbar::{self, TabBarAction, TabInfo};
 use egui::{Align2, FontFamily, FontId, vec2};
 use facterm_core::layout::{PaneId, PaneNode, Rect01, SplitDir, neighbour};
 use facterm_core::profile::SessionProfile;
+use facterm_core::store::{LoadOutcome, Store};
 use facterm_core::transport::TermSize;
 use facterm_core::workspace::{Tab, Workspace, WorkspaceState};
 use facterm_term::model::Match;
 use facterm_term::view;
 use std::collections::HashMap;
 
-pub const FONT_DEFAULT: f32 = 13.0;
-pub const FONT_MIN: f32 = 8.0;
-pub const FONT_MAX: f32 = 32.0;
+/// File name (without .json) of the saved workspaces and layout.
+const WORKSPACES_FILE: &str = "workspaces";
+const SAVE_QUIET: std::time::Duration = std::time::Duration::from_millis(300);
 
 struct FindState {
     pane: PaneId,
@@ -30,7 +33,12 @@ pub struct FactermApp {
     _rt: tokio::runtime::Runtime,
     sessions: SessionRuntime,
     pub(crate) state: WorkspaceState,
-    pub(crate) font_size: f32,
+    store: Store,
+    pub(crate) settings: Settings,
+    saved_settings: Settings,
+    layout_save: Debounce,
+    /// A one-line notice shown above the panes (e.g. a layout file that could not be read).
+    notice: Option<String>,
     os: Os,
     tokens: Tokens,
     smoke: crate::smoke::Smoke,
@@ -45,7 +53,28 @@ pub struct FactermApp {
 impl FactermApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> FactermApp {
         crate::fonts::install_fonts(&cc.egui_ctx);
-        let tokens = theme::tokens(true);
+        let store = Store::new(
+            std::env::var_os("FACTERM_DATA_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(Store::default_dir),
+        );
+        let settings = store
+            .load::<Settings>(Settings::FILE)
+            .into_value()
+            .normalized();
+        let (mut state, notice) = match store.load::<WorkspaceState>(WORKSPACES_FILE) {
+            LoadOutcome::Loaded(s) | LoadOutcome::Missing(s) => (s, None),
+            LoadOutcome::Recovered { value, moved_to } => (
+                value,
+                Some(format!(
+                    "Your saved layout could not be read and was moved to {}.",
+                    moved_to.display()
+                )),
+            ),
+        };
+        state.repair();
+        let layout_json = serde_json::to_string(&state).unwrap_or_default();
+        let tokens = theme::tokens(theme::resolve(settings.theme, theme::os_dark(&cc.egui_ctx)));
         theme::apply(&cc.egui_ctx, &tokens);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -57,8 +86,12 @@ impl FactermApp {
         let mut app = FactermApp {
             _rt: rt,
             sessions,
-            state: WorkspaceState::default(),
-            font_size: FONT_DEFAULT,
+            state,
+            store,
+            saved_settings: settings.clone(),
+            settings,
+            layout_save: Debounce::new(layout_json, SAVE_QUIET),
+            notice,
             os: Os::current(),
             tokens,
             smoke: crate::smoke::Smoke::from_env(),
@@ -412,9 +445,9 @@ impl FactermApp {
                     self.grab_focus = Some(f);
                 }
             }
-            FontBigger => self.font_size = (self.font_size + 1.0).min(FONT_MAX),
-            FontSmaller => self.font_size = (self.font_size - 1.0).max(FONT_MIN),
-            FontReset => self.font_size = FONT_DEFAULT,
+            FontBigger => self.settings.font_size = (self.settings.font_size + 1.0).min(FONT_MAX),
+            FontSmaller => self.settings.font_size = (self.settings.font_size - 1.0).max(FONT_MIN),
+            FontReset => self.settings.font_size = FONT_DEFAULT,
             Copy => {
                 if let Some(p) = focused {
                     self.copy(ctx, p);
@@ -470,6 +503,45 @@ impl FactermApp {
             }
             PaneEvent::Find(p) => self.open_find(p),
             PaneEvent::Bell(_) => {}
+        }
+    }
+
+    fn update_theme(&mut self, ctx: &egui::Context) {
+        let dark = theme::resolve(self.settings.theme, theme::os_dark(ctx));
+        if dark != self.tokens.dark {
+            self.tokens = theme::tokens(dark);
+            theme::apply(ctx, &self.tokens);
+        }
+    }
+
+    fn layout_json(&self) -> String {
+        serde_json::to_string(&self.state).unwrap_or_default()
+    }
+
+    /// Write the typed state (pretty, versioned); the debouncer only decides when.
+    fn write_layout(&mut self) {
+        if let Err(e) = self.store.save(WORKSPACES_FILE, &self.state) {
+            self.notice = Some(format!("Could not save the layout: {e:#}"));
+        }
+    }
+
+    fn persist(&mut self, ctx: &egui::Context) {
+        if self.settings != self.saved_settings {
+            self.settings = self.settings.clone().normalized();
+            match self.store.save(Settings::FILE, &self.settings) {
+                Ok(()) => self.saved_settings = self.settings.clone(),
+                Err(e) => self.notice = Some(format!("Could not save settings: {e:#}")),
+            }
+        }
+        if self
+            .layout_save
+            .observe(self.layout_json(), std::time::Instant::now())
+            .is_some()
+        {
+            self.write_layout();
+        }
+        if self.layout_save.is_pending() {
+            ctx.request_repaint_after(SAVE_QUIET);
         }
     }
 
@@ -673,6 +745,7 @@ impl eframe::App for FactermApp {
         for cmd in take_commands(&ctx, self.os) {
             self.run(&ctx, cmd);
         }
+        self.update_theme(&ctx);
         let t = self.tokens;
 
         let infos = self.tab_infos();
@@ -680,12 +753,36 @@ impl eframe::App for FactermApp {
         egui::Panel::top("tabbar")
             .exact_size(tabbar::HEIGHT)
             .frame(egui::Frame::new())
-            .show(ui, |ui| match tabbar::show(ui, &infos, active, &t) {
-                Some(TabBarAction::Select(i)) => self.select_tab(i),
-                Some(TabBarAction::Close(i)) => self.remove_tab(i),
-                Some(TabBarAction::New) => self.new_local_tab(),
-                None => {}
+            .show(ui, |ui| {
+                match tabbar::show(ui, &infos, active, &t, self.os) {
+                    Some(TabBarAction::Select(i)) => self.select_tab(i),
+                    Some(TabBarAction::Close(i)) => self.remove_tab(i),
+                    Some(TabBarAction::New) => self.new_local_tab(),
+                    Some(TabBarAction::ToggleTheme) => {
+                        self.settings.theme =
+                            theme::toggle(self.settings.theme, theme::os_dark(&ctx));
+                    }
+                    None => {}
+                }
             });
+
+        if let Some(msg) = self.notice.clone() {
+            egui::Panel::top("notice")
+                .frame(
+                    egui::Frame::new()
+                        .fill(t.card)
+                        .inner_margin(egui::Margin::symmetric(10, 6)),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(t.warning, "●");
+                        ui.label(msg);
+                        if ui.small_button("Dismiss").clicked() {
+                            self.notice = None;
+                        }
+                    });
+                });
+        }
 
         let mut frame_out = None;
         egui::CentralPanel::default()
@@ -703,7 +800,7 @@ impl eframe::App for FactermApp {
                 let ws_i = self.state.active;
                 let ti = self.state.workspaces[ws_i].active_tab;
                 let opts = PaneOpts {
-                    font_size: self.font_size,
+                    font_size: self.settings.font_size,
                     grab_focus: grab,
                     find: find.as_ref().map(|(p, m, a)| (*p, m.as_slice(), *a)),
                 };
@@ -725,6 +822,8 @@ impl eframe::App for FactermApp {
             }
         }
 
+        self.persist(&ctx);
+
         let all_panes: Vec<egui::Id> = self
             .state
             .workspaces
@@ -739,6 +838,9 @@ impl eframe::App for FactermApp {
     }
 
     fn on_exit(&mut self) {
+        if self.layout_save.flush(self.layout_json()).is_some() {
+            self.write_layout();
+        }
         self.sessions.close_all();
     }
 }

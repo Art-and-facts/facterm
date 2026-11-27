@@ -236,6 +236,17 @@ impl PaneNode {
         }
     }
 
+    /// Visit every leaf's pane id mutably, in tree order.
+    pub fn for_each_pane_mut(&mut self, f: &mut impl FnMut(&mut PaneId)) {
+        match self {
+            PaneNode::Leaf { pane, .. } => f(pane),
+            PaneNode::Split { a, b, .. } => {
+                a.for_each_pane_mut(f);
+                b.for_each_pane_mut(f);
+            }
+        }
+    }
+
     /// Replace the profile of a leaf (e.g. after the saved profile is edited).
     pub fn set_profile(&mut self, target: PaneId, new: SessionProfile) -> bool {
         match self {

@@ -387,3 +387,31 @@ mod tests {
         assert!(!m.take_bell());
     }
 }
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    /// `cargo test --release -p facterm-term -- --ignored --nocapture throughput`
+    #[test]
+    #[ignore]
+    fn throughput() {
+        let mut m = TermModel::new(TermSize::new(188, 53));
+        let line = std::env::var("BENCH_LINE").unwrap_or_else(|_| "y".into());
+        let chunk = format!("{line}\n").repeat(64 * 1024 / (line.len() + 1));
+        let total = 50_000_000usize;
+        let start = std::time::Instant::now();
+        let mut fed = 0;
+        while fed < total {
+            m.feed(chunk.as_bytes());
+            fed += chunk.len();
+        }
+        let secs = start.elapsed().as_secs_f64();
+        eprintln!(
+            "fed {} MB in {:.2}s = {:.1} MB/s",
+            fed / 1_000_000,
+            secs,
+            fed as f64 / 1e6 / secs
+        );
+    }
+}
