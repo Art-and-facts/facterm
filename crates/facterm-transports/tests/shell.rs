@@ -1,4 +1,6 @@
-use facterm_transports::shell::{ShellSpec, default_shell_from};
+#[cfg(unix)]
+use facterm_transports::shell::ShellSpec;
+use facterm_transports::shell::default_shell_from;
 
 #[cfg(unix)]
 #[test]
