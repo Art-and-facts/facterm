@@ -49,3 +49,6 @@ pub fn indexed(i: u8) -> Color32 {
         }
     }
 }
+
+/// Selection over the terminal background, as an opaque colour (#2f5f9a at 0x88 over BG).
+pub const SELECTION_OPAQUE: Color32 = Color32::from_rgb(0x1f, 0x38, 0x57);

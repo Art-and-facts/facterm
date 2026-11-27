@@ -109,6 +109,11 @@ pub fn encode_key(key: Key, mods: Modifiers, mode: TermModeFlags) -> Option<Vec<
         _ => {}
     }
 
+    // Ctrl+Alt is AltGr on Windows/Linux layouts: the character arrives as Text.
+    if mods.ctrl && mods.alt {
+        return None;
+    }
+
     if mods.ctrl {
         let c = match key {
             Key::Space | Key::Num2 => Some(0x00),
@@ -123,7 +128,10 @@ pub fn encode_key(key: Key, mods: Modifiers, mode: TermModeFlags) -> Option<Vec<
         return c.map(|c| esc_prefix(vec![c]));
     }
 
+    // Alt as Meta (ESC prefix). Not on macOS, where Option types characters
+    // such as | [ { ~ on many layouts.
     if mods.alt
+        && !cfg!(target_os = "macos")
         && let Some(l) = letter(key)
     {
         let ch = if mods.shift {
@@ -219,6 +227,7 @@ mod tests {
         assert_eq!(enc(Key::Backspace, ctrl()).unwrap(), b"\x08");
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn alt_letter_is_meta() {
         assert_eq!(enc(Key::X, Modifiers::ALT).unwrap(), b"\x1bx");
@@ -234,6 +243,41 @@ mod tests {
             .unwrap(),
             b"\x1bX"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_option_produces_text_not_meta() {
+        // French/other Mac layouts type | [ { ~ with Option: let the Text event through.
+        assert_eq!(
+            enc(
+                Key::L,
+                Modifiers {
+                    alt: true,
+                    shift: true,
+                    ..N
+                }
+            ),
+            None
+        );
+        assert_eq!(enc(Key::N, Modifiers::ALT), None);
+        assert_eq!(enc(Key::Num5, Modifiers::ALT), None);
+    }
+
+    #[test]
+    fn ctrl_alt_is_altgr_and_produces_text() {
+        // AltGr arrives as Ctrl+Alt on Windows; AZERTY AltGr+0 = @, AltGr+2 = ~.
+        let altgr = Modifiers {
+            ctrl: true,
+            alt: true,
+            command: !cfg!(target_os = "macos"),
+            ..N
+        };
+        assert_eq!(enc(Key::Num0, altgr), None);
+        assert_eq!(enc(Key::Num2, altgr), None);
+        assert_eq!(enc(Key::E, altgr), None);
+        // Non-printable keys still encode with modifiers.
+        assert_eq!(enc(Key::ArrowUp, altgr).unwrap(), b"\x1b[1;7A");
     }
 
     #[test]
