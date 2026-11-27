@@ -1,0 +1,34 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.100"
+authors = ["wsszdev"]
+repository = "https://github.com/wsszdev/facterm"
+
+[workspace.dependencies]
+facterm-core = { path = "crates/facterm-core" }
+facterm-transports = { path = "crates/facterm-transports" }
+facterm-term = { path = "crates/facterm-term" }
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11", "accesskit"] }
+egui = "0.37"
+alacritty_terminal = "0.26"
+portable-pty = "0.9"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+directories = "6"
+parking_lot = "0.13"
+async-trait = "0.1"
+anyhow = "1"
+thiserror = "2"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

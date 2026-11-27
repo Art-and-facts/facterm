@@ -1,0 +1,17 @@
+[package]
+name = "facterm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Cross-platform terminal and network toolkit for network engineers"
+
+[[bin]]
+name = "facterm"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
