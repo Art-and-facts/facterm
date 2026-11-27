@@ -1,0 +1,111 @@
+use facterm_core::layout::{PaneId, PaneNode};
+use facterm_core::profile::SessionProfile;
+use facterm_core::store::{LoadOutcome, Store};
+use facterm_core::workspace::{Tab, WorkspaceState};
+
+fn sample_state() -> WorkspaceState {
+    let mut s = WorkspaceState::default();
+    for _ in 0..2 {
+        let tab_id = s.alloc_id();
+        let pane = PaneId(s.alloc_id());
+        s.workspaces[0].tabs.push(Tab {
+            id: tab_id,
+            title: None,
+            root: PaneNode::Leaf {
+                pane,
+                profile: SessionProfile::local_default(),
+            },
+            focused: pane,
+            zoomed: None,
+        });
+    }
+    s
+}
+
+#[test]
+fn save_then_load_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().to_path_buf());
+    let state = sample_state();
+    store.save("workspaces", &state).unwrap();
+    match store.load::<WorkspaceState>("workspaces") {
+        LoadOutcome::Loaded(v) => assert_eq!(v, state),
+        other => panic!("expected Loaded, got {other:?}"),
+    }
+}
+
+#[test]
+fn missing_file_returns_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().to_path_buf());
+    match store.load::<WorkspaceState>("workspaces") {
+        LoadOutcome::Missing(v) => assert_eq!(v, WorkspaceState::default()),
+        other => panic!("expected Missing, got {other:?}"),
+    }
+}
+
+#[test]
+fn corrupt_file_is_moved_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspaces.json");
+    std::fs::write(&path, "{not json").unwrap();
+    let store = Store::new(dir.path().to_path_buf());
+    match store.load::<WorkspaceState>("workspaces") {
+        LoadOutcome::Recovered { value, moved_to } => {
+            assert_eq!(value, WorkspaceState::default());
+            assert!(moved_to.exists());
+            let name = moved_to.file_name().unwrap().to_string_lossy().to_string();
+            assert!(name.starts_with("workspaces.json.bad-"), "{name}");
+            assert!(!path.exists());
+        }
+        other => panic!("expected Recovered, got {other:?}"),
+    }
+}
+
+#[test]
+fn future_version_is_moved_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = serde_json::to_value(sample_state()).unwrap();
+    state["version"] = 999.into();
+    std::fs::write(dir.path().join("workspaces.json"), state.to_string()).unwrap();
+    let store = Store::new(dir.path().to_path_buf());
+    assert!(matches!(
+        store.load::<WorkspaceState>("workspaces"),
+        LoadOutcome::Recovered { .. }
+    ));
+}
+
+#[test]
+fn save_is_atomic_and_creates_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("a/b");
+    let store = Store::new(nested.clone());
+    store.save("workspaces", &sample_state()).unwrap();
+    store.save("workspaces", &sample_state()).unwrap();
+    let names: Vec<String> = std::fs::read_dir(&nested)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(names, vec!["workspaces.json".to_string()]);
+}
+
+#[test]
+fn default_workspace_state_shape() {
+    let s = WorkspaceState::default();
+    assert_eq!(s.version, 1);
+    assert_eq!(s.workspaces.len(), 1);
+    assert_eq!(s.workspaces[0].name, "Default");
+    assert!(s.workspaces[0].tabs.is_empty());
+    assert_eq!(
+        s.workspaces[0].agent_access,
+        facterm_core::workspace::AgentAccess::Off
+    );
+}
+
+#[test]
+fn alloc_id_is_monotonic() {
+    let mut s = WorkspaceState::default();
+    let a = s.alloc_id();
+    let b = s.alloc_id();
+    assert!(b > a);
+}
