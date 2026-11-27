@@ -202,9 +202,25 @@ impl Transport for LocalTransport {
         }
         // Closing the master ends the reader on every OS; let it flush what's left.
         drop(wtx);
-        drop(master);
+        close_master_off_runtime(master).await;
         let _ = tokio::time::timeout(Duration::from_secs(2), reader_done_rx).await;
         let _ = ev.send(Event::Exited { error: None }).await;
+    }
+}
+
+/// Drop the PTY master on its own thread. On Windows this is ClosePseudoConsole,
+/// which can block while conhost waits on its output pipe; it must never stall
+/// a runtime worker, and the session ends regardless after a few seconds.
+async fn close_master_off_runtime(master: Box<dyn portable_pty::MasterPty + Send>) {
+    let (done_tx, done_rx) = oneshot::channel::<()>();
+    let spawned = std::thread::Builder::new()
+        .name("pty-close".into())
+        .spawn(move || {
+            drop(master);
+            let _ = done_tx.send(());
+        });
+    if spawned.is_ok() {
+        let _ = tokio::time::timeout(Duration::from_secs(3), done_rx).await;
     }
 }
 
