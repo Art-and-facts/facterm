@@ -7,3 +7,9 @@ release/
 .DS_Store
 .env
 .env.local
+
+# Rust
+/target
+# local reference binaries, never committed
+MobaXterm_Portable_v26.6/
+.superpowers/
