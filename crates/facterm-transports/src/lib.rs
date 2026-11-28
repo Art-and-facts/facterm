@@ -4,6 +4,7 @@
 pub mod local;
 pub mod localfs;
 pub mod proxy;
+pub mod serial;
 pub mod sftp;
 pub mod shell;
 pub mod ssh;
