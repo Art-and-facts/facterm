@@ -18,7 +18,6 @@ pub enum Action {
     Find,
     ToggleSidebar,
     Quick(QuickTarget),
-    ToggleTheme,
     Settings,
 }
 
@@ -37,7 +36,6 @@ pub struct ToolbarView {
     pub explorer_ok: bool,
     pub find_on: bool,
     pub sidebar_on: bool,
-    pub dark: bool,
 }
 
 impl ToolbarState {
@@ -199,16 +197,8 @@ impl ToolbarState {
             );
             resp.on_hover_text(tip).clicked()
         };
-        if right(ui, "Settings", "Settings, known hosts, import") {
+        if right(ui, "Settings", "Theme, terminal, known hosts, import") {
             action = Some(Action::Settings);
-        }
-        let theme_label = if v.dark { "Light" } else { "Dark" };
-        if right(
-            ui,
-            theme_label,
-            &format!("Switch to the {} theme", theme_label.to_lowercase()),
-        ) {
-            action = Some(Action::ToggleTheme);
         }
         let right_start = rx - 8.0;
 

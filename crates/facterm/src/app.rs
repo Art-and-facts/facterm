@@ -1672,7 +1672,6 @@ impl eframe::App for FactermApp {
                 || tab_view.is_some_and(|v| v.2),
             find_on: self.find.is_some(),
             sidebar_on: self.settings.sidebar,
-            dark: t.dark,
         };
         let mut tb_action = None;
         egui::Panel::top("toolbar")
@@ -1691,9 +1690,6 @@ impl eframe::App for FactermApp {
                 T::Find => self.run(&ctx, AppCommand::Find),
                 T::ToggleSidebar => self.run(&ctx, AppCommand::ToggleSidebar),
                 T::Quick(q) => self.quick_connect(q),
-                T::ToggleTheme => {
-                    self.settings.theme = theme::toggle(self.settings.theme, theme::os_dark(&ctx));
-                }
                 T::Settings => self.settings_open = !self.settings_open,
             }
         }
