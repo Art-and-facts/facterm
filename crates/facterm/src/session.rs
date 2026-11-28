@@ -33,6 +33,14 @@ pub struct SessionRuntime {
     rt: tokio::runtime::Handle,
     ctx: egui::Context,
     panes: HashMap<PaneId, Live>,
+    notices: Arc<Mutex<Vec<String>>>,
+}
+
+/// Where a session's output is logged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogTarget {
+    pub path: std::path::PathBuf,
+    pub timestamps: bool,
 }
 
 /// A transport that ends at once with `msg` (e.g. a profile that cannot open).
@@ -69,11 +77,24 @@ impl SessionRuntime {
             rt,
             ctx,
             panes: HashMap::new(),
+            notices: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
-    /// Start (or restart) `pane` on `transport`.
+    /// Start (or restart) `pane` on `transport`, without a log (tests).
+    #[cfg(test)]
     pub fn start(&mut self, pane: PaneId, transport: Box<dyn Transport>, size: TermSize) {
+        self.start_logged(pane, transport, size, None);
+    }
+
+    /// Like [`SessionRuntime::start`], also writing output to `log`.
+    pub fn start_logged(
+        &mut self,
+        pane: PaneId,
+        transport: Box<dyn Transport>,
+        size: TermSize,
+        log: Option<LogTarget>,
+    ) {
         self.close(pane);
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel::<Control>();
         let (ev_tx, mut ev_rx) = mpsc::channel::<Event>(256);
@@ -82,14 +103,38 @@ impl SessionRuntime {
         let files = Arc::new(Mutex::new(None));
         self.rt.spawn(transport.run(size.clamped(), ctl_rx, ev_tx));
 
-        let (m, st, fs, ctx, reply) = (
+        let (m, st, fs, ctx, reply, notices) = (
             model.clone(),
             status.clone(),
             files.clone(),
             self.ctx.clone(),
             ctl_tx.clone(),
+            self.notices.clone(),
         );
         self.rt.spawn(async move {
+            let mut logger = log.and_then(|t| {
+                let opened = t
+                    .path
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|_| {
+                        std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(&t.path)
+                    });
+                match opened {
+                    Ok(f) => Some(facterm_core::logging::LogWriter::new(Box::new(f), t.timestamps)),
+                    Err(e) => {
+                        notices.lock().push(format!(
+                            "The session log {} could not be written ({e}); logging is off for this pane.",
+                            t.path.display()
+                        ));
+                        ctx.request_repaint();
+                        None
+                    }
+                }
+            });
             while let Some(first) = ev_rx.recv().await {
                 let mut pending = vec![first];
                 // Coalesce whatever is already queued into one model update.
@@ -110,7 +155,18 @@ impl SessionRuntime {
                     let mut model = m.lock();
                     for e in pending {
                         match e {
-                            Event::Output(b) => replies.extend(model.feed(&b)),
+                            Event::Output(b) => {
+                                if let Some(l) = &mut logger
+                                    && l.feed(&b).is_err()
+                                {
+                                    logger = None;
+                                    notices.lock().push(
+                                        "A session log could not be written (disk full?); logging is off for this pane."
+                                            .into(),
+                                    );
+                                }
+                                replies.extend(model.feed(&b))
+                            }
                             Event::State(ConnState::Connecting) => {
                                 *st.lock() = PaneStatus::Connecting
                             }
@@ -126,7 +182,19 @@ impl SessionRuntime {
                 for r in replies {
                     let _ = reply.send(Control::Input(r));
                 }
+                // Keep the log file current (readable while the session runs).
+                if let Some(l) = &mut logger
+                    && l.flush().is_err()
+                {
+                    logger = None;
+                    notices.lock().push(
+                        "A session log could not be written (disk full?); logging is off for this pane.".into(),
+                    );
+                }
                 ctx.request_repaint();
+            }
+            if let Some(l) = &mut logger {
+                let _ = l.flush();
             }
             // Transport gone without an Exited event: treat as closed.
             let mut s = st.lock();
@@ -192,6 +260,11 @@ impl SessionRuntime {
     }
 
     /// The pane's file view, once its transport has offered one.
+    /// Messages for the notice bar (e.g. a log file that stopped working).
+    pub fn take_notices(&self) -> Vec<String> {
+        std::mem::take(&mut *self.notices.lock())
+    }
+
     pub fn files(&self, pane: PaneId) -> Option<Arc<dyn FileBackend>> {
         self.panes
             .get(&pane)
@@ -368,6 +441,74 @@ mod tests {
             let _ = ev.send(Event::Files(Files(fs))).await;
             while ctl.recv().await.is_some() {}
         }
+    }
+
+    struct Says(&'static [u8]);
+
+    #[async_trait::async_trait]
+    impl Transport for Says {
+        async fn run(
+            self: Box<Self>,
+            _size: TermSize,
+            mut ctl: mpsc::UnboundedReceiver<Control>,
+            ev: mpsc::Sender<Event>,
+        ) {
+            let _ = ev.send(Event::Output(self.0.to_vec())).await;
+            while let Some(c) = ctl.recv().await {
+                if c == Control::Close {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn output_is_logged_as_plain_text() {
+        let (_rt, mut sr) = runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.log");
+        sr.start_logged(
+            PaneId(1),
+            Box::new(Says(b"\x1b[31mhello\x1b[0m\r\n")),
+            TermSize::default(),
+            Some(LogTarget {
+                path: path.clone(),
+                timestamps: false,
+            }),
+        );
+        assert!(wait_until(5, || sr
+            .model(PaneId(1))
+            .is_some_and(|m| m.lock().screen_text().contains("hello"))));
+        sr.close(PaneId(1));
+        let nl = if cfg!(windows) { "\r\n" } else { "\n" };
+        assert!(wait_until(5, || std::fs::read_to_string(&path)
+            .is_ok_and(|t| t == format!("hello{nl}"))));
+    }
+
+    #[test]
+    fn unwritable_log_is_reported_and_session_continues() {
+        let (_rt, mut sr) = runtime();
+        let dir = tempfile::tempdir().unwrap();
+        // A file where the log folder should be: the folder cannot exist.
+        std::fs::write(dir.path().join("blocker"), b"").unwrap();
+        let path = dir.path().join("blocker/s.log");
+        sr.start_logged(
+            PaneId(1),
+            Box::new(Says(b"still here\r\n")),
+            TermSize::default(),
+            Some(LogTarget {
+                path,
+                timestamps: false,
+            }),
+        );
+        assert!(wait_until(5, || sr
+            .model(PaneId(1))
+            .is_some_and(|m| m.lock().screen_text().contains("still here"))));
+        let n = sr.take_notices();
+        assert!(
+            n.iter().any(|m| m.contains("could not be written")),
+            "{n:?}"
+        );
     }
 
     #[test]

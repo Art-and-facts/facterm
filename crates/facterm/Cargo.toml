@@ -26,6 +26,7 @@ serde_json.workspace = true
 anyhow.workspace = true
 png.workspace = true
 arboard.workspace = true
+directories.workspace = true
 async-trait.workspace = true
 rfd.workspace = true
 

@@ -24,6 +24,54 @@ pub struct Settings {
     pub osc52_clipboard: bool,
     pub ai: Option<AiPrefs>,
     pub tftp: TftpPrefs,
+    pub log: LogPrefs,
+}
+
+/// Session logging. Per-session choices override `enabled`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LogPrefs {
+    /// Log every session unless the session says otherwise.
+    pub enabled: bool,
+    /// Folder for log files; `None` = Documents/facterm logs.
+    pub folder: Option<String>,
+    pub template: String,
+    pub timestamps: bool,
+    /// Saved session id → always (true) / never (false).
+    pub sessions: std::collections::BTreeMap<String, bool>,
+}
+
+impl Default for LogPrefs {
+    fn default() -> Self {
+        LogPrefs {
+            enabled: false,
+            folder: None,
+            template: "{session}_{date}_{time}.log".into(),
+            timestamps: false,
+            sessions: Default::default(),
+        }
+    }
+}
+
+impl LogPrefs {
+    /// Whether a session with this profile id is logged.
+    pub fn wants(&self, profile_id: &str) -> bool {
+        self.sessions
+            .get(profile_id)
+            .copied()
+            .unwrap_or(self.enabled)
+    }
+
+    pub fn folder_path(&self) -> std::path::PathBuf {
+        match &self.folder {
+            Some(f) if !f.trim().is_empty() => std::path::PathBuf::from(f),
+            _ => directories::UserDirs::new()
+                .and_then(|u| u.document_dir().map(|d| d.to_path_buf()))
+                .or_else(|| directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()))
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+                .join("facterm logs"),
+        }
+    }
 }
 
 /// TFTP server settings (the server itself never starts on its own).
@@ -93,6 +141,7 @@ impl Default for Settings {
             osc52_clipboard: false,
             ai: None,
             tftp: TftpPrefs::default(),
+            log: LogPrefs::default(),
         }
     }
 }
@@ -186,6 +235,18 @@ mod tests {
         if cfg!(unix) {
             assert!(low_port_hint(69).unwrap().contains("6969"));
         }
+    }
+
+    #[test]
+    fn per_session_log_choice_overrides_global() {
+        let mut l = LogPrefs::default();
+        assert!(!l.wants("a"));
+        l.sessions.insert("a".into(), true);
+        assert!(l.wants("a"));
+        l.enabled = true;
+        l.sessions.insert("b".into(), false);
+        assert!(!l.wants("b") && l.wants("c"));
+        assert!(l.folder_path().ends_with("facterm logs"));
     }
 
     #[test]
