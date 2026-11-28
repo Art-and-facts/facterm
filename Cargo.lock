@@ -1544,6 +1544,7 @@ dependencies = [
  "facterm-transports",
  "parking_lot 0.13.0",
  "png",
+ "rand",
  "rfd",
  "serde",
  "serde_json",

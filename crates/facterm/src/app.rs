@@ -47,6 +47,8 @@ pub struct FactermApp {
     known_hosts: Arc<KnownHostsFile>,
     sims: crate::connect::SimStore,
     ai: crate::ai::AiUi,
+    agent: Option<crate::agent::AgentRuntime>,
+    show_agent_token: bool,
     pub(crate) state: WorkspaceState,
     store: Store,
     pub(crate) settings: Settings,
@@ -462,6 +464,11 @@ impl FactermApp {
             known_hosts: Arc::new(known_hosts),
             sims: Default::default(),
             ai: crate::ai::AiUi::new(),
+            agent: Some(crate::agent::AgentRuntime::new(
+                store.dir(),
+                settings.agent.approval_timeout_secs,
+            )),
+            show_agent_token: false,
             state,
             store,
             saved_settings: settings.clone(),
@@ -1232,6 +1239,128 @@ impl FactermApp {
         if let Err(e) = r {
             self.note(e);
         }
+    }
+
+    // ---- Agent connector ----------------------------------------------------
+
+    /// Start/stop the connector, answer agent requests, show its windows.
+    fn agent_frame(&mut self, ctx: &egui::Context) {
+        let Some(mut a) = self.agent.take() else {
+            return;
+        };
+        let shared = self
+            .state
+            .workspaces
+            .iter()
+            .any(|w| w.agent_access != facterm_core::workspace::AgentAccess::Off);
+        let wake_ctx = ctx.clone();
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> =
+            std::sync::Arc::new(move || wake_ctx.request_repaint());
+        a.core
+            .approvals
+            .set_timeout(i64::from(self.settings.agent.approval_timeout_secs.max(60)) * 1000);
+        a.sync(
+            self.settings.agent.enabled && shared,
+            self.settings.agent.port,
+            &self.sessions.runtime(),
+            wake,
+        );
+        let now = crate::agent::now_ms();
+        a.poll(self, now);
+        if !a.core.approvals.pending().is_empty() {
+            // Timeouts must fire without input.
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        if std::mem::take(&mut a.core.new_request)
+            && !ctx.input(|i| i.viewport().focused.unwrap_or(true))
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
+        let t = self.tokens;
+        let names: Vec<(u64, String)> = self
+            .state
+            .workspaces
+            .iter()
+            .map(|w| (w.id, w.name.clone()))
+            .collect();
+        let name_of = |id: u64| {
+            names
+                .iter()
+                .find(|(i, _)| *i == id)
+                .map(|(_, n)| n.clone())
+                .unwrap_or_default()
+        };
+        let mut answers = Vec::new();
+        if a.queue_open {
+            let reqs = a.core.approvals.pending().to_vec();
+            answers.extend(crate::ui::agent::queue_window(
+                ctx,
+                &mut a.queue_open,
+                &reqs,
+                &name_of,
+                &t,
+            ));
+        }
+        if a.activity_open {
+            crate::ui::agent::activity_window(ctx, &mut a.activity_open, &a.core.audit, &t);
+        }
+        for (id, choice) in answers {
+            a.core.answer(self, id, choice, now);
+        }
+        self.agent = Some(a);
+    }
+
+    /// Banners for waiting requests and the AGENT chip, over visible panes.
+    fn agent_overlays(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &egui::Ui,
+        rects: &[(PaneId, egui::Rect)],
+    ) {
+        let Some(mut a) = self.agent.take() else {
+            return;
+        };
+        let t = self.tokens;
+        let full =
+            self.ws().agent_access == facterm_core::workspace::AgentAccess::Full && a.running();
+        let mut answers = Vec::new();
+        for (pane, rect) in rects {
+            if full {
+                crate::ui::agent::chip(ui, *rect, &t);
+            }
+            let reqs: Vec<&facterm_mcp::gate::PendingRequest> =
+                a.core.approvals.pending_for_pane(pane.0).collect();
+            crate::ui::agent::banners(ctx, pane.0, *rect, &reqs, &t, &mut answers);
+        }
+        let now = crate::agent::now_ms();
+        for (id, choice) in answers {
+            a.core.answer(self, id, choice, now);
+        }
+        self.agent = Some(a);
+    }
+
+    /// Open a saved session in a new tab of workspace `ws_i` without
+    /// switching to it.
+    fn new_tab_in(&mut self, ws_i: usize, profile: SessionProfile) -> PaneId {
+        let pane = PaneId(self.state.alloc_id());
+        let id = self.state.alloc_id();
+        self.start(pane, &profile);
+        let explorer = matches!(profile.kind, facterm_core::profile::SessionKind::Ssh(_));
+        let ws = &mut self.state.workspaces[ws_i];
+        ws.tabs.push(Tab {
+            id,
+            title: None,
+            root: PaneNode::Leaf { pane, profile },
+            focused: pane,
+            zoomed: None,
+            explorer,
+        });
+        if ws_i == self.state.active {
+            ws.active_tab = ws.tabs.len() - 1;
+        }
+        pane
     }
 
     // ---- AI panel and device analysis ------------------------------------
@@ -2625,6 +2754,11 @@ impl eframe::App for FactermApp {
             font: self.settings.font_size,
             tabs: self.ws().tabs.len(),
             tftp_port: self.tftp.as_ref().map(|h| h.local_addr().port()),
+            agents: self
+                .agent
+                .as_ref()
+                .filter(|a| a.running())
+                .map(|a| a.core.approvals.pending().len()),
             multiexec: {
                 let sessions = &self.sessions;
                 let w = self.ws();
@@ -2640,10 +2774,31 @@ impl eframe::App for FactermApp {
                 })
             },
         };
-        egui::Panel::bottom("statusbar")
+        let status_action = egui::Panel::bottom("statusbar")
             .exact_size(statusbar::HEIGHT)
             .frame(egui::Frame::new())
-            .show(ui, |ui| statusbar::show(ui, &status_info, &t));
+            .show(ui, |ui| statusbar::show(ui, &status_info, &t))
+            .inner;
+        match status_action {
+            Some(statusbar::StatusAction::AgentQueue) => {
+                if let Some(a) = &mut self.agent {
+                    a.queue_open = true;
+                }
+            }
+            Some(statusbar::StatusAction::AgentActivity) => {
+                if let Some(a) = &mut self.agent {
+                    a.activity_open = true;
+                }
+            }
+            Some(statusbar::StatusAction::DisconnectAgents) => {
+                self.settings.agent.enabled = false;
+                if let Some(a) = &mut self.agent {
+                    a.stop();
+                }
+                self.note("Agents were disconnected. Turn the connector back on in Settings → Agent connector.".into());
+            }
+            None => {}
+        }
 
         // Sessions sidebar.
         if self.settings.sidebar {
@@ -2692,7 +2847,8 @@ impl eframe::App for FactermApp {
             .exact_size(tabbar::HEIGHT)
             .frame(egui::Frame::new())
             .show(ui, |ui| {
-                match tabbar::show(ui, &infos, active, &ws_names, active_ws, &t, self.os) {
+                let agent_view = (self.ws().agent_access, self.ws().agent_raw);
+                match tabbar::show(ui, &infos, active, &ws_names, active_ws, agent_view, &t, self.os) {
                     Some(TabBarAction::SwitchWorkspace(i)) => {
                         self.run(&ctx, AppCommand::GotoWorkspace(i))
                     }
@@ -2703,6 +2859,21 @@ impl eframe::App for FactermApp {
                             "",
                             Pending::NewWorkspace,
                         ));
+                    }
+                    Some(TabBarAction::AgentAccess(level)) => {
+                        let ws = self.ws_mut();
+                        ws.agent_access = level;
+                        let id = ws.id;
+                        if let Some(a) = &mut self.agent {
+                            a.core.level_changed(id, level, crate::agent::now_ms());
+                        }
+                        if level != facterm_core::workspace::AgentAccess::Off && !self.settings.agent.enabled {
+                            self.note("This workspace is shared, but the agent connector is off. Turn it on in Settings → Agent connector.".into());
+                        }
+                    }
+                    Some(TabBarAction::ToggleAgentRaw) => {
+                        let ws = self.ws_mut();
+                        ws.agent_raw = !ws.agent_raw;
                     }
                     Some(TabBarAction::RenameWorkspace) => {
                         let i = self.state.active;
@@ -2764,6 +2935,7 @@ impl eframe::App for FactermApp {
             self.note(n);
         }
         self.ai_frame(ui, &ctx);
+        self.agent_frame(&ctx);
         let mut frame_out = None;
         let mut explorer_actions: Option<(PaneId, Vec<explorer::Action>)> = None;
         let mut central = egui::Rect::NOTHING;
@@ -2885,6 +3057,7 @@ impl eframe::App for FactermApp {
         }
         if let Some(out) = frame_out {
             self.find_bar(ui, &out.rects);
+            self.agent_overlays(&ctx, ui, &out.rects);
             for ev in out.events {
                 self.handle_pane_event(&ctx, ev);
             }
@@ -2952,6 +3125,21 @@ impl eframe::App for FactermApp {
                 &mut self.settings,
                 self.library.secrets.kind(),
                 &hosts,
+                &crate::ui::agent::SettingsView {
+                    url: self.agent.as_ref().and_then(|a| a.url()),
+                    token: self.agent.as_ref().map(|a| a.token.as_str()).unwrap_or(""),
+                    error: self.agent.as_ref().and_then(|a| a.error.as_deref()),
+                    shared: self
+                        .state
+                        .workspaces
+                        .iter()
+                        .filter(|w| w.agent_access != facterm_core::workspace::AgentAccess::Off)
+                        .count(),
+                    exe: std::env::current_exe()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_else(|_| "facterm".into()),
+                },
+                &mut self.show_agent_token,
                 &t,
             );
             self.settings_open = open;
@@ -2959,6 +3147,16 @@ impl eframe::App for FactermApp {
                 match a {
                     crate::ui::settings::Action::RemoveHost(h, p) => self.known_hosts.remove(&h, p),
                     crate::ui::settings::Action::Import => self.import_from_electron(),
+                    crate::ui::settings::Action::Agent(crate::ui::agent::SettingsAction::Copy(
+                        text,
+                    )) => ctx.copy_text(text),
+                    crate::ui::settings::Action::Agent(
+                        crate::ui::agent::SettingsAction::Regenerate,
+                    ) => {
+                        if let Some(a) = &mut self.agent {
+                            a.regenerate();
+                        }
+                    }
                     crate::ui::settings::Action::OpenLogFolder => {
                         let dir = self.settings.log.folder_path();
                         let _ = std::fs::create_dir_all(&dir);
@@ -3081,6 +3279,24 @@ mod multiexec_tests {
     }
 
     #[test]
+    fn agent_input_never_fans_out() {
+        let mut w = ws(&[1, 2, 3], 1);
+        w.multiexec = MultiExec {
+            on: true,
+            excluded: Default::default(),
+        };
+        let live = |_: PaneId| true;
+        assert_eq!(
+            input_targets(&w, facterm_core::input::Source::Agent, PaneId(2), &live),
+            vec![PaneId(2)]
+        );
+        assert_eq!(
+            input_targets(&w, facterm_core::input::Source::Keyboard, PaneId(2), &live).len(),
+            3
+        );
+    }
+
+    #[test]
     fn multiexec_spans_the_workspace_and_skips_dead_panes() {
         let mut w = ws(&[1, 2, 3, 4], 2);
         w.multiexec = MultiExec {
@@ -3097,5 +3313,106 @@ mod multiexec_tests {
             input_targets(&w, facterm_core::input::Source::Keyboard, PaneId(2), &live),
             vec![PaneId(2)]
         );
+    }
+}
+
+impl crate::agent::Host for FactermApp {
+    fn workspaces(&self) -> Vec<crate::agent::WsInfo> {
+        self.state
+            .workspaces
+            .iter()
+            .map(|w| crate::agent::WsInfo {
+                id: w.id,
+                name: w.name.clone(),
+                level: w.agent_access,
+                raw: w.agent_raw,
+            })
+            .collect()
+    }
+
+    fn panes(&self) -> Vec<crate::agent::PaneInfo> {
+        use facterm_core::profile::SessionKind;
+        let mut out = Vec::new();
+        for w in &self.state.workspaces {
+            for tab in &w.tabs {
+                for p in tab.root.leaves() {
+                    let Some(profile) = tab.root.profile(p) else {
+                        continue;
+                    };
+                    out.push(crate::agent::PaneInfo {
+                        id: p.0,
+                        workspace: w.id,
+                        session: profile.name.clone(),
+                        kind: match profile.kind {
+                            SessionKind::Local { .. } => "local",
+                            SessionKind::Ssh(_) => "ssh",
+                            SessionKind::Telnet(_) => "telnet",
+                            SessionKind::Serial(_) => "serial",
+                            SessionKind::Sim { .. } => "simulated",
+                        },
+                        state: crate::ui::statusbar::status_word(&self.sessions.status(p)),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    fn output(&self, pane: u64, lines: Option<usize>) -> Option<String> {
+        let text = self.sessions.model(PaneId(pane))?.lock().lines_text();
+        let n = lines.unwrap_or_else(|| {
+            self.sizes
+                .get(&PaneId(pane))
+                .map_or(24, |s| usize::from(s.rows))
+        });
+        let all: Vec<&str> = text.lines().collect();
+        Some(all[all.len().saturating_sub(n)..].join("\n"))
+    }
+
+    fn send(&mut self, pane: u64, bytes: &[u8]) {
+        let pane = PaneId(pane);
+        let Some(w) = self
+            .state
+            .workspaces
+            .iter()
+            .find(|w| w.tabs.iter().any(|t| t.root.leaves().contains(&pane)))
+        else {
+            return;
+        };
+        let sessions = &self.sessions;
+        let live = |p: PaneId| matches!(sessions.status(p), PaneStatus::Connected);
+        for p in input_targets(w, facterm_core::input::Source::Agent, pane, &live) {
+            self.sessions.input(p, bytes.to_vec());
+        }
+    }
+
+    fn open(&mut self, workspace: u64, session: &str) -> Result<u64, String> {
+        let ws_i = self
+            .state
+            .workspaces
+            .iter()
+            .position(|w| w.id == workspace)
+            .ok_or("No such workspace.")?;
+        let profile = self
+            .library
+            .lib
+            .profiles
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(session.trim()))
+            .cloned()
+            .ok_or_else(|| format!("No saved session is named “{session}”."))?;
+        Ok(self.new_tab_in(ws_i, profile).0)
+    }
+
+    fn tftp(&self) -> serde_json::Value {
+        match &self.tftp {
+            Some(h) => serde_json::json!({
+                "running": true,
+                "address": h.local_addr().to_string(),
+                "folder": self.settings.tftp.root,
+                "uploads_allowed": self.settings.tftp.allow_write,
+            }),
+            None => serde_json::json!({"running": false}),
+        }
     }
 }
