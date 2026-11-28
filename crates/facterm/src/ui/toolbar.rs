@@ -19,6 +19,7 @@ pub enum Action {
     ToggleSidebar,
     Quick(QuickTarget),
     Tftp,
+    MultiExec,
     Settings,
 }
 
@@ -38,6 +39,7 @@ pub struct ToolbarView {
     pub find_on: bool,
     pub sidebar_on: bool,
     pub tftp_on: bool,
+    pub multiexec_on: bool,
 }
 
 impl ToolbarState {
@@ -183,6 +185,16 @@ impl ToolbarState {
             v.tftp_on,
         ) {
             action = Some(Action::Tftp);
+        }
+        if button(
+            ui,
+            &mut x,
+            "MultiExec",
+            "Type into every pane of this workspace at once",
+            v.has_pane,
+            v.multiexec_on,
+        ) {
+            action = Some(Action::MultiExec);
         }
         let left_end = x + 8.0;
 
