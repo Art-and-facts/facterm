@@ -211,3 +211,41 @@ fn corrupt_file_that_cannot_be_moved_is_reported_as_failed() {
     assert!(matches!(out, LoadOutcome::Failed { .. }), "{out:?}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{not json");
 }
+
+// ------------------------------------------------------------ workspace ops
+
+#[test]
+fn add_rename_switch() {
+    let mut s = WorkspaceState::default();
+    let i = s.add("Lab");
+    assert_eq!((i, s.workspaces.len(), s.active), (1, 2, 0));
+    s.switch(i);
+    assert_eq!(s.active, 1);
+    s.rename(1, "  Lab B ");
+    assert_eq!(s.workspaces[1].name, "Lab B");
+    s.rename(1, "   ");
+    assert_eq!(s.workspaces[1].name, "Lab B", "blank names are ignored");
+    s.switch(99);
+    assert_eq!(s.active, 1, "out of range is ignored");
+    assert_ne!(s.workspaces[0].id, s.workspaces[1].id);
+}
+
+#[test]
+fn remove_active_and_last_keeps_valid_state() {
+    let mut s = WorkspaceState::default();
+    s.add("B");
+    s.add("C");
+    s.switch(2);
+    let gone = s.remove(2).unwrap();
+    assert_eq!(gone.name, "C");
+    assert_eq!(s.active, 1);
+    s.switch(0);
+    s.remove(1);
+    assert_eq!(s.active, 0);
+    // Removing the only workspace leaves a fresh Default.
+    s.remove(0);
+    assert_eq!(s.workspaces.len(), 1);
+    assert_eq!(s.workspaces[0].name, "Default");
+    assert_eq!(s.active, 0);
+    assert!(s.remove(5).is_none());
+}
