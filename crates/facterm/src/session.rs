@@ -123,6 +123,8 @@ impl SessionRuntime {
                             }
                             Event::Exited { error: None } => *st.lock() = PaneStatus::Closed,
                             Event::Exited { error: Some(e) } => *st.lock() = PaneStatus::Error(e),
+                            // Kept per pane once the explorer is wired (Task 9).
+                            Event::Files(_) => {}
                         }
                     }
                 }

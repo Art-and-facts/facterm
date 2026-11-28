@@ -6,9 +6,11 @@ pub mod auth;
 
 pub use auth::AgentSource;
 
+use crate::sftp::SftpBackend;
 use auth::{
     PromptLine, PromptStep, connect_agent, expand_tilde, is_password_prompt, key_is_encrypted,
 };
+use facterm_core::files::Files;
 use facterm_core::known_hosts::{HostCheck, changed_message, fingerprint};
 use facterm_core::profile::SshAuth;
 use facterm_core::transport::{ConnState, Control, Event, TermSize, Transport};
@@ -686,13 +688,14 @@ impl SshTransport {
             hostport(&t.host, t.port)
         ))
         .await;
-        let hops = self.connect_all(io).await?;
-        let Some(target) = hops.last() else {
+        let mut hops = self.connect_all(io).await?;
+        let Some(target) = hops.pop() else {
             return Err(Fail::Msg("No host to connect to.".into()));
         };
+        let target = Arc::new(target.handle);
         let failed = |e: russh::Error| Fail::Msg(describe(&e, t));
         let ch = io
-            .race(target.handle.channel_open_session())
+            .race(target.channel_open_session())
             .await?
             .map_err(failed)?;
         let s = io.size.clamped();
@@ -709,6 +712,12 @@ impl SshTransport {
         .map_err(failed)?;
         io.race(ch.request_shell(true)).await?.map_err(failed)?;
         let _ = io.ev.send(Event::State(ConnState::Connected)).await;
+        let _ = io
+            .ev
+            .send(Event::Files(Files(Arc::new(SftpBackend::new(
+                sftp_opener(Arc::downgrade(&target)),
+            )))))
+            .await;
 
         let (mut rd, wr) = ch.split();
         while let Some(b) = io.typed_ahead.pop_front() {
@@ -749,6 +758,7 @@ impl SshTransport {
             }
         }
         let _ = wr.close().await;
+        let _ = target.disconnect(Disconnect::ByApplication, "", "en").await;
         for hop in hops.iter().rev() {
             let _ = hop
                 .handle
@@ -761,6 +771,26 @@ impl SshTransport {
             Err(Fail::Msg("The connection was lost.".into()))
         }
     }
+}
+
+/// Opens an `sftp` subsystem channel while the session is alive.
+fn sftp_opener(handle: std::sync::Weak<Handle<Client>>) -> crate::sftp::Opener {
+    Box::new(move || {
+        let handle = handle.clone();
+        Box::pin(async move {
+            let h = handle
+                .upgrade()
+                .ok_or_else(|| "The SSH session has ended.".to_string())?;
+            let ch = h
+                .channel_open_session()
+                .await
+                .map_err(|e| format!("Could not open the file view: {e}"))?;
+            ch.request_subsystem(true, "sftp")
+                .await
+                .map_err(|e| format!("The server has no SFTP: {e}"))?;
+            Ok(ch.into_stream())
+        })
+    })
 }
 
 #[async_trait::async_trait]

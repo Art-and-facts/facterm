@@ -2,5 +2,7 @@
 //! the outside world.
 
 pub mod local;
+pub mod localfs;
+pub mod sftp;
 pub mod shell;
 pub mod ssh;

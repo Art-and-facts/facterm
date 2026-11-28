@@ -157,3 +157,44 @@ async fn real_openssh_as_jump_host() {
     r.send("echo via-jump-$((6*7))\r");
     r.found("via-jump-42").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn real_openssh_sftp() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Some(sshd) = start_sshd("Subsystem sftp internal-sftp") else {
+        eprintln!("NOTICE: sshd not available, real OpenSSH test skipped");
+        return;
+    };
+    let mut r = key_login(&sshd, false).await;
+    r.send("echo shell-up\r");
+    r.found("shell-up").await;
+    let fs = r.files.clone().expect("files backend").0;
+    let info = fs.info().await.unwrap();
+    assert!(info.home.starts_with('/'), "{info:?}");
+    let dir = sshd.home.join("sftp-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = dir.to_string_lossy().into_owned();
+    let file = format!("{base}/hello world.txt");
+    let mut w = fs.writer(&file).await.unwrap();
+    w.write_all(b"from facterm").await.unwrap();
+    w.shutdown().await.unwrap();
+    drop(w);
+    let names: Vec<String> = fs
+        .list(&base)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names, vec!["hello world.txt"]);
+    let mut s = String::new();
+    fs.reader(&file)
+        .await
+        .unwrap()
+        .read_to_string(&mut s)
+        .await
+        .unwrap();
+    assert_eq!(s, "from facterm");
+    fs.remove(&base).await.unwrap();
+    assert!(!dir.exists());
+}
