@@ -2,6 +2,7 @@
 //! No UI and no network I/O live here.
 
 pub mod files;
+pub mod highlight;
 pub mod import;
 pub mod input;
 pub mod known_hosts;

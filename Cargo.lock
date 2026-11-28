@@ -1524,6 +1524,7 @@ dependencies = [
  "keyring",
  "parking_lot 0.13.0",
  "pbkdf2",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
