@@ -7,6 +7,7 @@ pub mod proxy;
 pub mod serial;
 pub mod sftp;
 pub mod shell;
+pub mod sim;
 pub mod ssh;
 pub mod telnet;
 pub mod transfers;
