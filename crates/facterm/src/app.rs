@@ -1968,6 +1968,7 @@ impl FactermApp {
             PaneEvent::Close(p) => self.close_pane(p),
             PaneEvent::Connect(p) => self.connect(p),
             PaneEvent::Input(p, bytes) => self.type_input(p, bytes),
+            PaneEvent::Pointer(p, bytes) => self.sessions.input(p, bytes),
             PaneEvent::ToggleMultiExclude(p) => {
                 let mx = &mut self.ws_mut().multiexec;
                 if !mx.excluded.remove(&p) {
@@ -2070,6 +2071,8 @@ impl FactermApp {
                     status: self.sessions.status(t.focused),
                     extra: t.root.leaves().len().saturating_sub(1),
                     color: profile.and_then(|p| p.color),
+                    multi: self.ws().multiexec.on
+                        && crate::ui::panes::tab_has_multi_targets(t, &self.ws().multiexec),
                 }
             })
             .collect()

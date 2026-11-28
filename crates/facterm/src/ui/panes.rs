@@ -31,6 +31,8 @@ pub enum PaneEvent {
     Bell(PaneId),
     RemoteClipboard(String),
     SendBreak(PaneId),
+    /// Mouse / wheel bytes: never broadcast.
+    Pointer(PaneId, Vec<u8>),
     /// Click on a pane's MULTI chip.
     ToggleMultiExclude(PaneId),
 }
@@ -75,6 +77,24 @@ fn status_color(s: &PaneStatus, t: &Tokens) -> egui::Color32 {
         PaneStatus::Error(_) => t.destructive,
         PaneStatus::Idle | PaneStatus::Closed => t.muted_fg,
     }
+}
+
+/// Included MultiExec panes of `tab` hidden behind its zoomed pane.
+pub fn hidden_multi_targets(tab: &Tab, mx: &facterm_core::input::MultiExec) -> usize {
+    match tab.zoomed.filter(|z| tab.root.contains(*z)) {
+        Some(z) => tab
+            .root
+            .leaves()
+            .into_iter()
+            .filter(|p| *p != z && mx.includes(*p))
+            .count(),
+        None => 0,
+    }
+}
+
+/// Whether typing (with MultiExec on) would reach any pane of `tab`.
+pub fn tab_has_multi_targets(tab: &Tab, mx: &facterm_core::input::MultiExec) -> bool {
+    tab.root.leaves().into_iter().any(|p| mx.includes(p))
 }
 
 pub fn show(
@@ -148,6 +168,19 @@ pub fn show(
                 theme::PANE_HEADER_INACTIVE_FG,
             );
             if let Some(mx) = opts.multiexec {
+                let hidden = hidden_multi_targets(tab, mx);
+                if hidden > 0 {
+                    ui.painter().text(
+                        header.right_center() - vec2(92.0, 0.0),
+                        Align2::RIGHT_CENTER,
+                        format!(
+                            "+{hidden} hidden pane{} also receive input",
+                            if hidden == 1 { "" } else { "s" }
+                        ),
+                        FontId::new(9.5, FontFamily::Proportional),
+                        theme::MULTIEXEC,
+                    );
+                }
                 let included = !mx.excluded.contains(&pane);
                 let (text, col) = if included {
                     ("MULTI", theme::MULTIEXEC)
@@ -247,6 +280,9 @@ pub fn show(
                     events.push(PaneEvent::Bell(pane));
                 }
                 let live = matches!(status, PaneStatus::Connected | PaneStatus::Connecting);
+                if live && !out.pointer.is_empty() {
+                    events.push(PaneEvent::Pointer(pane, out.pointer));
+                }
                 if !out.input.is_empty() {
                     if live {
                         events.push(PaneEvent::Input(pane, out.input));
@@ -491,5 +527,65 @@ fn overlay(
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod multi_tests {
+    use super::*;
+    use facterm_core::input::MultiExec;
+    use facterm_core::layout::{PaneNode, SplitDir};
+    use facterm_core::profile::SessionProfile;
+
+    fn tab3() -> Tab {
+        let mut root = PaneNode::Leaf {
+            pane: PaneId(1),
+            profile: SessionProfile::local_default(),
+        };
+        root.split(
+            PaneId(1),
+            SplitDir::Row,
+            PaneId(2),
+            SessionProfile::local_default(),
+            false,
+        );
+        root.split(
+            PaneId(2),
+            SplitDir::Col,
+            PaneId(3),
+            SessionProfile::local_default(),
+            false,
+        );
+        Tab {
+            id: 9,
+            title: None,
+            root,
+            focused: PaneId(1),
+            zoomed: Some(PaneId(1)),
+            explorer: false,
+        }
+    }
+
+    #[test]
+    fn zoom_hides_included_panes_and_they_are_counted() {
+        let t = tab3();
+        let mx = MultiExec {
+            on: true,
+            excluded: [PaneId(3)].into_iter().collect(),
+        };
+        assert_eq!(
+            hidden_multi_targets(&t, &mx),
+            1,
+            "pane 2 is included but hidden"
+        );
+        let mut t2 = t.clone();
+        t2.zoomed = None;
+        assert_eq!(hidden_multi_targets(&t2, &mx), 0);
+        assert!(tab_has_multi_targets(&t, &mx));
+        let all_out = MultiExec {
+            on: true,
+            excluded: [PaneId(1), PaneId(2), PaneId(3)].into_iter().collect(),
+        };
+        assert!(!tab_has_multi_targets(&t, &all_out));
     }
 }

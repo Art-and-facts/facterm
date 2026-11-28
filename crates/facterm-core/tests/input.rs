@@ -80,3 +80,11 @@ fn dead_and_foreign_panes_never_targeted() {
     // A dead origin gets nothing.
     assert!(route(Source::Keyboard, P2, &[P1, P2, P3], &live, &mx(false, &[])).is_empty());
 }
+
+#[test]
+fn multiexec_is_off_after_a_restart_but_exclusions_stay() {
+    let m = mx(true, &[P2]);
+    let back: MultiExec = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+    assert!(!back.on, "MultiExec must never come back on by itself");
+    assert!(back.excluded.contains(&P2));
+}

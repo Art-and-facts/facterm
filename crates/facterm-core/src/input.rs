@@ -21,6 +21,9 @@ pub enum Source {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MultiExec {
+    /// Not saved: MultiExec always starts off, so typing never fans out to
+    /// devices without the user turning it on in this run.
+    #[serde(skip)]
     pub on: bool,
     pub excluded: BTreeSet<PaneId>,
 }

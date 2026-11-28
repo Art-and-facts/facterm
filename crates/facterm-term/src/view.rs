@@ -145,8 +145,10 @@ pub fn cell_colors(fg: Color, bg: Color, flags: Flags, colors: &Colors) -> (Colo
 
 pub struct TerminalResponse {
     pub response: egui::Response,
-    /// Bytes to send to the session.
+    /// Bytes the user typed (keys, IME): the only bytes MultiExec may broadcast.
     pub input: Vec<u8>,
+    /// Bytes produced by the mouse (reports, wheel arrows): this pane only.
+    pub pointer: Vec<u8>,
     /// New size, when the pane's cell grid changed.
     pub resized: Option<TermSize>,
     pub bell: bool,
@@ -183,7 +185,13 @@ struct CellPaint {
 
 /// Recolour the default-coloured cells of one row that match a rule.
 fn apply_highlight(row: &mut [CellPaint], h: &facterm_core::highlight::Highlighter) {
-    let text: String = row.iter().map(|c| c.c).collect();
+    // Trailing blanks are not content (a very wide pane must still highlight).
+    let text: String = row
+        .iter()
+        .map(|c| c.c)
+        .collect::<String>()
+        .trim_end()
+        .to_string();
     for (start, end, [r, g, b]) in h.spans(&text) {
         for cell in row.iter_mut().take(end).skip(start) {
             if cell.default_fg {
@@ -250,6 +258,7 @@ impl<'a> TerminalView<'a> {
         let cell = Self::cell_size(ui.ctx(), self.font_size);
         let mut st: ViewState = ui.data(|d| d.get_temp(self.id)).unwrap_or_default();
         let mut input = Vec::new();
+        let mut pointer = Vec::new();
         let mut bell = false;
 
         if self.active
@@ -351,7 +360,7 @@ impl<'a> TerminalView<'a> {
                         },
                         sgr,
                     ) {
-                        input.extend(b);
+                        pointer.extend(b);
                     }
                 }
                 egui::Event::MouseWheel { unit, delta, .. } if response.hovered() => {
@@ -383,7 +392,7 @@ impl<'a> TerminalView<'a> {
                                     },
                                     sgr,
                                 ) {
-                                    input.extend(b);
+                                    pointer.extend(b);
                                 }
                             }
                         } else if mode.alt_screen {
@@ -393,7 +402,7 @@ impl<'a> TerminalView<'a> {
                                 egui::Key::ArrowDown
                             };
                             for _ in 0..whole.unsigned_abs().min(10) {
-                                input.extend(
+                                pointer.extend(
                                     encode_key(key, egui::Modifiers::NONE, mode)
                                         .unwrap_or_default(),
                                 );
@@ -483,6 +492,7 @@ impl<'a> TerminalView<'a> {
         TerminalResponse {
             response,
             input,
+            pointer,
             resized,
             bell,
             clipboard,
@@ -764,6 +774,67 @@ mod tests {
             out.textures_delta.clear();
         }
         ctx.memory(|m| m.focused()) == Some(id)
+    }
+
+    #[test]
+    fn wide_rows_are_still_highlighted() {
+        // A 450-column pane: the trailing blanks must not count as line length.
+        let mut row: Vec<CellPaint> = format!("error{}", " ".repeat(445))
+            .chars()
+            .map(|c| CellPaint {
+                col: 0,
+                c,
+                fg: palette::FG,
+                bg: Color32::TRANSPARENT,
+                flags: Flags::empty(),
+                default_fg: true,
+            })
+            .collect();
+        let h = facterm_core::highlight::Highlighter::new(
+            facterm_core::highlight::Scheme::Default,
+            &[],
+        )
+        .unwrap();
+        apply_highlight(&mut row, &h);
+        assert_ne!(row[0].fg, palette::FG);
+    }
+
+    #[test]
+    fn wheel_arrows_are_pointer_bytes_not_typed_input() {
+        // In the alternate screen (less, man) the wheel becomes arrow keys.
+        // Those must never look like typing (MultiExec would broadcast them).
+        let ctx = egui::Context::default();
+        let model = Arc::new(Mutex::new(TermModel::new(TermSize::new(80, 24))));
+        model.lock().feed(b"\x1b[?1049h");
+        let id = egui::Id::unique("term-wheel-test");
+        let mut last = None;
+        for frame in 0..3 {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            raw.events
+                .push(egui::Event::PointerMoved(egui::pos2(100.0, 100.0)));
+            if frame == 2 {
+                raw.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, 3.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut out = ctx.run_ui(raw, |ui| {
+                last = Some(TerminalView::new(&model, 13.0, id, true).show(ui));
+            });
+            out.textures_delta.clear();
+        }
+        let r = last.unwrap();
+        assert!(r.input.is_empty(), "typed input: {:?}", r.input);
+        assert_eq!(r.pointer, b"\x1b[A\x1b[A\x1b[A".to_vec());
     }
 
     #[test]

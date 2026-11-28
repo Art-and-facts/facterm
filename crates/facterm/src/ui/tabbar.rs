@@ -34,6 +34,8 @@ pub struct TabInfo {
     /// Panes beyond the first.
     pub extra: usize,
     pub color: Option<facterm_core::profile::TagColor>,
+    /// MultiExec typing reaches a pane in this tab.
+    pub multi: bool,
 }
 
 pub const HEIGHT: f32 = 32.0;
@@ -158,6 +160,11 @@ pub fn show(
         let rect = egui::Rect::from_min_size(egui::pos2(x, bar.top()), vec2(w, HEIGHT));
         let id = ui.scope_id().with(("tab", i));
         let resp = ui.interact(rect, id, Sense::click_and_drag());
+        let resp = if tab.multi {
+            resp.on_hover_text("MultiExec: typing reaches panes in this tab")
+        } else {
+            resp
+        };
         resp.dnd_set_drag_payload(TabDrag(i));
         if let Some(d) = resp.dnd_hover_payload::<TabDrag>()
             && d.0 != i
@@ -212,7 +219,13 @@ pub fn show(
             t.chrome
         };
         ui.painter().rect_filled(rect, 0.0, bg);
-        if selected {
+        if tab.multi {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(rect.left_top(), vec2(w, 3.0)),
+                0.0,
+                crate::theme::MULTIEXEC,
+            );
+        } else if selected {
             ui.painter().rect_filled(
                 egui::Rect::from_min_size(rect.left_top(), vec2(w, 2.0)),
                 0.0,
