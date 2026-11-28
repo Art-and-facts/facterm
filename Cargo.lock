@@ -1230,14 +1230,17 @@ dependencies = [
 name = "facterm-core"
 version = "0.2.0"
 dependencies = [
+ "aes",
  "anyhow",
  "async-trait",
  "base64 0.23.1",
+ "cbc",
  "chacha20poly1305",
  "directories",
  "getrandom",
  "keyring",
  "parking_lot 0.13.0",
+ "pbkdf2",
  "serde",
  "serde_json",
  "sha2",
@@ -2626,6 +2629,16 @@ dependencies = [
  "redox_syscall 0.9.5",
  "smallvec",
  "windows-link",
+]
+
+[[package]]
+name = "pbkdf2"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
+dependencies = [
+ "digest",
+ "hmac",
 ]
 
 [[package]]
