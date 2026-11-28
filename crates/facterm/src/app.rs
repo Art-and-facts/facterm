@@ -79,6 +79,7 @@ pub struct FactermApp {
     tftp_error: Option<String>,
     /// Compiled highlight rules and the settings they came from.
     highlighter: Option<(facterm_core::highlight::Highlighter, String)>,
+    palette: Option<crate::ui::palette::Palette>,
     egui_ctx: egui::Context,
     /// File explorer state per pane (survives reconnects).
     explorers: HashMap<PaneId, ExplorerState>,
@@ -400,6 +401,7 @@ impl FactermApp {
             tftp_log: Vec::new(),
             tftp_error: None,
             highlighter: None,
+            palette: None,
             egui_ctx: cc.egui_ctx.clone(),
             explorers: HashMap::new(),
             transfers,
@@ -879,6 +881,9 @@ impl FactermApp {
                     tab.explorer = !tab.explorer;
                 }
             }
+            OpenPalette => {
+                self.palette = Some(crate::ui::palette::Palette::new(self.palette_items()));
+            }
             ToggleMultiExec => {
                 let mx = &mut self.ws_mut().multiexec;
                 mx.on = !mx.on;
@@ -1093,9 +1098,106 @@ impl FactermApp {
         }
     }
 
+    fn palette_items(&self) -> Vec<crate::ui::palette::Item> {
+        use crate::ui::palette::{Item, Target};
+        let mut items = Vec::new();
+        for (wi, w) in self.state.workspaces.iter().enumerate() {
+            for (ti, tab) in w.tabs.iter().enumerate() {
+                let name = tab
+                    .root
+                    .profile(tab.focused)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "Terminal".into());
+                let n = tab.root.leaves().len();
+                let mut detail = format!(
+                    "{} · {}",
+                    ti + 1,
+                    statusbar::status_word(&self.sessions.status(tab.focused))
+                );
+                if n > 1 {
+                    detail.push_str(&format!(" · {n} panes"));
+                }
+                if self.state.workspaces.len() > 1 {
+                    detail.push_str(&format!(" · {}", w.name));
+                }
+                items.push(Item {
+                    label: name,
+                    detail,
+                    hint: "tab".into(),
+                    target: Target::Tab { ws: wi, tab: ti },
+                });
+            }
+        }
+        let mut profiles: Vec<&SessionProfile> = self.library.lib.profiles.iter().collect();
+        profiles.sort_by(|a, b| facterm_core::library::natural_cmp(&a.name, &b.name));
+        for p in profiles {
+            let mut detail = statusbar::endpoint(p);
+            if !p.folder.is_empty() {
+                detail.push_str(&format!(" · {}", p.folder));
+            }
+            items.push(Item {
+                label: p.name.clone(),
+                detail,
+                hint: "Enter: tab · Shift: split".into(),
+                target: Target::Session(p.id.clone()),
+            });
+        }
+        items.push(Item {
+            label: "Local shell".into(),
+            detail: "this computer".into(),
+            hint: crate::shortcuts::label(AppCommand::NewLocalTab, self.os),
+            target: Target::Local,
+        });
+        if self.state.workspaces.len() > 1 {
+            for (i, w) in self.state.workspaces.iter().enumerate() {
+                items.push(Item {
+                    label: format!("Workspace: {}", w.name),
+                    detail: format!("{} tabs", w.tabs.len()),
+                    hint: String::new(),
+                    target: Target::Workspace(i),
+                });
+            }
+        }
+        for (cmd, label) in crate::shortcuts::COMMANDS {
+            items.push(Item {
+                label: (*label).into(),
+                detail: String::new(),
+                hint: crate::shortcuts::label(*cmd, self.os),
+                target: Target::Command(*cmd),
+            });
+        }
+        items
+    }
+
     /// Session dialog and confirm/prompt dialogs, drawn over everything.
     fn dialogs(&mut self, ctx: &egui::Context) {
         let t = self.tokens;
+        if let Some(p) = &mut self.palette {
+            use crate::ui::palette::{Outcome, Target};
+            match crate::ui::palette::show(ctx, p, &t) {
+                Some(Outcome::Close) => self.palette = None,
+                Some(Outcome::Run(target, alt)) => {
+                    self.palette = None;
+                    match target {
+                        Target::Tab { ws, tab } => {
+                            self.state.switch(ws);
+                            self.select_tab(tab);
+                        }
+                        Target::Session(id) if alt => {
+                            self.open_split(None, &id, SplitDir::Row, false)
+                        }
+                        Target::Session(id) => self.open_profile(&id),
+                        Target::Local => self.new_local_tab(),
+                        Target::Workspace(i) => {
+                            self.state.switch(i);
+                            self.grab_focus = self.focused_pane();
+                        }
+                        Target::Command(c) => self.run(ctx, c),
+                    }
+                }
+                None => {}
+            }
+        }
         if let Some(pick) = &mut self.serial_pick {
             let mut outcome: Option<bool> = None;
             let resp = egui::Modal::new(egui::Id::unique("serial-pick"))

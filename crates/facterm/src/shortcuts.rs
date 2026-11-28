@@ -32,7 +32,31 @@ pub enum AppCommand {
     ToggleSidebar,
     ToggleExplorer,
     ToggleMultiExec,
+    OpenPalette,
 }
+
+/// Commands offered in the palette, with their labels (baseline §8 order).
+pub const COMMANDS: &[(AppCommand, &str)] = &[
+    (AppCommand::NewSession, "New session…"),
+    (AppCommand::NewLocalTab, "New local terminal"),
+    (AppCommand::QuickConnect, "Quick connect…"),
+    (AppCommand::Reconnect, "Reconnect session"),
+    (AppCommand::CloseTab, "Close tab"),
+    (AppCommand::NextTab, "Next tab"),
+    (AppCommand::PrevTab, "Previous tab"),
+    (AppCommand::SplitRight, "Split right"),
+    (AppCommand::SplitDown, "Split down"),
+    (AppCommand::ClosePane, "Close pane"),
+    (AppCommand::ToggleZoom, "Maximize / restore pane"),
+    (AppCommand::ToggleSidebar, "Toggle sessions sidebar"),
+    (AppCommand::ToggleExplorer, "Toggle file explorer"),
+    (AppCommand::ToggleMultiExec, "Toggle MultiExec"),
+    (AppCommand::Find, "Find in terminal"),
+    (AppCommand::Clear, "Clear terminal"),
+    (AppCommand::FontBigger, "Increase font size"),
+    (AppCommand::FontSmaller, "Decrease font size"),
+    (AppCommand::FontReset, "Reset font size"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Os {
@@ -106,6 +130,7 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
                 (Key::B, false) => ToggleSidebar,
                 (Key::E, false) => ToggleExplorer,
                 (Key::M, true) => ToggleMultiExec,
+                (Key::P, false) => OpenPalette,
                 _ => return None,
             })
         }
@@ -142,6 +167,7 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
                 Key::S => ToggleSidebar,
                 Key::B => ToggleExplorer,
                 Key::M => ToggleMultiExec,
+                Key::P => OpenPalette,
                 _ => return None,
             })
         }
@@ -175,6 +201,7 @@ pub fn label(cmd: AppCommand, os: Os) -> String {
         ToggleSidebar => ("Cmd+B", "Ctrl+Shift+S"),
         ToggleExplorer => ("Cmd+E", "Ctrl+Shift+B"),
         ToggleMultiExec => ("Cmd+Shift+M", "Ctrl+Shift+M"),
+        OpenPalette => ("Cmd+P", "Ctrl+Shift+P"),
     };
     match os {
         Os::Mac => mac.to_string(),
@@ -338,6 +365,20 @@ mod tests {
             oth(Key::M, plus(ctrl(), Modifiers::SHIFT)),
             Some(AppCommand::ToggleMultiExec)
         );
+    }
+
+    #[test]
+    fn palette_shortcut_and_command_list() {
+        assert_eq!(mac(Key::P, cmd()), Some(AppCommand::OpenPalette));
+        assert_eq!(
+            oth(Key::P, plus(ctrl(), Modifiers::SHIFT)),
+            Some(AppCommand::OpenPalette)
+        );
+        assert!(!COMMANDS.iter().any(|(c, _)| *c == AppCommand::OpenPalette));
+        for (c, l) in COMMANDS {
+            assert!(!l.is_empty());
+            assert!(!label(*c, Os::Mac).is_empty());
+        }
     }
 
     #[test]
