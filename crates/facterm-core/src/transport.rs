@@ -65,6 +65,8 @@ pub enum ConnState {
 pub enum Event {
     Output(Vec<u8>),
     State(ConnState),
+    /// A file view for this session (SSH sends it once the shell is open).
+    Files(crate::files::Files),
     /// The session ended. `error` is `None` for a normal close.
     Exited {
         error: Option<String>,

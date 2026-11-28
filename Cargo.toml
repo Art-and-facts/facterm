@@ -18,7 +18,7 @@ eframe = { version = "0.37", default-features = false, features = ["default_font
 egui = "0.37"
 alacritty_terminal = "0.26"
 portable-pty = "0.9"
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 directories = "6"
@@ -35,6 +35,7 @@ aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
 pbkdf2 = "0.13"
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2", "des"] }
+russh-sftp = "4"
 rand = { version = "0.10", features = ["thread_rng"] }
 tempfile = "3"
 png = "0.18"

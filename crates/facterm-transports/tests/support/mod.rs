@@ -305,13 +305,7 @@ impl russh::server::Handler for Srv {
     }
 }
 
-pub mod sftp {
-    pub async fn serve<S>(_stream: S, _root: std::path::PathBuf)
-    where
-        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-    {
-    }
-}
+pub mod sftp;
 
 // ------------------------------------------------------------- client side
 
@@ -358,6 +352,7 @@ pub struct Running {
     pub task: JoinHandle<()>,
     pub seen: Vec<u8>,
     pub connected: bool,
+    pub files: Option<facterm_core::files::Files>,
 }
 
 pub fn start(cfg: SshConfig, keys: Arc<dyn HostKeys>) -> Running {
@@ -371,6 +366,7 @@ pub fn start(cfg: SshConfig, keys: Arc<dyn HostKeys>) -> Running {
         task,
         seen: Vec::new(),
         connected: false,
+        files: None,
     }
 }
 
@@ -403,6 +399,7 @@ impl Running {
                 Ok(Some(Event::State(facterm_core::transport::ConnState::Connected))) => {
                     self.connected = true
                 }
+                Ok(Some(Event::Files(f))) => self.files = Some(f),
                 Ok(Some(Event::Exited { error })) => return Waited::Exited(error),
                 Ok(Some(_)) => {}
                 Ok(None) => return Waited::Exited(None),
