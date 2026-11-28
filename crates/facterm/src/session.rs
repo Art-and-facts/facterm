@@ -153,6 +153,12 @@ impl SessionRuntime {
         }
     }
 
+    pub fn send_break(&self, pane: PaneId) {
+        if let Some(l) = self.panes.get(&pane) {
+            let _ = l.ctl.send(Control::Break);
+        }
+    }
+
     pub fn resize(&self, pane: PaneId, size: TermSize) {
         if let Some(l) = self.panes.get(&pane) {
             l.model.lock().resize(size);

@@ -4,14 +4,23 @@
 use crate::library::SecretEdit;
 use crate::theme::Tokens;
 use facterm_core::library::{Library, normalize_folder};
-use facterm_core::profile::{SessionKind, SessionProfile, SshAuth, SshProfile, TagColor};
+use facterm_core::profile::{
+    Flow, Newline, Parity, ProxyConfig, ProxyKind, SerialProfile, SessionKind, SessionProfile,
+    SshAuth, SshProfile, TagColor, TelnetProfile,
+};
 use facterm_core::secrets::StoreKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormKind {
     Ssh,
+    Telnet,
+    Serial,
     Local,
 }
+
+pub const BAUDS: [u32; 11] = [
+    1200, 2400, 4800, 9600, 19200, 38400, 57600, 115_200, 230_400, 460_800, 921_600,
+];
 
 /// A secret field: shows "stored" until the user types or clears it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -55,6 +64,19 @@ pub struct Form {
     pub error: Option<&'static str>,
     /// Kept as is for simulated sessions (not editable until they arrive).
     pub sim: Option<SessionKind>,
+    pub telnet_port: String,
+    pub newline: Newline,
+    pub telnet_keepalive: String,
+    pub serial: SerialProfile,
+    pub serial_baud: String,
+    /// Ports found on this machine (for the picker).
+    pub ports: Vec<String>,
+    pub proxy_kind: Option<ProxyKind>,
+    pub proxy_host: String,
+    pub proxy_port: String,
+    pub proxy_user: String,
+    pub proxy_password: SecretField,
+    pub proxy_command: String,
 }
 
 impl Form {
@@ -78,6 +100,18 @@ impl Form {
             shell: String::new(),
             error: None,
             sim: None,
+            telnet_port: "23".into(),
+            newline: Newline::CrLf,
+            telnet_keepalive: "60".into(),
+            serial: SerialProfile::default(),
+            serial_baud: "9600".into(),
+            ports: Vec::new(),
+            proxy_kind: None,
+            proxy_host: String::new(),
+            proxy_port: "1080".into(),
+            proxy_user: String::new(),
+            proxy_password: SecretField::default(),
+            proxy_command: String::new(),
         }
     }
 
@@ -97,6 +131,20 @@ impl Form {
                 f.jumps = s.jumps.clone();
                 f.keepalive = s.keepalive_secs.to_string();
                 f.legacy = s.legacy_algorithms;
+                f.set_proxy(s.proxy.as_ref());
+            }
+            SessionKind::Telnet(t) => {
+                f.kind = FormKind::Telnet;
+                f.host = t.host.clone();
+                f.telnet_port = t.port.to_string();
+                f.newline = t.newline;
+                f.telnet_keepalive = t.keepalive_secs.to_string();
+                f.set_proxy(t.proxy.as_ref());
+            }
+            SessionKind::Serial(sp) => {
+                f.kind = FormKind::Serial;
+                f.serial = sp.clone();
+                f.serial_baud = sp.baud.to_string();
             }
             SessionKind::Local { shell } => {
                 f.kind = FormKind::Local;
@@ -107,12 +155,45 @@ impl Form {
                 f.username = username.clone();
                 f.sim = Some(p.kind.clone());
             }
-            // Edited properly once the dialog has their fields (task 7).
-            SessionKind::Telnet(_) | SessionKind::Serial(_) => f.sim = Some(p.kind.clone()),
         }
         f.password.stored = has_password;
         f.passphrase.stored = has_passphrase;
         f
+    }
+
+    fn set_proxy(&mut self, p: Option<&ProxyConfig>) {
+        if let Some(p) = p {
+            self.proxy_kind = Some(p.kind);
+            self.proxy_host = p.host.clone();
+            self.proxy_port = p.port.to_string();
+            self.proxy_user = p.username.clone();
+            self.proxy_command = p.command.clone();
+        }
+    }
+
+    fn proxy(&self) -> Option<ProxyConfig> {
+        self.proxy_kind.map(|kind| ProxyConfig {
+            kind,
+            host: self.proxy_host.trim().to_string(),
+            port: self.proxy_port.trim().parse().unwrap_or(1080),
+            username: self.proxy_user.trim().to_string(),
+            command: self.proxy_command.trim().to_string(),
+        })
+    }
+
+    fn validate_proxy(&self) -> Result<(), &'static str> {
+        match self.proxy_kind {
+            None => Ok(()),
+            Some(ProxyKind::Command) if self.proxy_command.trim().is_empty() => {
+                Err("Proxy command is required.")
+            }
+            Some(ProxyKind::Command) => Ok(()),
+            Some(_) if self.proxy_host.trim().is_empty() => Err("Proxy host is required."),
+            Some(_) if !matches!(self.proxy_port.trim().parse::<u16>(), Ok(p) if p > 0) => {
+                Err("Proxy port must be a number from 1 to 65535.")
+            }
+            Some(_) => Ok(()),
+        }
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
@@ -140,6 +221,32 @@ impl Form {
             {
                 return Err("A session cannot be its own jump host.");
             }
+            self.validate_proxy()?;
+        }
+        if self.kind == FormKind::Telnet && self.sim.is_none() {
+            if self.host.trim().is_empty() {
+                return Err("Host is required.");
+            }
+            if !matches!(self.telnet_port.trim().parse::<u16>(), Ok(p) if p > 0) {
+                return Err("Port must be a number from 1 to 65535.");
+            }
+            if self.telnet_keepalive.trim().parse::<u32>().is_err() {
+                return Err("Keep alive must be a number of seconds (0 turns it off).");
+            }
+            self.validate_proxy()?;
+        }
+        if self.kind == FormKind::Serial && self.sim.is_none() {
+            if !matches!(self.serial_baud.trim().parse::<u32>(), Ok(b) if b > 0) {
+                return Err("Speed must be a number of bits per second.");
+            }
+            if self
+                .serial
+                .port
+                .as_deref()
+                .is_some_and(|p| p.trim().is_empty())
+            {
+                return Err("Choose a serial port, or let facterm ask when connecting.");
+            }
         }
         Ok(())
     }
@@ -158,7 +265,19 @@ impl Form {
                     jumps: self.jumps.clone(),
                     keepalive_secs: self.keepalive.trim().parse().unwrap_or(15),
                     legacy_algorithms: self.legacy,
-                    proxy: None,
+                    proxy: self.proxy(),
+                }),
+                FormKind::Telnet => SessionKind::Telnet(TelnetProfile {
+                    host: self.host.trim().to_string(),
+                    port: self.telnet_port.trim().parse().unwrap_or(23),
+                    newline: self.newline,
+                    keepalive_secs: self.telnet_keepalive.trim().parse().unwrap_or(60),
+                    proxy: self.proxy(),
+                }),
+                FormKind::Serial => SessionKind::Serial(SerialProfile {
+                    port: self.serial.port.as_ref().map(|p| p.trim().to_string()),
+                    baud: self.serial_baud.trim().parse().unwrap_or(9600),
+                    ..self.serial.clone()
                 }),
                 FormKind::Local => SessionKind::Local {
                     shell: Some(self.shell.trim().to_string()).filter(|s| !s.is_empty()),
@@ -264,6 +383,17 @@ pub fn show(
             ui.add_enabled_ui(form.sim.is_none(), |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut form.kind, FormKind::Ssh, "SSH");
+                ui.selectable_value(&mut form.kind, FormKind::Telnet, "Telnet");
+                if ui
+                    .selectable_value(&mut form.kind, FormKind::Serial, "Serial")
+                    .clicked()
+                    && form.ports.is_empty()
+                {
+                    form.ports = facterm_transports::serial::list_ports()
+                        .into_iter()
+                        .map(|p| p.name)
+                        .collect();
+                }
                 ui.selectable_value(&mut form.kind, FormKind::Local, "Local shell");
                 ui.add_enabled(false, egui::Button::selectable(false, "Simulated"))
                     .on_disabled_hover_text("Arrives in a later version");
@@ -271,6 +401,8 @@ pub fn show(
             ui.label(
                 egui::RichText::new(match form.kind {
                     FormKind::Ssh => "REAL · An SSH connection, with SFTP file browsing.",
+                    FormKind::Telnet => "REAL · A Telnet connection (unencrypted).",
+                    FormKind::Serial => "REAL · A serial console (USB or built-in port).",
                     FormKind::Local => "REAL · A shell on this computer.",
                 })
                 .color(t.muted_fg)
@@ -328,6 +460,118 @@ pub fn show(
                                 ui.selectable_value(&mut form.auth, SshAuth::Password, "Password");
                                 ui.selectable_value(&mut form.auth, SshAuth::Key, "Key file");
                                 ui.selectable_value(&mut form.auth, SshAuth::Agent, "SSH agent");
+                            });
+                            ui.end_row();
+                        }
+                        FormKind::Telnet => {
+                            ui.label("Host");
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [230.0, 24.0],
+                                    egui::TextEdit::singleline(&mut form.host)
+                                        .hint_text("10.0.0.1")
+                                        .font(egui::TextStyle::Monospace),
+                                );
+                                ui.label("Port");
+                                ui.add_sized(
+                                    [50.0, 24.0],
+                                    egui::TextEdit::singleline(&mut form.telnet_port),
+                                );
+                            });
+                            ui.end_row();
+                            ui.label("Return sends");
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut form.newline, Newline::CrLf, "CR LF");
+                                ui.selectable_value(&mut form.newline, Newline::CrNul, "CR NUL");
+                            });
+                            ui.end_row();
+                            ui.label("Keep alive every");
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [44.0, 22.0],
+                                    egui::TextEdit::singleline(&mut form.telnet_keepalive),
+                                );
+                                ui.label("s (0 = off)");
+                            });
+                            ui.end_row();
+                        }
+                        FormKind::Serial => {
+                            ui.label("Port");
+                            ui.horizontal(|ui| {
+                                let shown = form
+                                    .serial
+                                    .port
+                                    .clone()
+                                    .unwrap_or_else(|| "Choose when connecting".into());
+                                egui::ComboBox::from_id_salt("serial-port")
+                                    .width(230.0)
+                                    .selected_text(shown)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut form.serial.port,
+                                            None,
+                                            "Choose when connecting",
+                                        );
+                                        for p in &form.ports {
+                                            ui.selectable_value(
+                                                &mut form.serial.port,
+                                                Some(p.clone()),
+                                                p,
+                                            );
+                                        }
+                                    });
+                                if ui.button("Refresh").on_hover_text("Look for ports again").clicked() {
+                                    form.ports = facterm_transports::serial::list_ports()
+                                        .into_iter()
+                                        .map(|p| p.name)
+                                        .collect();
+                                }
+                            });
+                            ui.end_row();
+                            ui.label("Speed");
+                            ui.horizontal(|ui| {
+                                egui::ComboBox::from_id_salt("serial-baud")
+                                    .width(110.0)
+                                    .selected_text(form.serial_baud.clone())
+                                    .show_ui(ui, |ui| {
+                                        for b in BAUDS {
+                                            ui.selectable_value(
+                                                &mut form.serial_baud,
+                                                b.to_string(),
+                                                b.to_string(),
+                                            );
+                                        }
+                                    });
+                                ui.label("or");
+                                ui.add_sized(
+                                    [80.0, 22.0],
+                                    egui::TextEdit::singleline(&mut form.serial_baud),
+                                )
+                                .on_hover_text("Custom speed");
+                            });
+                            ui.end_row();
+                            ui.label("Data / stop bits");
+                            ui.horizontal(|ui| {
+                                for d in [5u8, 6, 7, 8] {
+                                    ui.selectable_value(&mut form.serial.data_bits, d, d.to_string());
+                                }
+                                ui.separator();
+                                ui.selectable_value(&mut form.serial.stop_bits, 1, "1");
+                                ui.selectable_value(&mut form.serial.stop_bits, 2, "2");
+                            });
+                            ui.end_row();
+                            ui.label("Parity");
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut form.serial.parity, Parity::None, "None");
+                                ui.selectable_value(&mut form.serial.parity, Parity::Odd, "Odd");
+                                ui.selectable_value(&mut form.serial.parity, Parity::Even, "Even");
+                            });
+                            ui.end_row();
+                            ui.label("Flow control");
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut form.serial.flow, Flow::None, "None");
+                                ui.selectable_value(&mut form.serial.flow, Flow::XonXoff, "XON/XOFF");
+                                ui.selectable_value(&mut form.serial.flow, Flow::RtsCts, "RTS/CTS");
                             });
                             ui.end_row();
                         }
@@ -450,6 +694,49 @@ pub fn show(
                     });
                     ui.checkbox(&mut form.legacy, "Allow legacy algorithms (SHA-1, CBC)")
                         .on_hover_text("Only for old devices. Weaker security.");
+                });
+            }
+            if matches!(form.kind, FormKind::Ssh | FormKind::Telnet) && form.sim.is_none() {
+                ui.collapsing("Proxy", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut form.proxy_kind, None, "None");
+                        ui.selectable_value(&mut form.proxy_kind, Some(ProxyKind::Socks5), "SOCKS5");
+                        ui.selectable_value(&mut form.proxy_kind, Some(ProxyKind::Socks4), "SOCKS4");
+                        ui.selectable_value(&mut form.proxy_kind, Some(ProxyKind::Http), "HTTP");
+                        ui.selectable_value(&mut form.proxy_kind, Some(ProxyKind::Command), "Command");
+                    });
+                    match form.proxy_kind {
+                        None => {}
+                        Some(ProxyKind::Command) => {
+                            ui.add_sized(
+                                [ui.available_width(), 24.0],
+                                egui::TextEdit::singleline(&mut form.proxy_command)
+                                    .hint_text("nc -X 5 -x proxy:1080 %host %port")
+                                    .font(egui::TextStyle::Monospace),
+                            );
+                            ui.label(
+                                egui::RichText::new("%host, %port and %user are replaced. Runs with sh (cmd on Windows).")
+                                    .color(t.muted_fg)
+                                    .size(11.0),
+                            );
+                        }
+                        Some(_) => {
+                            ui.horizontal(|ui| {
+                                ui.label("Host");
+                                ui.add_sized([200.0, 22.0], egui::TextEdit::singleline(&mut form.proxy_host));
+                                ui.label("Port");
+                                ui.add_sized([56.0, 22.0], egui::TextEdit::singleline(&mut form.proxy_port));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("User");
+                                ui.add_sized(
+                                    [200.0, 22.0],
+                                    egui::TextEdit::singleline(&mut form.proxy_user).hint_text("optional"),
+                                );
+                            });
+                            secret_row(ui, "Proxy password (optional)", &mut form.proxy_password, t);
+                        }
+                    }
                 });
             }
             ui.add_space(6.0);
@@ -614,6 +901,77 @@ mod tests {
         let back = f.to_profile("s".into());
         assert_eq!(back.kind, sim.kind);
         assert_eq!(back.name, "edge-renamed");
+    }
+
+    #[test]
+    fn telnet_form_roundtrip_and_validation() {
+        let mut f = Form::new("");
+        f.kind = FormKind::Telnet;
+        f.name = "sw".into();
+        assert_eq!(f.validate(), Err("Host is required."));
+        f.host = "10.0.0.2".into();
+        f.telnet_port = "70000".into();
+        assert!(f.validate().unwrap_err().starts_with("Port"));
+        f.telnet_port = "2323".into();
+        f.newline = facterm_core::profile::Newline::CrNul;
+        assert_eq!(f.validate(), Ok(()));
+        let p = f.to_profile("t".into());
+        let SessionKind::Telnet(t) = &p.kind else {
+            panic!("{p:?}")
+        };
+        assert_eq!(
+            (t.host.as_str(), t.port, t.newline),
+            ("10.0.0.2", 2323, facterm_core::profile::Newline::CrNul)
+        );
+        assert_eq!(
+            Form::from_profile(&p, false, false).to_profile("t".into()),
+            p
+        );
+    }
+
+    #[test]
+    fn serial_form_roundtrip_and_validation() {
+        let mut f = Form::new("");
+        f.kind = FormKind::Serial;
+        f.name = "console".into();
+        f.serial_baud = "abc".into();
+        assert!(f.validate().unwrap_err().contains("Speed"));
+        f.serial_baud = "115200".into();
+        assert_eq!(f.validate(), Ok(()), "port can be chosen at connect");
+        f.serial.port = Some("/dev/ttyUSB0".into());
+        f.serial.parity = facterm_core::profile::Parity::Even;
+        let p = f.to_profile("s".into());
+        let SessionKind::Serial(sp) = &p.kind else {
+            panic!()
+        };
+        assert_eq!(
+            (sp.baud, sp.port.as_deref()),
+            (115_200, Some("/dev/ttyUSB0"))
+        );
+        assert_eq!(
+            Form::from_profile(&p, false, false).to_profile("s".into()),
+            p
+        );
+    }
+
+    #[test]
+    fn proxy_fields_validate_and_save() {
+        let mut f = filled();
+        f.proxy_kind = Some(facterm_core::profile::ProxyKind::Socks5);
+        assert_eq!(f.validate(), Err("Proxy host is required."));
+        f.proxy_host = "proxy".into();
+        f.proxy_port = "1080".into();
+        assert_eq!(f.validate(), Ok(()));
+        let p = f.to_profile("x".into());
+        assert_eq!(p.ssh().unwrap().proxy.as_ref().unwrap().port, 1080);
+        f.proxy_kind = Some(facterm_core::profile::ProxyKind::Command);
+        assert_eq!(f.validate(), Err("Proxy command is required."));
+        f.proxy_command = "nc %host %port".into();
+        assert_eq!(f.validate(), Ok(()));
+        assert_eq!(
+            Form::from_profile(&f.to_profile("x".into()), false, false).proxy_command,
+            "nc %host %port"
+        );
     }
 
     #[test]
