@@ -214,7 +214,19 @@ pub enum SessionKind {
     Ssh(SshProfile),
     Telnet(TelnetProfile),
     Serial(SerialProfile),
-    /// Simulated device (stage 5); imported and listed, not yet openable.
+    /// A session type facterm cannot open (imported from MobaXterm: RDP,
+    /// VNC, FTP…). Kept so nothing is lost.
+    Unsupported {
+        #[serde(default)]
+        kind_name: String,
+        #[serde(default)]
+        host: String,
+        #[serde(default)]
+        port: u16,
+        #[serde(default)]
+        username: String,
+    },
+    /// Simulated device: a Linux box or a Cisco IOS switch inside facterm.
     Sim {
         #[serde(default)]
         flavor: SimFlavor,
@@ -259,6 +271,7 @@ impl SessionProfile {
             SessionKind::Telnet(_) => "TELNET",
             SessionKind::Serial(_) => "SERIAL",
             SessionKind::Sim { .. } => "SIM",
+            SessionKind::Unsupported { .. } => "N/A",
         }
     }
 

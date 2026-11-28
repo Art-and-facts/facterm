@@ -177,6 +177,21 @@ pub fn matches_filter(p: &SessionProfile, filter: &str) -> bool {
                 p.name, host, username, p.folder
             )
         }
+        SessionKind::Unsupported {
+            kind_name,
+            host,
+            username,
+            ..
+        } => {
+            format!(
+                "{} {} {} {} {}",
+                p.name,
+                host,
+                username,
+                p.folder,
+                kind_name.to_lowercase()
+            )
+        }
     }
     .to_lowercase();
     filter
