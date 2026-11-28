@@ -291,10 +291,15 @@ pub fn map_error(
     if status >= 500 {
         return format!("{label} is having issues right now. Try again shortly.");
     }
-    let detail = api_message.unwrap_or_else(|| body.chars().take(300).collect());
     let mut label_cap = label.to_string();
     if let Some(f) = label_cap.get_mut(0..1) {
         f.make_ascii_uppercase();
     }
+    if api_message.is_none() && body.trim_start().starts_with('<') {
+        return format!(
+            "{label_cap} returned an unexpected web page ({status}). A proxy may be blocking it, or the URL is wrong."
+        );
+    }
+    let detail = api_message.unwrap_or_else(|| body.chars().take(300).collect());
     format!("{label_cap} error ({status}): {detail}")
 }

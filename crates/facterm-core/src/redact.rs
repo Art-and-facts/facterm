@@ -15,19 +15,43 @@ macro_rules! re {
 }
 
 re!(PEM, r"-----BEGIN [^-]+-----[\s\S]*?-----END [^-]+-----");
+// A key cut by the context window: an END with its base64 lines, a BEGIN
+// with what follows, or bare runs of base64 lines (the middle of a key).
+re!(
+    PEM_END,
+    r"(?m)(?:^[A-Za-z0-9+/=]{16,}[ \t]*\r?\n)*^-----END [^-]+-----"
+);
+re!(
+    PEM_BEGIN,
+    r"-----BEGIN [^-]+-----(?:\r?\n[A-Za-z0-9+/=]{16,}[ \t]*)*"
+);
+re!(
+    B64_RUN,
+    r"(?m)(?:^[A-Za-z0-9+/]{40,}={0,2}[ \t]*(?:\r?\n|\z)){2,}"
+);
 // Line-oriented secret forms; `(?m)` so `^` is a line start. Each keeps its
 // first group and replaces the value (an optional Cisco type digit is dropped
 // with it, so `secret 5 <hash>` leaks nothing).
 re!(
     CISCO_SECRET,
-    r"(?mi)((?:^|[ \t])(?:enable[ \t]+)?(?:secret|password)|username[ \t]+\S+(?:[ \t]+privilege[ \t]+\d+)?[ \t]+(?:secret|password))[ \t]+(?:[0-9][ \t]+)?\S+"
+    r"(?mi)((?:^|[ \t])(?:enable[ \t]+)?(?:secret|password)(?:[ \t]+level[ \t]+\d+)?|username[ \t]+\S+(?:[ \t]+privilege[ \t]+\d+)?[ \t]+(?:secret|password))[ \t]+(?:[0-9][ \t]+)?\S+"
 );
 re!(
     KEY_STRING,
-    r"(?i)(key-string|pre-shared-key(?:[ \t]+(?:local|remote))?|authentication-key[ \t]+\d+[ \t]+md5|message-digest-key[ \t]+\d+[ \t]+md5)[ \t]+(?:[0-9][ \t]+)?\S+"
+    r"(?i)(key-string|pre-shared-key(?:[ \t]+(?:local|remote))?|authentication-key(?:[ \t]+\d+[ \t]+md5)?|message-digest-key[ \t]+\d+[ \t]+md5|standby[ \t]+\d+[ \t]+authentication(?:[ \t]+text)?|vrrp[ \t]+\d+[ \t]+authentication[ \t]+text|wpa-psk[ \t]+(?:ascii|hex)|encrypted-password|simple-password)[ \t]+(?:[0-9][ \t]+)?\S+"
 );
 re!(BARE_KEY, r"(?mi)((?:^|[ \t])key)[ \t]+(?:[0-9][ \t]+)?\S+");
-re!(SNMP, r"(?i)(snmp-server[ \t]+community)[ \t]+\S+");
+re!(SNMP, r"(?i)((?:snmp-server|snmp)[ \t]+community)[ \t]+\S+");
+re!(
+    SNMP_HOST,
+    r"(?i)(snmp-server[ \t]+host[ \t]+\S+(?:[ \t]+(?:informs|traps))?(?:[ \t]+version[ \t]+(?:1|2c|3[ \t]+(?:auth|noauth|priv)))?)[ \t]+\S+"
+);
+re!(SNMP_USER_LINE, r"(?mi)^[ \t]*snmp-server[ \t]+user\b.*$");
+re!(
+    SNMP_AUTH_PRIV,
+    r"(?i)\b(auth[ \t]+(?:md5|sha\S*)|priv[ \t]+(?:3des|des\S*|aes(?:[ \t]+\d+)?))[ \t]+\S+"
+);
+re!(JUNIPER_9, r#"\$9\$[^\s";]+"#);
 re!(
     KEY_VALUE,
     r"(?i)\b([A-Za-z0-9_.-]*(?:passw(?:or)?d|passwd|pwd|secret|psk|token|api[_-]?key|passphrase)[A-Za-z0-9_.-]*)(\s*[:=][ \t]*)([^\s\[]\S*)"
@@ -51,6 +75,16 @@ fn keep_first(repl: &'static str) -> impl Fn(&Captures) -> String {
 /// Mask secrets, long tokens and public addresses.
 pub fn redact(text: &str) -> String {
     let s = PEM.replace_all(text, "[REDACTED_CRYPTO_KEY]");
+    let s = PEM_END.replace_all(&s, "[REDACTED_CRYPTO_KEY]");
+    let s = PEM_BEGIN.replace_all(&s, "[REDACTED_CRYPTO_KEY]");
+    let s = B64_RUN.replace_all(&s, "[REDACTED_CRYPTO_KEY]\n");
+    let s = SNMP_USER_LINE.replace_all(&s, |c: &Captures| {
+        SNMP_AUTH_PRIV
+            .replace_all(&c[0], keep_first(PW))
+            .into_owned()
+    });
+    let s = SNMP_HOST.replace_all(&s, keep_first("[REDACTED_COMMUNITY]"));
+    let s = JUNIPER_9.replace_all(&s, PW);
     let s = KEY_STRING.replace_all(&s, keep_first(PW));
     let s = SNMP.replace_all(&s, keep_first("[REDACTED_COMMUNITY]"));
     let s = CISCO_SECRET.replace_all(&s, keep_first(PW));
@@ -88,8 +122,13 @@ pub fn redact(text: &str) -> String {
         let whole = &c[0];
         let addr = &c[1];
         let lead = &whole[..whole.len() - addr.len()];
-        match addr.parse::<Ipv6Addr>() {
-            Ok(ip) if is_global_v6(ip) => format!("{lead}[REDACTED_IP]"),
+        // "2001:db8::1:" (address then a colon, as in "Nbr 2001:db8::1: up").
+        let (core, tail) = match addr.strip_suffix(':') {
+            Some(a) if !addr.ends_with("::") => (a, ":"),
+            _ => (addr, ""),
+        };
+        match core.parse::<Ipv6Addr>() {
+            Ok(ip) if is_global_v6(ip) => format!("{lead}[REDACTED_IP]{tail}"),
             _ => whole.to_string(),
         }
     });

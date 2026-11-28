@@ -116,3 +116,77 @@ fn netmasks_are_kept() {
         "mask 255.255.255.252 wildcard 0.0.0.255"
     );
 }
+
+#[test]
+fn more_device_secret_forms() {
+    let cases = [
+        (
+            "snmp-server user bob grp v3 auth sha AuthPass123 priv aes 128 PrivPass456",
+            &["AuthPass123", "PrivPass456"][..],
+        ),
+        (
+            "snmp-server host 192.168.1.5 version 2c MyHostComm",
+            &["MyHostComm"],
+        ),
+        ("snmp-server host 10.0.0.9 HostComm2", &["HostComm2"]),
+        (" ip ospf authentication-key OspfPlain", &["OspfPlain"]),
+        (
+            " ip ospf authentication-key 7 0822455D0A16",
+            &["0822455D0A16"],
+        ),
+        (" standby 1 authentication HsrpText", &["HsrpText"]),
+        (" standby 1 authentication text HsrpText2", &["HsrpText2"]),
+        (" vrrp 1 authentication text VrrpText", &["VrrpText"]),
+        (" wpa-psk ascii 0 WifiPsk99", &["WifiPsk99"]),
+        ("enable password level 15 LvlPw", &["LvlPw"]),
+        ("enable secret level 15 5 $1$xyz$LvlHash", &["LvlHash"]),
+        (
+            "set system root-authentication encrypted-password \"$6$abc$JunHash\"",
+            &["JunHash"],
+        ),
+        (
+            "set snmp community JunComm authorization read-only",
+            &["JunComm"],
+        ),
+        ("authentication-key \"$9$JunKey\";", &["JunKey"]),
+    ];
+    for (line, secrets) in cases {
+        let r = redact(line);
+        for s in secrets {
+            assert!(!r.contains(s), "{s} leaked from {line:?}: {r:?}");
+        }
+    }
+    assert!(
+        redact("snmp-server host 192.168.1.5 version 2c MyHostComm").contains("192.168.1.5"),
+        "private host kept"
+    );
+}
+
+#[test]
+fn cut_pem_blocks_are_redacted() {
+    let key = "MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun\nVTLw7onLRnrq0/IzW7yWR7QkrmBL7jTKEn5u+qKhbwKfBstIs+bMY2Zkp18gnTxK\nLxoS2tFczGkPLPgizskuemMghRniWaoLcyehkd3qqGElvW/VDL5AaWTg0nLVkjRo";
+    let end_only = format!("{key}\n-----END RSA PRIVATE KEY-----\nuser@host:~$ ls");
+    let r = redact(&end_only);
+    assert!(
+        !r.contains("VTLw7onLRnrq0") && !r.contains("IzW7yWR7"),
+        "{r}"
+    );
+    assert!(r.contains("user@host:~$ ls"));
+    let begin_only = format!("$ cat id_rsa\n-----BEGIN RSA PRIVATE KEY-----\n{key}");
+    let r = redact(&begin_only);
+    assert!(!r.contains("IzW7yWR7"), "{r}");
+    assert!(r.contains("$ cat id_rsa"));
+    // Bare base64 runs (the middle of a key) too.
+    let r = redact(&format!("before\n{key}\nafter"));
+    assert!(
+        !r.contains("IzW7yWR7") && r.contains("before") && r.contains("after"),
+        "{r}"
+    );
+}
+
+#[test]
+fn ipv6_followed_by_colon() {
+    let r = redact("Nbr 2001:db8::1: up");
+    assert!(!r.contains("2001:db8::1"), "{r}");
+    assert!(r.contains("Nbr ") && r.contains(": up"), "{r}");
+}

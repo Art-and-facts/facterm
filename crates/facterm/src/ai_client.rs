@@ -15,6 +15,12 @@ pub fn send(req: &HttpReq, cfg: &AiConfig, timeout: Duration) -> Result<String, 
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .user_agent("facterm")
+        // The OS trust store, so TLS-inspecting corporate proxies work.
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
         .build()
         .into();
     let mut r = agent.post(&req.url);
@@ -27,6 +33,7 @@ pub fn send(req: &HttpReq, cfg: &AiConfig, timeout: Duration) -> Result<String, 
     let mut resp = match r.send(&body[..]) {
         Ok(resp) => resp,
         Err(ureq::Error::Timeout(_)) => return Err(timeout_message(cfg, timeout)),
+        Err(e) if is_tls(&e) => return Err(tls_message(cfg)),
         Err(_) => return Err(map_error(cfg.provider, base, &model, None, "")),
     };
     let status = resp.status().as_u16();
@@ -44,6 +51,22 @@ pub fn send(req: &HttpReq, cfg: &AiConfig, timeout: Duration) -> Result<String, 
         return Err(map_error(cfg.provider, base, &model, Some(status), &text));
     }
     parse_reply(cfg.provider, &text)
+}
+
+fn is_tls(e: &ureq::Error) -> bool {
+    match e {
+        ureq::Error::Tls(_) | ureq::Error::Rustls(_) | ureq::Error::TlsRequired => true,
+        // rustls reports handshake failures through the stream as InvalidData.
+        ureq::Error::Io(io) => io.kind() == std::io::ErrorKind::InvalidData,
+        _ => false,
+    }
+}
+
+fn tls_message(cfg: &AiConfig) -> String {
+    format!(
+        "Could not make a secure connection to {}: its certificate is not trusted by this computer (a corporate proxy, or the wrong address?).",
+        cfg.provider.label()
+    )
 }
 
 fn timeout_message(cfg: &AiConfig, timeout: Duration) -> String {
@@ -176,6 +199,25 @@ mod tests {
         let e = ask(&local(&base), Duration::from_millis(400)).unwrap_err();
         assert!(e.contains("did not answer within"), "{e}");
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn tls_failure_says_certificate() {
+        // A plain-HTTP server answering a TLS client: the handshake fails.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let _ = s.write_all(b"HTTP/1.1 400 Bad\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        let cfg = AiConfig {
+            provider: Provider::Local,
+            model: "m".into(),
+            base_url: Some(format!("https://{addr}/v1")),
+        };
+        let e = ask(&cfg, Duration::from_secs(5)).unwrap_err();
+        assert!(e.contains("secure connection"), "{e}");
     }
 
     #[test]

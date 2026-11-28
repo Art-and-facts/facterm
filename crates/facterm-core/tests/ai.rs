@@ -134,3 +134,17 @@ fn error_mapping_rules() {
     assert!(local401.starts_with("The local server rejected the request (401)"));
     let _: Value = json!(null);
 }
+
+#[test]
+fn html_error_body_is_not_shown_raw() {
+    use facterm_core::ai::{Provider, map_error};
+    let e = map_error(
+        Provider::OpenAi,
+        None,
+        "m",
+        Some(400),
+        "<!DOCTYPE html><html><head><title>Blocked</title>",
+    );
+    assert!(!e.contains('<'), "{e}");
+    assert!(e.contains("web page"), "{e}");
+}
