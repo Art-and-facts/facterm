@@ -226,6 +226,87 @@ fn lan_ip() -> Option<std::net::IpAddr> {
         .filter(|ip| !ip.is_unspecified())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabClose {
+    /// Close every tab except this one.
+    Others(usize),
+    /// Close the tabs after this one.
+    ToRight(usize),
+}
+
+/// Remove tabs; returns the panes whose sessions must be closed.
+pub fn close_tabs(ws: &mut Workspace, what: TabClose) -> Vec<PaneId> {
+    let n = ws.tabs.len();
+    let keep = |i: usize| match what {
+        TabClose::Others(k) => i == k,
+        TabClose::ToRight(k) => i <= k,
+    };
+    if matches!(what, TabClose::Others(k) | TabClose::ToRight(k) if k >= n) {
+        return Vec::new();
+    }
+    let active_id = ws.tabs.get(ws.active_tab).map(|t| t.id);
+    let mut gone = Vec::new();
+    let mut kept = Vec::new();
+    for (i, t) in ws.tabs.drain(..).enumerate() {
+        if keep(i) {
+            kept.push(t);
+        } else {
+            gone.extend(t.root.leaves());
+        }
+    }
+    ws.tabs = kept;
+    ws.active_tab = active_id
+        .and_then(|id| ws.tabs.iter().position(|t| t.id == id))
+        .unwrap_or(match what {
+            TabClose::Others(_) => 0,
+            TabClose::ToRight(k) => k,
+        })
+        .min(ws.tabs.len().saturating_sub(1));
+    gone
+}
+
+/// Move tab `from` to index `to` (clamped); the active tab follows. Returns
+/// the new index of the moved tab.
+pub fn move_tab(ws: &mut Workspace, from: usize, to: usize) -> usize {
+    let n = ws.tabs.len();
+    if from >= n {
+        return from;
+    }
+    let to = to.min(n - 1);
+    let active_id = ws.tabs.get(ws.active_tab).map(|t| t.id);
+    let t = ws.tabs.remove(from);
+    ws.tabs.insert(to, t);
+    if let Some(id) = active_id
+        && let Some(i) = ws.tabs.iter().position(|t| t.id == id)
+    {
+        ws.active_tab = i;
+    }
+    to
+}
+
+/// `<name lowercased, spaces → ->.txt` for "Export terminal output".
+pub fn export_file_name(session: &str) -> String {
+    let base: String = session
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_whitespace()
+                || matches!(c, '/' | '\\' | ':' | '<' | '>' | '|' | '?' | '*' | '"')
+            {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if base.is_empty() {
+        "terminal.txt".into()
+    } else {
+        format!("{base}.txt")
+    }
+}
+
 /// Every pane of a workspace (all tabs).
 pub fn workspace_panes(ws: &Workspace) -> Vec<PaneId> {
     ws.tabs.iter().flat_map(|t| t.root.leaves()).collect()
@@ -885,6 +966,21 @@ impl FactermApp {
                     tab.explorer = !tab.explorer;
                 }
             }
+            MoveTabLeft | MoveTabRight => {
+                let ws = self.ws_mut();
+                let i = ws.active_tab;
+                let to = if cmd == MoveTabLeft {
+                    i.saturating_sub(1)
+                } else {
+                    i + 1
+                };
+                move_tab(ws, i, to);
+            }
+            ExportOutput => {
+                if let Some(p) = focused {
+                    self.export_output(p);
+                }
+            }
             GotoWorkspace(i) => {
                 if i < self.state.workspaces.len() {
                     self.state.switch(i);
@@ -1118,6 +1214,53 @@ impl FactermApp {
         };
         if let Err(e) = r {
             self.note(e);
+        }
+    }
+
+    fn export_output(&mut self, pane: PaneId) {
+        let Some(model) = self.sessions.model(pane) else {
+            return;
+        };
+        let name = self
+            .ws()
+            .tabs
+            .iter()
+            .find_map(|t| t.root.profile(pane).map(|p| p.name.clone()))
+            .unwrap_or_default();
+        let text = model.lock().lines_text();
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Export terminal output")
+            .set_file_name(export_file_name(&name))
+            .add_filter("Text / Config", &["txt", "cfg", "conf", "log"])
+            .add_filter("All files", &["*"])
+            .save_file()
+        else {
+            return;
+        };
+        if let Err(e) = std::fs::write(&path, text) {
+            self.note(format!("Could not save {}: {e}", path.display()));
+        }
+    }
+
+    fn close_tabs_cmd(&mut self, what: TabClose) {
+        let gone = close_tabs(self.ws_mut(), what);
+        for p in gone {
+            self.sessions.close(p);
+            self.sizes.remove(&p);
+            self.explorers.remove(&p);
+        }
+        self.find = None;
+        self.grab_focus = self.focused_pane();
+    }
+
+    fn duplicate_tab(&mut self, i: usize) {
+        if let Some(p) = self
+            .ws()
+            .tabs
+            .get(i)
+            .and_then(|t| t.root.profile(t.focused).cloned())
+        {
+            self.new_tab(p);
         }
     }
 
@@ -2279,6 +2422,17 @@ impl eframe::App for FactermApp {
                     Some(TabBarAction::CloseWorkspace) => {
                         self.ask_close_workspace(self.state.active)
                     }
+                    Some(TabBarAction::Duplicate(i)) => self.duplicate_tab(i),
+                    Some(TabBarAction::Reconnect(i)) => {
+                        if let Some(p) = self.ws().tabs.get(i).map(|t| t.focused) {
+                            self.connect(p);
+                        }
+                    }
+                    Some(TabBarAction::CloseOthers(i)) => self.close_tabs_cmd(TabClose::Others(i)),
+                    Some(TabBarAction::CloseRight(i)) => self.close_tabs_cmd(TabClose::ToRight(i)),
+                    Some(TabBarAction::Move { from, to }) => {
+                        move_tab(self.ws_mut(), from, to);
+                    }
                     Some(TabBarAction::Select(i)) => self.select_tab(i),
                     Some(TabBarAction::Close(i)) => self.remove_tab(i),
                     Some(TabBarAction::New) => self.new_local_tab(),
@@ -2569,6 +2723,38 @@ mod multiexec_tests {
             });
         }
         w
+    }
+
+    #[test]
+    fn close_others_and_to_right() {
+        let mut w = ws(&[1, 2, 3, 4], 4);
+        w.active_tab = 3;
+        let gone = close_tabs(&mut w, TabClose::ToRight(1));
+        assert_eq!(gone, vec![PaneId(3), PaneId(4)]);
+        assert_eq!((w.tabs.len(), w.active_tab), (2, 1));
+        let gone = close_tabs(&mut w, TabClose::Others(1));
+        assert_eq!(gone, vec![PaneId(1)]);
+        assert_eq!((w.tabs.len(), w.active_tab), (1, 0));
+        assert!(close_tabs(&mut w, TabClose::ToRight(5)).is_empty());
+    }
+
+    #[test]
+    fn move_tab_left_right_clamped() {
+        let mut w = ws(&[1, 2, 3], 3);
+        w.active_tab = 0;
+        assert_eq!(move_tab(&mut w, 0, 2), 2);
+        assert_eq!(w.tabs[2].focused, PaneId(1));
+        assert_eq!(w.active_tab, 2, "the active tab follows the move");
+        assert_eq!(move_tab(&mut w, 2, 9), 2, "clamped at the edge");
+        assert_eq!(move_tab(&mut w, 2, 0), 0);
+        assert_eq!(w.tabs[0].focused, PaneId(1));
+    }
+
+    #[test]
+    fn export_file_name_from_session() {
+        assert_eq!(export_file_name("Core Router 1"), "core-router-1.txt");
+        assert_eq!(export_file_name("  "), "terminal.txt");
+        assert_eq!(export_file_name("a/b:c"), "a-b-c.txt");
     }
 
     #[test]

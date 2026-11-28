@@ -10,10 +10,22 @@ pub enum TabBarAction {
     /// A sidebar session dropped on the strip.
     DropSession(String),
     SwitchWorkspace(usize),
+    Duplicate(usize),
+    Reconnect(usize),
+    CloseOthers(usize),
+    CloseRight(usize),
+    Move {
+        from: usize,
+        to: usize,
+    },
     NewWorkspace,
     RenameWorkspace,
     CloseWorkspace,
 }
+
+/// Payload while a tab is dragged (its index).
+#[derive(Debug, Clone, Copy)]
+pub struct TabDrag(pub usize);
 
 pub struct TabInfo {
     pub title: String,
@@ -145,7 +157,52 @@ pub fn show(
         let w = (measure(&title, &font) + fixed).clamp(110.0, MAX_TAB_W);
         let rect = egui::Rect::from_min_size(egui::pos2(x, bar.top()), vec2(w, HEIGHT));
         let id = ui.scope_id().with(("tab", i));
-        let resp = ui.interact(rect, id, Sense::click());
+        let resp = ui.interact(rect, id, Sense::click_and_drag());
+        resp.dnd_set_drag_payload(TabDrag(i));
+        if let Some(d) = resp.dnd_hover_payload::<TabDrag>()
+            && d.0 != i
+        {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(rect.left_top(), vec2(2.0, HEIGHT)),
+                0.0,
+                t.primary,
+            );
+        }
+        if let Some(d) = resp.dnd_release_payload::<TabDrag>()
+            && d.0 != i
+        {
+            action = Some(TabBarAction::Move { from: d.0, to: i });
+        }
+        let n = tabs.len();
+        resp.context_menu(|ui| {
+            if ui.button("Duplicate in new tab").clicked() {
+                action = Some(TabBarAction::Duplicate(i));
+                ui.close();
+            }
+            if ui.button("Reconnect").clicked() {
+                action = Some(TabBarAction::Reconnect(i));
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("Close tab").clicked() {
+                action = Some(TabBarAction::Close(i));
+                ui.close();
+            }
+            if ui
+                .add_enabled(n > 1, egui::Button::new("Close other tabs"))
+                .clicked()
+            {
+                action = Some(TabBarAction::CloseOthers(i));
+                ui.close();
+            }
+            if ui
+                .add_enabled(i + 1 < n, egui::Button::new("Close tabs to the right"))
+                .clicked()
+            {
+                action = Some(TabBarAction::CloseRight(i));
+                ui.close();
+            }
+        });
         let selected = i == active;
         let bg = if selected {
             t.background
