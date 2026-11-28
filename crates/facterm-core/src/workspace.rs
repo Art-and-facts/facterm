@@ -36,6 +36,9 @@ pub struct Workspace {
     pub name: String,
     #[serde(default)]
     pub agent_access: AgentAccess,
+    /// Agents read output unredacted (off: same redaction as the AI panel).
+    #[serde(default)]
+    pub agent_raw: bool,
     #[serde(default)]
     pub tabs: Vec<Tab>,
     #[serde(default)]
@@ -62,6 +65,7 @@ impl Default for WorkspaceState {
                 id: 1,
                 name: "Default".to_string(),
                 agent_access: AgentAccess::Off,
+                agent_raw: false,
                 tabs: Vec::new(),
                 active_tab: 0,
                 multiexec: Default::default(),
@@ -78,6 +82,7 @@ impl WorkspaceState {
             id: self.alloc_id(),
             name: name.to_string(),
             agent_access: AgentAccess::Off,
+            agent_raw: false,
             tabs: Vec::new(),
             active_tab: 0,
             multiexec: Default::default(),
