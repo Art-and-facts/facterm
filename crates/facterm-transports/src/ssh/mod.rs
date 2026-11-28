@@ -69,6 +69,8 @@ pub struct SshConfig {
     /// Longest wait for any single server reply once connected (auth steps,
     /// opening the shell). Time spent typing at a prompt does not count.
     pub auth_timeout: Duration,
+    /// Reach the first hop through this proxy.
+    pub proxy: Option<crate::proxy::ProxyTarget>,
 }
 
 impl SshConfig {
@@ -81,6 +83,7 @@ impl SshConfig {
             home: None,
             agent_override: None,
             auth_timeout: Duration::from_secs(30),
+            proxy: None,
         }
     }
 }
@@ -270,6 +273,11 @@ impl client::Handler for Client {
     }
 }
 
+enum HopErr {
+    Proxy(String),
+    Ssh(russh::Error),
+}
+
 /// A connected, authenticated hop.
 struct Hop {
     handle: Handle<Client>,
@@ -339,7 +347,23 @@ impl SshTransport {
         };
         let fut = async {
             match via {
-                None => client::connect(config, (t.host.as_str(), t.port), handler).await,
+                None if self.cfg.proxy.is_some() => {
+                    let stream = crate::proxy::connect(
+                        &t.host,
+                        t.port,
+                        self.cfg.proxy.as_ref(),
+                        &t.username,
+                        self.cfg.connect_timeout,
+                    )
+                    .await
+                    .map_err(HopErr::Proxy)?;
+                    client::connect_stream(config, stream, handler)
+                        .await
+                        .map_err(HopErr::Ssh)
+                }
+                None => client::connect(config, (t.host.as_str(), t.port), handler)
+                    .await
+                    .map_err(HopErr::Ssh),
                 Some(hop) => {
                     let ch = hop
                         .handle
@@ -349,8 +373,11 @@ impl SshTransport {
                             "127.0.0.1",
                             0,
                         )
-                        .await?;
-                    client::connect_stream(config, ch.into_stream(), handler).await
+                        .await
+                        .map_err(HopErr::Ssh)?;
+                    client::connect_stream(config, ch.into_stream(), handler)
+                        .await
+                        .map_err(HopErr::Ssh)
                 }
             }
         };
@@ -361,7 +388,8 @@ impl SshTransport {
                 hostport(&t.host, t.port),
                 limit.as_secs()
             ))),
-            Ok(Err(e)) => {
+            Ok(Err(HopErr::Proxy(m))) => Err(Fail::Msg(format!("{prefix}{m}"))),
+            Ok(Err(HopErr::Ssh(e))) => {
                 let refused = state.lock().refused.take();
                 Err(Fail::Msg(format!(
                     "{prefix}{}",
