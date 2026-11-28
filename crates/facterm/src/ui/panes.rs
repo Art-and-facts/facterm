@@ -45,6 +45,7 @@ pub struct PaneOpts<'a> {
     pub terminal_autofocus: bool,
     /// MultiExec state while it is on.
     pub multiexec: Option<&'a facterm_core::input::MultiExec>,
+    pub highlighter: Option<&'a facterm_core::highlight::Highlighter>,
 }
 
 pub struct PaneFrame {
@@ -222,7 +223,8 @@ pub fn show(
                 let mut view =
                     TerminalView::new(&model, opts.font_size, pane_egui_id(pane), active)
                         .grab_focus(opts.grab_focus == Some(pane))
-                        .auto_focus(opts.terminal_autofocus);
+                        .auto_focus(opts.terminal_autofocus)
+                        .highlighter(opts.highlighter);
                 if let Some((fp, matches, idx)) = opts.find
                     && fp == pane
                 {

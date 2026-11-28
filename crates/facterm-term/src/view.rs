@@ -162,6 +162,7 @@ pub struct TerminalView<'a> {
     grab_focus: bool,
     auto_focus: bool,
     find: Option<(&'a [Match], Option<usize>)>,
+    highlighter: Option<&'a facterm_core::highlight::Highlighter>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -176,6 +177,20 @@ struct CellPaint {
     fg: Color32,
     bg: Color32,
     flags: Flags,
+    /// The program left this cell in the default colour (highlight may paint it).
+    default_fg: bool,
+}
+
+/// Recolour the default-coloured cells of one row that match a rule.
+fn apply_highlight(row: &mut [CellPaint], h: &facterm_core::highlight::Highlighter) {
+    let text: String = row.iter().map(|c| c.c).collect();
+    for (start, end, [r, g, b]) in h.spans(&text) {
+        for cell in row.iter_mut().take(end).skip(start) {
+            if cell.default_fg {
+                cell.fg = Color32::from_rgb(r, g, b);
+            }
+        }
+    }
 }
 
 impl<'a> TerminalView<'a> {
@@ -195,6 +210,7 @@ impl<'a> TerminalView<'a> {
             grab_focus: false,
             auto_focus: true,
             find: None,
+            highlighter: None,
         }
     }
 
@@ -208,6 +224,12 @@ impl<'a> TerminalView<'a> {
     /// (false while another list owns the keyboard).
     pub fn auto_focus(mut self, auto: bool) -> Self {
         self.auto_focus = auto;
+        self
+    }
+
+    /// Colour keywords in default-coloured text (never on the alternate screen).
+    pub fn highlighter(mut self, h: Option<&'a facterm_core::highlight::Highlighter>) -> Self {
+        self.highlighter = h;
         self
     }
 
@@ -491,9 +513,16 @@ impl<'a> TerminalView<'a> {
                 continue;
             }
             let (mut fg, mut bg) = cell_colors(c.fg, c.bg, c.flags, colors);
+            let mut default_fg = matches!(
+                c.fg,
+                Color::Named(NamedColor::Foreground | NamedColor::BrightForeground)
+            ) && !c
+                .flags
+                .intersects(Flags::INVERSE | Flags::DIM | Flags::HIDDEN);
             if selection.is_some_and(|s| s.contains(item.point)) {
                 bg = palette::SELECTION_OPAQUE;
                 fg = palette::FG;
+                default_fg = false;
             }
             if bg == palette::BG {
                 bg = Color32::TRANSPARENT;
@@ -507,7 +536,15 @@ impl<'a> TerminalView<'a> {
                 fg,
                 bg,
                 flags: c.flags,
+                default_fg,
             });
+        }
+        if let Some(h) = self.highlighter
+            && !model.mode().alt_screen
+        {
+            for row in grid.iter_mut() {
+                apply_highlight(row, h);
+            }
         }
 
         let x_of = |col: usize| rect.left() + col as f32 * cell.x;
@@ -735,6 +772,39 @@ mod tests {
         // While a sidebar or explorer list owns the keyboard, the terminal
         // must not grab focus back.
         assert!(!focused_after_frame(false));
+    }
+
+    #[test]
+    fn highlight_skips_coloured_cells() {
+        let mk = |c: char, default_fg: bool| CellPaint {
+            col: 0,
+            c,
+            fg: if default_fg {
+                palette::FG
+            } else {
+                Color32::RED
+            },
+            bg: Color32::TRANSPARENT,
+            flags: Flags::empty(),
+            default_fg,
+        };
+        // "error" where the 2nd letter already has a colour from the program.
+        let mut row: Vec<CellPaint> = "x error"
+            .chars()
+            .enumerate()
+            .map(|(i, c)| mk(c, i != 3))
+            .collect();
+        let h = facterm_core::highlight::Highlighter::new(
+            facterm_core::highlight::Scheme::Default,
+            &[],
+        )
+        .unwrap();
+        apply_highlight(&mut row, &h);
+        let red = Color32::from_rgb(0xe5, 0x76, 0x6d);
+        assert_eq!(row[0].fg, palette::FG, "outside the match");
+        assert_eq!(row[2].fg, red);
+        assert_eq!(row[3].fg, Color32::RED, "program colour wins");
+        assert_eq!(row[6].fg, red);
     }
 
     #[test]

@@ -45,6 +45,54 @@ pub fn show(
                     "Off by default: a remote host could otherwise replace what you paste next.",
                 );
             ui.add_space(8.0);
+            ui.heading("Highlighting");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut s.highlight, "Colour keywords in output");
+                ui.separator();
+                use facterm_core::highlight::Scheme;
+                ui.selectable_value(&mut s.highlight_scheme, Scheme::Default, "General");
+                ui.selectable_value(&mut s.highlight_scheme, Scheme::Network, "Network devices");
+            });
+            ui.label(
+                egui::RichText::new("Your rules (regular expressions) are applied last and win over the built-in ones.")
+                    .color(t.muted_fg)
+                    .size(11.0),
+            );
+            let mut remove = None;
+            for (i, r) in s.highlight_rules.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add_sized([90.0, 22.0], egui::TextEdit::singleline(&mut r.name).hint_text("name"));
+                    ui.add_sized(
+                        [220.0, 22.0],
+                        egui::TextEdit::singleline(&mut r.pattern)
+                            .hint_text(r"e.g. \bBGP\b")
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    let mut c = egui::Color32::from_rgb(r.color[0], r.color[1], r.color[2]);
+                    if ui.color_edit_button_srgba(&mut c).changed() {
+                        r.color = [c.r(), c.g(), c.b()];
+                    }
+                    ui.checkbox(&mut r.case_insensitive, "Aa").on_hover_text("Ignore case");
+                    if ui.small_button("×").on_hover_text("Remove rule").clicked() {
+                        remove = Some(i);
+                    }
+                });
+                if let Err(e) = facterm_core::highlight::Highlighter::validate(r) {
+                    ui.colored_label(t.destructive, e);
+                }
+            }
+            if let Some(i) = remove {
+                s.highlight_rules.remove(i);
+            }
+            if ui.button("Add rule").clicked() {
+                s.highlight_rules.push(facterm_core::highlight::Rule {
+                    name: String::new(),
+                    pattern: String::new(),
+                    color: [0xe0, 0x8a, 0x2e],
+                    case_insensitive: true,
+                });
+            }
+            ui.add_space(8.0);
             ui.heading("Session logs");
             ui.checkbox(&mut s.log.enabled, "Log every session to a file")
                 .on_hover_text("Each session can override this in its settings (Always / Never).");

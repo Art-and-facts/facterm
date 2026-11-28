@@ -20,6 +20,7 @@ pub enum Action {
     Quick(QuickTarget),
     Tftp,
     MultiExec,
+    Highlight,
     Settings,
 }
 
@@ -40,6 +41,7 @@ pub struct ToolbarView {
     pub sidebar_on: bool,
     pub tftp_on: bool,
     pub multiexec_on: bool,
+    pub highlight_on: bool,
 }
 
 impl ToolbarState {
@@ -174,6 +176,16 @@ impl ToolbarState {
             v.find_on,
         ) {
             action = Some(Action::Find);
+        }
+        if button(
+            ui,
+            &mut x,
+            "Highlight",
+            "Colour IPs, errors, interfaces… in terminal output",
+            true,
+            v.highlight_on,
+        ) {
+            action = Some(Action::Highlight);
         }
         sep(ui, &mut x);
         if button(
