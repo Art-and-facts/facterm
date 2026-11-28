@@ -404,7 +404,11 @@ mod tests {
         for (c, l) in COMMANDS {
             assert!(!l.is_empty());
             // Only commands without a key binding have an empty hint.
-            assert_eq!(label(*c, Os::Mac).is_empty(), *c == AppCommand::ExportOutput, "{l}");
+            assert_eq!(
+                label(*c, Os::Mac).is_empty(),
+                *c == AppCommand::ExportOutput,
+                "{l}"
+            );
         }
     }
 

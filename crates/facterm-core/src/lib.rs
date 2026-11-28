@@ -11,6 +11,7 @@ pub mod library;
 pub mod logging;
 pub mod palette;
 pub mod profile;
+pub mod redact;
 pub mod secrets;
 pub mod store;
 pub mod transport;
