@@ -77,15 +77,6 @@ pub fn resolve(pref: ThemePref, os_dark: Option<bool>) -> bool {
     }
 }
 
-/// The explicit preference opposite to what is shown now.
-pub fn toggle(pref: ThemePref, os_dark: Option<bool>) -> ThemePref {
-    if resolve(pref, os_dark) {
-        ThemePref::Light
-    } else {
-        ThemePref::Dark
-    }
-}
-
 /// The OS appearance as egui reports it, if known.
 pub fn os_dark(ctx: &egui::Context) -> Option<bool> {
     ctx.input(|i| i.raw.system_theme)
@@ -139,14 +130,5 @@ mod tests {
         assert!(resolve(ThemePref::System, None));
         assert!(!resolve(ThemePref::Light, Some(true)));
         assert!(resolve(ThemePref::Dark, Some(false)));
-    }
-
-    #[test]
-    fn toggle_from_system_flips_effective() {
-        // OS is light, pref is System: effective light, toggle must give Dark.
-        assert_eq!(toggle(ThemePref::System, Some(false)), ThemePref::Dark);
-        assert_eq!(toggle(ThemePref::System, Some(true)), ThemePref::Light);
-        assert_eq!(toggle(ThemePref::Dark, Some(true)), ThemePref::Light);
-        assert_eq!(toggle(ThemePref::Light, None), ThemePref::Dark);
     }
 }
