@@ -35,3 +35,38 @@ ureq.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# `cargo packager --release` (from this crate's directory): .app/.dmg, NSIS,
+# .deb and AppImage. Signing on macOS uses the APPLE_* environment variables
+# when they are set; otherwise the packages are unsigned (see README).
+[package.metadata.packager]
+product-name = "facterm"
+identifier = "fr.facterm.app"
+category = "DeveloperTool"
+publisher = "facterm"
+copyright = "MIT licensed"
+description = "Cross-platform terminal and network toolkit for network engineers"
+icons = ["assets/icon.png", "assets/icon.icns", "assets/icon.ico"]
+out-dir = "../../dist"
+binaries-dir = "../../target/release"
+binaries = [{ path = "facterm", main = true }]
+before-packaging-command = "cargo build --release -p facterm"
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"
+
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"
+
+[package.metadata.packager.deb]
+depends = ["libxkbcommon0", "libgl1", "libudev1"]
+desktop-template = "assets/facterm.desktop"
+
+[package.metadata.generate-rpm]
+name = "facterm"
+summary = "Terminal and network toolkit for network engineers"
+assets = [
+  { source = "target/release/facterm", dest = "/usr/bin/facterm", mode = "755" },
+  { source = "crates/facterm/assets/facterm.desktop", dest = "/usr/share/applications/facterm.desktop", mode = "644" },
+  { source = "crates/facterm/assets/icon-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/facterm.png", mode = "644" },
+]
