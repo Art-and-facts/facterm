@@ -36,6 +36,54 @@ impl TagColor {
     }
 }
 
+/// How an SSH session authenticates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SshAuth {
+    #[default]
+    Password,
+    Key,
+    Agent,
+}
+
+/// SSH session settings. Secrets (password, passphrase) live in the secret store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshProfile {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub auth: SshAuth,
+    pub key_path: Option<String>,
+    /// Saved SSH profile ids to hop through, in order.
+    pub jumps: Vec<String>,
+    pub keepalive_secs: u32,
+    pub legacy_algorithms: bool,
+}
+
+impl Default for SshProfile {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: 22,
+            username: String::new(),
+            auth: SshAuth::Password,
+            key_path: None,
+            jumps: Vec::new(),
+            keepalive_secs: 15,
+            legacy_algorithms: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SimFlavor {
+    #[default]
+    Linux,
+    Cisco,
+}
+
 /// What kind of session a profile opens, with its type-specific settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -44,6 +92,16 @@ pub enum SessionKind {
         /// Program to run; `None` means the platform default shell.
         #[serde(default)]
         shell: Option<String>,
+    },
+    Ssh(SshProfile),
+    /// Simulated device (stage 5); imported and listed, not yet openable.
+    Sim {
+        #[serde(default)]
+        flavor: SimFlavor,
+        #[serde(default)]
+        host: String,
+        #[serde(default)]
+        username: String,
     },
 }
 
@@ -77,6 +135,15 @@ impl SessionProfile {
     pub fn type_label(&self) -> &'static str {
         match self.kind {
             SessionKind::Local { .. } => "LOCAL",
+            SessionKind::Ssh(_) => "SSH",
+            SessionKind::Sim { .. } => "SIM",
+        }
+    }
+
+    pub fn ssh(&self) -> Option<&SshProfile> {
+        match &self.kind {
+            SessionKind::Ssh(s) => Some(s),
+            _ => None,
         }
     }
 }

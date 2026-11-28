@@ -38,6 +38,29 @@ pub struct SessionRuntime {
 fn transport_for(profile: &SessionProfile) -> Box<dyn Transport> {
     match &profile.kind {
         SessionKind::Local { shell } => Box::new(LocalTransport::new(shell.clone())),
+        _ => Box::new(Unavailable(format!(
+            "{} sessions are not available in this build yet.",
+            profile.type_label()
+        ))),
+    }
+}
+
+/// A transport that ends immediately with an error (session types not wired yet).
+struct Unavailable(String);
+
+#[async_trait::async_trait]
+impl Transport for Unavailable {
+    async fn run(
+        self: Box<Self>,
+        _size: TermSize,
+        _ctl: tokio::sync::mpsc::UnboundedReceiver<facterm_core::transport::Control>,
+        ev: tokio::sync::mpsc::Sender<facterm_core::transport::Event>,
+    ) {
+        let _ = ev
+            .send(facterm_core::transport::Event::Exited {
+                error: Some(self.0),
+            })
+            .await;
     }
 }
 

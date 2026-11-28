@@ -2,6 +2,7 @@
 //! No UI and no network I/O live here.
 
 pub mod layout;
+pub mod library;
 pub mod profile;
 pub mod store;
 pub mod transport;
