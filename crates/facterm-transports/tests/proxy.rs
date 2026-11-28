@@ -362,3 +362,17 @@ async fn command_failing_late_reports_its_stderr() {
     assert!(m.starts_with("proxy command"), "{m}");
     assert!(m.contains("bastion: Permission denied"), "{m}");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn command_exiting_cleanly_with_warnings_is_not_an_error() {
+    let mut p = proxy(ProxyKind::Command, "127.0.0.1:1".parse().unwrap(), "", None);
+    p.command = "sleep 0.3; echo 'Warning: Permanently added host' >&2; exit 0".into();
+    let mut s = connect("h", 22, Some(&p), "me", T).await.unwrap();
+    let mut b = [0u8; 16];
+    let n = tokio::time::timeout(T, s.read(&mut b))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n, 0, "a clean exit is a normal end of stream");
+}

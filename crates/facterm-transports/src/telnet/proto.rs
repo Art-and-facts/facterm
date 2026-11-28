@@ -213,7 +213,26 @@ impl Telnet {
             return Vec::new();
         }
         let mut out = Vec::with_capacity(bytes.len());
-        for &b in bytes {
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            i += 1;
+            if b == 0x1b {
+                // Skip a whole escape sequence (arrow keys etc.).
+                match bytes.get(i) {
+                    Some(b'[') => {
+                        i += 1;
+                        while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                    Some(b'O') => i += 2,
+                    Some(_) => i += 1,
+                    None => {}
+                }
+                continue;
+            }
             match b {
                 b'\r' => out.extend_from_slice(b"\r\n"),
                 0x7f | 0x08 => out.extend_from_slice(b"\x08 \x08"),
@@ -352,6 +371,12 @@ mod tests {
             t().encode_input(&[b'a', 0xFF, b'\r']),
             vec![b'a', 0xFF, 0xFF, b'\r', b'\n']
         );
+    }
+
+    #[test]
+    fn local_echo_skips_escape_sequences() {
+        let t = t();
+        assert_eq!(t.local_echo(b"\x1b[Aab\x1bOBc\r"), b"abc\r\n".to_vec());
     }
 
     #[test]

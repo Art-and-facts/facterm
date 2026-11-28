@@ -237,16 +237,28 @@ pub fn label(cmd: AppCommand, os: Os) -> String {
 
 /// Collect app shortcuts from this frame's input and remove those key events,
 /// so the terminal never sees them.
+/// Match a key event: the logical key first, then — for digit keys only —
+/// the physical key (Shift turns digits into symbols, e.g. Shift+1 = "!").
+/// Letters never fall back: on AZERTY, logical A sits on physical Q.
+pub fn match_event(key: Key, physical: Option<Key>, m: Modifiers, os: Os) -> Option<AppCommand> {
+    match_shortcut(key, m, os).or_else(|| {
+        physical
+            .filter(|p| *p != key && (digit(*p).is_some() || *p == Key::Num0))
+            .and_then(|p| match_shortcut(p, m, os))
+    })
+}
+
 pub fn take_commands(ctx: &egui::Context, os: Os) -> Vec<AppCommand> {
     let mut out = Vec::new();
     ctx.input_mut(|i| {
         i.events.retain(|e| match e {
             egui::Event::Key {
                 key,
+                physical_key,
                 pressed,
                 modifiers,
                 ..
-            } => match match_shortcut(*key, *modifiers, os) {
+            } => match match_event(*key, *physical_key, *modifiers, os) {
                 Some(cmd) => {
                     if *pressed {
                         out.push(cmd);
@@ -437,6 +449,36 @@ mod tests {
         let cs = plus(ctrl(), Modifiers::SHIFT);
         assert_eq!(oth(Key::PageUp, cs), Some(AppCommand::MoveTabLeft));
         assert_eq!(oth(Key::PageDown, cs), Some(AppCommand::MoveTabRight));
+    }
+
+    #[test]
+    fn shifted_digit_falls_back_to_the_physical_key() {
+        // US layout: Ctrl+Alt+Shift+1 arrives as logical "!" with physical 1.
+        let cas = plus(plus(ctrl(), Modifiers::ALT), Modifiers::SHIFT);
+        assert_eq!(
+            match_event(Key::Exclamationmark, Some(Key::Num1), cas, Os::Other),
+            Some(AppCommand::GotoWorkspace(0))
+        );
+        // Letters never fall back (AZERTY: logical A on physical Q = close tab).
+        assert_eq!(
+            match_event(
+                Key::A,
+                Some(Key::Q),
+                plus(ctrl(), Modifiers::SHIFT),
+                Os::Other
+            ),
+            None
+        );
+        // The logical key wins when it matches on its own.
+        assert_eq!(
+            match_event(
+                Key::D,
+                Some(Key::Q),
+                plus(ctrl(), Modifiers::SHIFT),
+                Os::Other
+            ),
+            Some(AppCommand::SplitRight)
+        );
     }
 
     #[test]

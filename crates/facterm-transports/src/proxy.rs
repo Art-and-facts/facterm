@@ -290,13 +290,27 @@ impl AsyncRead for ChildStream {
             && buf.filled().len() == before
         {
             // End of output: if the command failed, say why.
-            let status = self.child.try_wait().ok().flatten();
+            // stdout can close a moment before the process is reaped.
+            let mut status = self.child.try_wait().ok().flatten();
+            for _ in 0..10 {
+                if status.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                status = self.child.try_wait().ok().flatten();
+            }
             let tail = self
                 .stderr_tail
                 .lock()
                 .map(|t| String::from_utf8_lossy(&t).trim().to_string())
                 .unwrap_or_default();
-            if status.is_some_and(|s| !s.success()) || !tail.is_empty() {
+            // A clean exit is a normal end even if it printed warnings
+            // (`ssh -W` says "Permanently added …").
+            let failed = match status {
+                Some(s) => !s.success(),
+                None => !tail.is_empty(),
+            };
+            if failed {
                 let mut msg = format!("proxy command `{}` ended", self.line);
                 if let Some(s) = status {
                     msg.push_str(&format!(" ({s})"));
