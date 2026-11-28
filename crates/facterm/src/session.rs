@@ -26,7 +26,6 @@ struct Live {
     ctl: mpsc::UnboundedSender<Control>,
     model: Arc<Mutex<TermModel>>,
     status: Arc<Mutex<PaneStatus>>,
-    #[allow(dead_code)] // read by the explorer (task 11)
     files: Arc<Mutex<Option<Files>>>,
 }
 
@@ -187,14 +186,12 @@ impl SessionRuntime {
     }
 
     /// The pane's file view, once its transport has offered one.
-    #[allow(dead_code)] // used by the explorer (task 11)
     pub fn files(&self, pane: PaneId) -> Option<Arc<dyn FileBackend>> {
         self.panes
             .get(&pane)
             .and_then(|l| l.files.lock().as_ref().map(|f| f.0.clone()))
     }
 
-    #[allow(dead_code)] // used by the transfer engine (task 11)
     pub fn runtime(&self) -> tokio::runtime::Handle {
         self.rt.clone()
     }

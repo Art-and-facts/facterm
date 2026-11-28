@@ -1,8 +1,5 @@
 //! Turn a saved profile into a running transport: credentials from the secret
 //! store, jump hosts resolved from the library, known hosts persisted.
-// Parts of this API are first used by the sidebar and explorer (stage 2,
-// tasks 10-11); remove this allowance once they are.
-#![allow(dead_code)]
 
 use facterm_core::known_hosts::{HostCheck, KnownHosts};
 use facterm_core::library::Library;

@@ -289,3 +289,43 @@ async fn existing_names_lists_conflicts() {
     .await;
     assert_eq!(got, vec!["a", "c"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn download_can_be_saved_under_another_name() {
+    let src = tempfile::tempdir().unwrap();
+    let dst = tempfile::tempdir().unwrap();
+    std::fs::write(src.path().join("running.cfg"), b"cfg").unwrap();
+    std::fs::create_dir_all(src.path().join("dir/sub")).unwrap();
+    std::fs::write(src.path().join("dir/sub/x"), b"x").unwrap();
+    let eng = TransferEngine::new(2, tokio::runtime::Handle::current());
+    let mut rx = eng.subscribe();
+    let id = eng.start_as(
+        Direction::Down,
+        local(),
+        s(&src.path().join("running.cfg")),
+        local(),
+        s(dst.path()),
+        Some("rtr1-backup.cfg".into()),
+    );
+    assert_eq!(
+        finish(&mut rx, id).await.last().unwrap().state,
+        TransferState::Done
+    );
+    assert_eq!(
+        std::fs::read(dst.path().join("rtr1-backup.cfg")).unwrap(),
+        b"cfg"
+    );
+    let id = eng.start_as(
+        Direction::Down,
+        local(),
+        s(&src.path().join("dir")),
+        local(),
+        s(dst.path()),
+        Some("copy".into()),
+    );
+    assert_eq!(
+        finish(&mut rx, id).await.last().unwrap().state,
+        TransferState::Done
+    );
+    assert_eq!(std::fs::read(dst.path().join("copy/sub/x")).unwrap(), b"x");
+}

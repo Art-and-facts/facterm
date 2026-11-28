@@ -1,8 +1,5 @@
 //! The app's session library: profiles in `sessions.json`, their secrets in
 //! the secret store, and the one-time import from the Electron app.
-// Parts of this API are first used by the sidebar and explorer (stage 2,
-// tasks 10-11); remove this allowance once they are.
-#![allow(dead_code)]
 
 use facterm_core::import::{ImportReport, netpet};
 use facterm_core::known_hosts::KnownHosts;
@@ -176,14 +173,13 @@ impl LibraryState {
             .unwrap_or_else(|| snapshot.clone())
     }
 
-    /// Run the Electron-app import from `dir` and save everything it touched.
+    /// Run the Electron-app import from `file` and save everything it touched.
     pub fn import_netpet(
         &mut self,
-        dir: &Path,
+        file: &Path,
         known: &mut KnownHosts,
     ) -> Result<ImportReport, String> {
-        let file = dir.join(netpet::FILE_NAME);
-        let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
         let value = netpet::decrypt(&bytes)?;
         let report = netpet::import(&value, &mut self.lib, self.secrets.as_ref(), known);
         self.save()?;
@@ -361,7 +357,9 @@ mod tests {
         let mut known = KnownHosts::default();
         let mut s = state(data.path(), Arc::new(MemoryStore::default()));
         assert!(s.first_run);
-        let r = s.import_netpet(electron.path(), &mut known).unwrap();
+        let r = s
+            .import_netpet(&electron.path().join("netpet-config.json"), &mut known)
+            .unwrap();
         assert_eq!(r.added, 5);
         assert!(import_summary(&r).starts_with("Imported 5 sessions"));
 
@@ -379,7 +377,10 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         let mut s = state(data.path(), Arc::new(MemoryStore::default()));
         let err = s
-            .import_netpet(empty.path(), &mut KnownHosts::default())
+            .import_netpet(
+                &empty.path().join("netpet-config.json"),
+                &mut KnownHosts::default(),
+            )
             .unwrap_err();
         assert!(err.contains("netpet-config.json"), "{err}");
     }

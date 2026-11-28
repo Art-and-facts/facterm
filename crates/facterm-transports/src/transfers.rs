@@ -104,16 +104,27 @@ impl TransferEngine {
         dst: Arc<dyn FileBackend>,
         dst_dir: String,
     ) -> TransferId {
+        self.start_as(direction, src, src_path, dst, dst_dir, None)
+    }
+
+    /// Like [`TransferEngine::start`], naming the copy `name` instead of the
+    /// source's own name (a Save dialog's choice).
+    pub fn start_as(
+        &self,
+        direction: Direction,
+        src: Arc<dyn FileBackend>,
+        src_path: String,
+        dst: Arc<dyn FileBackend>,
+        dst_dir: String,
+        name: Option<String>,
+    ) -> TransferId {
         let id = self.inner.next.fetch_add(1, Ordering::SeqCst);
         let cancel = Arc::new(AtomicBool::new(false));
         self.inner.cancels.lock().insert(id, cancel.clone());
         let inner = self.inner.clone();
-        let name = src_path
-            .trim_end_matches(['/', '\\'])
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(&src_path)
-            .to_string();
+        let name = name
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| basename(&src_path));
         let mut job = Job {
             ev: TransferEvent {
                 id,
@@ -143,6 +154,14 @@ impl TransferEngine {
         });
         id
     }
+}
+
+fn basename(path: &str) -> String {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_string()
 }
 
 struct Job {
@@ -215,6 +234,7 @@ impl Job {
         self.emit();
 
         let src_parent = facterm_core::files::parent(ssep, src_path);
+        let src_top = basename(src_path);
         let path_of = |base: &str, sep: char, rel: &[String]| {
             rel.iter()
                 .fold(base.to_string(), |acc, part| join(sep, &acc, part))
@@ -236,7 +256,10 @@ impl Job {
                 }
                 Item::File(rel, _) => {
                     let from = if top.is_dir {
-                        path_of(&src_parent, ssep, &rel)
+                        // rel[0] is the copy's name; the source keeps its own.
+                        let mut src_rel = rel.clone();
+                        src_rel[0] = src_top.clone();
+                        path_of(&src_parent, ssep, &src_rel)
                     } else {
                         src_path.to_string()
                     };
