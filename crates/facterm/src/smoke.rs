@@ -11,6 +11,12 @@ use std::time::{Duration, Instant};
 
 pub struct Smoke {
     pub input: Option<String>,
+    /// `FACTERM_SMOKE_AI=<question>`: open the AI panel and ask this once
+    /// the first pane is live and its input was typed.
+    pub ai: Option<String>,
+    /// `FACTERM_SMOKE_SCAN=<seconds>`: run Quick scan on the first pane
+    /// this long after it connects.
+    pub scan: Option<Instant>,
     /// `FACTERM_SMOKE_OPEN=<name>`: open the saved session with this name.
     pub open: Option<String>,
     /// `FACTERM_SMOKE_SPLITS=n`: open a local tab split n times.
@@ -23,6 +29,8 @@ impl Smoke {
         if !cfg!(debug_assertions) {
             return Smoke {
                 input: None,
+                ai: None,
+                scan: None,
                 open: None,
                 layout: None,
                 shot: None,
@@ -33,6 +41,11 @@ impl Smoke {
             .and_then(|s| s.parse::<f64>().ok())
             .unwrap_or(3.0);
         Smoke {
+            ai: std::env::var("FACTERM_SMOKE_AI").ok(),
+            scan: std::env::var("FACTERM_SMOKE_SCAN")
+                .ok()
+                .and_then(|s| s.parse::<f64>().ok())
+                .map(|d| Instant::now() + Duration::from_secs_f64(d)),
             open: std::env::var("FACTERM_SMOKE_OPEN").ok(),
             layout: std::env::var("FACTERM_SMOKE_SPLITS")
                 .ok()

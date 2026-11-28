@@ -1,3 +1,5 @@
+pub mod ai_panel;
+pub mod analysis;
 pub mod dialogs;
 pub mod explorer;
 pub mod icons;

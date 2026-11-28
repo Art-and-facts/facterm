@@ -35,6 +35,8 @@ pub enum PaneEvent {
     Pointer(PaneId, Vec<u8>),
     /// Click on a pane's MULTI chip.
     ToggleMultiExclude(PaneId),
+    QuickScan(PaneId),
+    Analyze(PaneId),
 }
 
 pub struct PaneOpts<'a> {
@@ -331,6 +333,23 @@ pub fn show(
                             .clicked()
                     {
                         events.push(PaneEvent::SendBreak(pane));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui
+                        .button("Quick scan device output")
+                        .on_hover_text("Find interfaces and the device in this output, offline")
+                        .clicked()
+                    {
+                        events.push(PaneEvent::QuickScan(pane));
+                        ui.close();
+                    }
+                    if ui
+                        .button("Analyze device with AI…")
+                        .on_hover_text("Send the last 400 lines, redacted, to your AI provider")
+                        .clicked()
+                    {
+                        events.push(PaneEvent::Analyze(pane));
                         ui.close();
                     }
                     ui.separator();

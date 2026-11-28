@@ -37,6 +37,9 @@ pub enum AppCommand {
     MoveTabLeft,
     MoveTabRight,
     ExportOutput,
+    ToggleAi,
+    QuickScan,
+    AnalyzeDevice,
 }
 
 /// Commands offered in the palette, with their labels (baseline §8 order).
@@ -49,6 +52,9 @@ pub const COMMANDS: &[(AppCommand, &str)] = &[
     (AppCommand::MoveTabLeft, "Move tab left"),
     (AppCommand::MoveTabRight, "Move tab right"),
     (AppCommand::ExportOutput, "Export terminal output…"),
+    (AppCommand::ToggleAi, "Toggle AI assistant"),
+    (AppCommand::QuickScan, "Quick scan device output"),
+    (AppCommand::AnalyzeDevice, "Analyze device with AI"),
     (AppCommand::NextTab, "Next tab"),
     (AppCommand::PrevTab, "Previous tab"),
     (AppCommand::SplitRight, "Split right"),
@@ -148,6 +154,7 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
                 (Key::E, false) => ToggleExplorer,
                 (Key::M, true) => ToggleMultiExec,
                 (Key::P, false) => OpenPalette,
+                (Key::I, false) => ToggleAi,
                 _ => return None,
             })
         }
@@ -188,6 +195,7 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
                 Key::B => ToggleExplorer,
                 Key::M => ToggleMultiExec,
                 Key::P => OpenPalette,
+                Key::I => ToggleAi,
                 Key::PageUp => MoveTabLeft,
                 Key::PageDown => MoveTabRight,
                 _ => return None,
@@ -227,7 +235,8 @@ pub fn label(cmd: AppCommand, os: Os) -> String {
         GotoWorkspace(_) => ("Cmd+Ctrl+1…9", "Ctrl+Alt+Shift+1…9"),
         MoveTabLeft => ("Cmd+Alt+Shift+[", "Ctrl+Shift+PageUp"),
         MoveTabRight => ("Cmd+Alt+Shift+]", "Ctrl+Shift+PageDown"),
-        ExportOutput => ("", ""),
+        ExportOutput | QuickScan | AnalyzeDevice => ("", ""),
+        ToggleAi => ("Cmd+I", "Ctrl+Shift+I"),
     };
     match os {
         Os::Mac => mac.to_string(),
@@ -418,10 +427,33 @@ mod tests {
             // Only commands without a key binding have an empty hint.
             assert_eq!(
                 label(*c, Os::Mac).is_empty(),
-                *c == AppCommand::ExportOutput,
+                matches!(
+                    *c,
+                    AppCommand::ExportOutput | AppCommand::QuickScan | AppCommand::AnalyzeDevice
+                ),
                 "{l}"
             );
         }
+    }
+
+    #[test]
+    fn ai_panel_shortcut_per_os() {
+        assert_eq!(mac(Key::I, cmd()), Some(AppCommand::ToggleAi));
+        assert_eq!(
+            oth(Key::I, plus(ctrl(), Modifiers::SHIFT)),
+            Some(AppCommand::ToggleAi)
+        );
+        assert_eq!(
+            oth(Key::I, ctrl()),
+            None,
+            "plain Ctrl+I is Tab in terminals"
+        );
+        assert!(COMMANDS.iter().any(|(c, _)| *c == AppCommand::QuickScan));
+        assert!(
+            COMMANDS
+                .iter()
+                .any(|(c, _)| *c == AppCommand::AnalyzeDevice)
+        );
     }
 
     #[test]

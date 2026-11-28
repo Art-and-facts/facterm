@@ -29,6 +29,7 @@ arboard.workspace = true
 directories.workspace = true
 async-trait.workspace = true
 rfd.workspace = true
+ureq.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

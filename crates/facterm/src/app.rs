@@ -46,6 +46,7 @@ pub struct FactermApp {
     pub(crate) library: LibraryState,
     known_hosts: Arc<KnownHostsFile>,
     sims: crate::connect::SimStore,
+    ai: crate::ai::AiUi,
     pub(crate) state: WorkspaceState,
     store: Store,
     pub(crate) settings: Settings,
@@ -460,6 +461,7 @@ impl FactermApp {
             library,
             known_hosts: Arc::new(known_hosts),
             sims: Default::default(),
+            ai: crate::ai::AiUi::new(),
             state,
             store,
             saved_settings: settings.clone(),
@@ -985,6 +987,17 @@ impl FactermApp {
                     self.export_output(p);
                 }
             }
+            ToggleAi => self.ai.open = !self.ai.open,
+            QuickScan => {
+                if let Some(p) = focused {
+                    self.quick_scan(p);
+                }
+            }
+            AnalyzeDevice => {
+                if let Some(p) = focused {
+                    self.analyze(ctx, p);
+                }
+            }
             GotoWorkspace(i) => {
                 if i < self.state.workspaces.len() {
                     self.state.switch(i);
@@ -1218,6 +1231,277 @@ impl FactermApp {
         };
         if let Err(e) = r {
             self.note(e);
+        }
+    }
+
+    // ---- AI panel and device analysis ------------------------------------
+
+    fn ai_config(&self) -> Option<facterm_core::ai::AiConfig> {
+        self.settings
+            .ai
+            .as_ref()
+            .map(|a| facterm_core::ai::AiConfig {
+                provider: facterm_core::ai::Provider::from_id(&a.provider),
+                model: a.model.clone(),
+                base_url: a.base_url.clone(),
+            })
+    }
+
+    fn ai_key(&self, p: facterm_core::ai::Provider) -> String {
+        self.library
+            .secrets
+            .get(&facterm_core::secrets::ai_key(p.id()))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    fn open_ai_settings(&mut self) {
+        use facterm_core::ai::{DEFAULT_LOCAL_URL, Provider};
+        let cfg = self.ai_config();
+        let provider = cfg.as_ref().map_or(Provider::Anthropic, |c| c.provider);
+        self.ai.settings = Some(crate::ai::SettingsForm {
+            provider,
+            model: cfg
+                .as_ref()
+                .map(|c| c.model.clone())
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| provider.default_model().to_string()),
+            base_url: cfg
+                .as_ref()
+                .and_then(|c| c.base_url.clone())
+                .unwrap_or_else(|| DEFAULT_LOCAL_URL.to_string()),
+            key: String::new(),
+            has_key: !self.ai_key(provider).is_empty(),
+        });
+    }
+
+    fn pane_text(&self, p: PaneId) -> Option<String> {
+        self.sessions.model(p).map(|m| m.lock().lines_text())
+    }
+
+    fn ai_send(&mut self, ctx: &egui::Context, text: String) {
+        use crate::ai::{Message, Role, context_for, history};
+        let Some(cfg) = self.ai_config() else {
+            self.open_ai_settings();
+            return;
+        };
+        let key = self.ai_key(cfg.provider);
+        let context = if self.ai.include_output {
+            self.focused_pane()
+                .and_then(|p| self.pane_text(p))
+                .map(|t| context_for(&t))
+        } else {
+            None
+        };
+        self.ai.last_context_lines = context.as_ref().map(|c| c.1);
+        self.ai.messages.push(Message {
+            role: Role::User,
+            text,
+        });
+        let hist = history(&self.ai.messages);
+        let ctx_text = context.map(|c| c.0).unwrap_or_default();
+        let rt = self.sessions.runtime();
+        self.ai.pending = Some(crate::ai::spawn(&rt, ctx, move || {
+            let req = facterm_core::ai::build_chat(&cfg, &key, &hist, &ctx_text);
+            crate::ai_client::send(&req, &cfg, crate::ai_client::TIMEOUT)
+        }));
+    }
+
+    fn quick_scan(&mut self, p: PaneId) {
+        let text = self.pane_text(p).unwrap_or_default();
+        let result = facterm_core::parsers::quick_parse(&text)
+            .ok_or_else(|| facterm_core::parsers::NOT_RECOGNIZED.to_string());
+        self.ai.analysis = Some(crate::ai::Analysis {
+            kind: crate::ai::AnalysisKind::Quick,
+            pending: None,
+            result: Some(result),
+        });
+    }
+
+    fn analyze(&mut self, ctx: &egui::Context, p: PaneId) {
+        let Some(cfg) = self.ai_config() else {
+            self.note("Set up an AI provider first (AI → Settings).".into());
+            self.open_ai_settings();
+            return;
+        };
+        let key = self.ai_key(cfg.provider);
+        let (context, _) = crate::ai::context_for(&self.pane_text(p).unwrap_or_default());
+        let rt = self.sessions.runtime();
+        let pending = crate::ai::spawn(&rt, ctx, move || {
+            let req = facterm_core::ai::build_analysis(&cfg, &key, &context);
+            let reply = crate::ai_client::send(&req, &cfg, crate::ai_client::TIMEOUT)?;
+            facterm_core::parsers::parse_ai_reply(&reply)
+        });
+        self.ai.analysis = Some(crate::ai::Analysis {
+            kind: crate::ai::AnalysisKind::Ai,
+            pending: Some(pending),
+            result: None,
+        });
+    }
+
+    /// Type `bytes` into `pane` only (AI input is never broadcast).
+    fn ai_input(&mut self, pane: PaneId, bytes: Vec<u8>) {
+        let sessions = &self.sessions;
+        let live = |p: PaneId| matches!(sessions.status(p), PaneStatus::Connected);
+        let targets = input_targets(
+            self.ws(),
+            facterm_core::input::Source::AiInsert,
+            pane,
+            &live,
+        );
+        for p in targets {
+            self.sessions.input(p, bytes.clone());
+        }
+        self.grab_focus = Some(pane);
+    }
+
+    fn ai_frame(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use crate::ai::{Message, Role};
+        use crate::ui::ai_panel::{self, PanelAction, SettingsOutcome};
+        // Finished requests.
+        if let Some(r) = self.ai.pending.as_ref().and_then(|p| p.poll()) {
+            self.ai.pending = None;
+            self.ai.messages.push(match r {
+                Ok(text) => Message {
+                    role: Role::Assistant,
+                    text,
+                },
+                Err(text) => Message {
+                    role: Role::Error,
+                    text,
+                },
+            });
+        }
+        if let Some(a) = &mut self.ai.analysis
+            && let Some(r) = a.pending.as_ref().and_then(|p| p.poll())
+        {
+            a.pending = None;
+            a.result = Some(r);
+        }
+        let t = self.tokens;
+        let mut actions = Vec::new();
+        if self.ai.open {
+            let cfg = self.ai_config();
+            let label = cfg
+                .as_ref()
+                .map(|c| {
+                    let who = match c.provider {
+                        facterm_core::ai::Provider::Local => "Local model",
+                        p => p.label(),
+                    };
+                    format!("{who} · {}", c.model())
+                })
+                .unwrap_or_default();
+            egui::Panel::right("ai-panel")
+                .resizable(true)
+                .default_size(ai_panel::WIDTH)
+                .size_range(300.0..=640.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(t.sidebar)
+                        .inner_margin(egui::Margin::same(8)),
+                )
+                .show(ui, |ui| {
+                    actions = ai_panel::show(ui, &mut self.ai, cfg.is_some(), &label, &t);
+                });
+        }
+        for a in actions {
+            match a {
+                PanelAction::Send(text) => self.ai_send(ctx, text),
+                PanelAction::OpenSettings => self.open_ai_settings(),
+                PanelAction::Close => self.ai.open = false,
+                PanelAction::NewChat => {
+                    self.ai.messages.clear();
+                    self.ai.last_context_lines = None;
+                }
+                PanelAction::Copy(text) => ctx.copy_text(text.trim_end().to_string()),
+                PanelAction::Insert(text) => match self.focused_pane() {
+                    None => self.note("Open a terminal first.".into()),
+                    Some(p) => {
+                        let bracketed = self
+                            .sessions
+                            .model(p)
+                            .is_some_and(|m| m.lock().mode().bracketed_paste);
+                        match crate::ai::insert_bytes(&text, bracketed) {
+                            Some(b) => self.ai_input(p, b),
+                            None => {
+                                ctx.copy_text(text.trim_end().to_string());
+                                self.note(
+                                    "This session cannot take several lines without running them, so they were copied instead. Paste them line by line, or use Run.".into(),
+                                );
+                            }
+                        }
+                    }
+                },
+                PanelAction::Run(text) => match self.focused_pane() {
+                    None => self.note("Open a terminal first.".into()),
+                    Some(p) => self.ai.confirm_run = Some((p, text)),
+                },
+            }
+        }
+        if let Some(form) = &mut self.ai.settings {
+            match ai_panel::settings_dialog(ctx, form, &t) {
+                Some(SettingsOutcome::Save) => {
+                    let form = self.ai.settings.take().expect("open");
+                    let cfg = form.config();
+                    let model = if cfg.model.is_empty() {
+                        form.provider.default_model().to_string()
+                    } else {
+                        cfg.model.clone()
+                    };
+                    self.settings.ai = Some(crate::settings::AiPrefs {
+                        provider: form.provider.id().to_string(),
+                        model,
+                        base_url: cfg.base_url.clone(),
+                    });
+                    if !form.key.trim().is_empty()
+                        && let Err(e) = self.library.secrets.set(
+                            &facterm_core::secrets::ai_key(form.provider.id()),
+                            form.key.trim(),
+                        )
+                    {
+                        self.note(format!("The API key could not be saved: {e}"));
+                    }
+                }
+                Some(SettingsOutcome::Cancel) => self.ai.settings = None,
+                None => {}
+            }
+        }
+        if let Some((pane, text)) = self.ai.confirm_run.clone() {
+            let name = self
+                .ws()
+                .tabs
+                .iter()
+                .find_map(|t| t.root.profile(pane).map(|p| p.name.clone()))
+                .unwrap_or_else(|| "this terminal".into());
+            match ai_panel::confirm_run(ctx, &name, &text, &t) {
+                Some(true) => {
+                    self.ai.confirm_run = None;
+                    self.ai_input(pane, crate::ai::run_bytes(&text));
+                }
+                Some(false) => self.ai.confirm_run = None,
+                None => {}
+            }
+        }
+        if let Some(a) = &self.ai.analysis {
+            use crate::ui::analysis::{self, AnalysisAction};
+            match analysis::show(ctx, a, &t) {
+                Some(AnalysisAction::Close) => self.ai.analysis = None,
+                Some(AnalysisAction::CopyJson(json)) => ctx.copy_text(json),
+                Some(AnalysisAction::ExportJson { name, json }) => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_title("Export device analysis")
+                        .set_file_name(name)
+                        .add_filter("JSON", &["json"])
+                        .save_file()
+                        && let Err(e) = std::fs::write(&path, json)
+                    {
+                        self.note(format!("Could not save {}: {e}", path.display()));
+                    }
+                }
+                None => {}
+            }
         }
     }
 
@@ -2000,6 +2284,8 @@ impl FactermApp {
             PaneEvent::Find(p) => self.open_find(p),
             PaneEvent::Bell(_) => {}
             PaneEvent::SendBreak(p) => self.sessions.send_break(p),
+            PaneEvent::QuickScan(p) => self.quick_scan(p),
+            PaneEvent::Analyze(p) => self.analyze(ctx, p),
             PaneEvent::RemoteClipboard(text) => {
                 if let Some(t) = crate::settings::clipboard_from_remote(
                     self.settings.osc52_clipboard,
@@ -2291,6 +2577,7 @@ impl eframe::App for FactermApp {
             tftp_on: self.tftp.is_some(),
             multiexec_on: self.ws().multiexec.on,
             highlight_on: self.settings.highlight,
+            ai_on: self.ai.open,
         };
         let mut tb_action = None;
         egui::Panel::top("toolbar")
@@ -2312,6 +2599,7 @@ impl eframe::App for FactermApp {
                 T::Tftp => self.tftp_open = !self.tftp_open,
                 T::MultiExec => self.run(&ctx, AppCommand::ToggleMultiExec),
                 T::Highlight => self.settings.highlight = !self.settings.highlight,
+                T::Ai => self.ai.open = !self.ai.open,
                 T::Settings => self.settings_open = !self.settings_open,
             }
         }
@@ -2475,6 +2763,7 @@ impl eframe::App for FactermApp {
         for n in self.sessions.take_notices() {
             self.note(n);
         }
+        self.ai_frame(ui, &ctx);
         let mut frame_out = None;
         let mut explorer_actions: Option<(PaneId, Vec<explorer::Action>)> = None;
         let mut central = egui::Rect::NOTHING;
@@ -2605,6 +2894,27 @@ impl eframe::App for FactermApp {
                 && let Some(text) = self.smoke.input.take()
             {
                 self.sessions.input(p, text.into_bytes());
+            }
+            if self.smoke.input.is_none()
+                && self
+                    .focused_pane()
+                    .is_some_and(|p| self.sessions.status(p) == PaneStatus::Connected)
+                && let Some(q) = self.smoke.ai.take()
+            {
+                self.ai.open = true;
+                let ctx2 = ctx.clone();
+                self.ai_send(&ctx2, q);
+            }
+            if self
+                .smoke
+                .scan
+                .is_some_and(|at| std::time::Instant::now() >= at)
+                && let Some(p) = self.focused_pane()
+            {
+                self.smoke.scan = None;
+                self.quick_scan(p);
+            } else if self.smoke.scan.is_some() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
 
