@@ -59,6 +59,8 @@ jobs:
       - name: no OpenSSL in dependency tree
         shell: bash
         run: |
-          if cargo tree -i openssl-sys --workspace >/dev/null 2>&1; then
-            echo "openssl-sys found in dependency tree"; cargo tree -i openssl-sys --workspace; exit 1
-          fi
+          for banned in openssl-sys aws-lc-sys; do
+            if cargo tree -i "$banned" --workspace >/dev/null 2>&1; then
+              echo "$banned found in dependency tree"; cargo tree -i "$banned" --workspace; exit 1
+            fi
+          done

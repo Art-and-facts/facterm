@@ -34,6 +34,8 @@ base64 = "0.23"
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
 pbkdf2 = "0.13"
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2", "des"] }
+rand = { version = "0.10", features = ["thread_rng"] }
 tempfile = "3"
 png = "0.18"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
