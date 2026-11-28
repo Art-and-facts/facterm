@@ -86,22 +86,8 @@ impl Store {
     }
 
     fn recover<T: Default>(&self, path: &Path) -> LoadOutcome<T> {
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let file = path
-            .file_name()
-            .map(|f| f.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let mut moved_to = path.with_file_name(format!("{file}.bad-{ts}"));
-        let mut n = 1;
-        while moved_to.exists() {
-            moved_to = path.with_file_name(format!("{file}.bad-{ts}-{n}"));
-            n += 1;
-        }
-        match std::fs::rename(path, &moved_to) {
-            Ok(()) => LoadOutcome::Recovered {
+        match move_aside(path) {
+            Ok(moved_to) => LoadOutcome::Recovered {
                 value: T::default(),
                 moved_to,
             },
@@ -119,16 +105,44 @@ impl Store {
     pub fn save<T: Serialize>(&self, name: &str, value: &T) -> anyhow::Result<()> {
         std::fs::create_dir_all(&self.dir)
             .with_context(|| format!("creating {}", self.dir.display()))?;
-        let path = self.path(name);
-        let tmp = self.dir.join(format!("{name}.json.tmp"));
         let json = serde_json::to_vec_pretty(value)?;
-        {
-            let mut f = std::fs::File::create(&tmp)
-                .with_context(|| format!("creating {}", tmp.display()))?;
-            f.write_all(&json)?;
-            f.sync_all()?;
-        }
-        std::fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))?;
-        Ok(())
+        write_atomic(&self.path(name), &json)
     }
+}
+
+/// Write `path` atomically: `<path>.tmp` in the same folder, fsync, rename.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let file = path
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!("{file}.tmp"));
+    {
+        let mut f =
+            std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    Ok(())
+}
+
+/// Rename `path` to `<path>.bad-<unix ts>[-n]` and return the new path.
+pub fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let file = path
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut moved_to = path.with_file_name(format!("{file}.bad-{ts}"));
+    let mut n = 1;
+    while moved_to.exists() {
+        moved_to = path.with_file_name(format!("{file}.bad-{ts}-{n}"));
+        n += 1;
+    }
+    std::fs::rename(path, &moved_to)?;
+    Ok(moved_to)
 }
