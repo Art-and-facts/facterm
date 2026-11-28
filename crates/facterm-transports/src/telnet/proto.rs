@@ -158,11 +158,9 @@ impl Telnet {
                     out.extend_from_slice(&[IAC, DONT, opt]);
                 }
             }
-            WONT => {
-                if self.remote[o] {
-                    self.remote[o] = false;
-                    out.extend_from_slice(&[IAC, DONT, opt]);
-                }
+            WONT if self.remote[o] => {
+                self.remote[o] = false;
+                out.extend_from_slice(&[IAC, DONT, opt]);
             }
             DO => {
                 if matches!(opt, NAWS | TTYPE | BINARY) {
@@ -180,11 +178,9 @@ impl Telnet {
                     out.extend_from_slice(&[IAC, WONT, opt]);
                 }
             }
-            DONT => {
-                if self.local[o] {
-                    self.local[o] = false;
-                    out.extend_from_slice(&[IAC, WONT, opt]);
-                }
+            DONT if self.local[o] => {
+                self.local[o] = false;
+                out.extend_from_slice(&[IAC, WONT, opt]);
             }
             _ => {}
         }
