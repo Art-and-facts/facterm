@@ -347,3 +347,119 @@ async fn agent_without_agent_is_clear_error() {
     // Then falls back to asking for the password.
     r.found("password: ").await;
 }
+
+// ------------------------------------------------------------- jump hosts
+
+fn jump(srv: &TestServer, name: &str, pw: &str) -> facterm_transports::ssh::SshTarget {
+    let mut j = target(srv.addr, "ops");
+    j.name = name.into();
+    j.password = Some(pw.into());
+    j
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_jump_host_reaches_target() {
+    let bastion = TestServer::start(ServerOpts::password("jpw")).await;
+    let dest = TestServer::start(ServerOpts::password("pw")).await;
+    let mut t = target(dest.addr, "admin");
+    t.password = Some("pw".into());
+    let mut cfg = config(t);
+    cfg.jumps = vec![jump(&bastion, "bastion", "jpw")];
+    let k = keys();
+    let mut r = start(cfg, k.clone());
+    r.found(&format!("via 127.0.0.1:{}", bastion.addr.port()))
+        .await;
+    r.found("ready$ ").await;
+    r.send("through\r");
+    r.found("got:through").await;
+    // Both hops' keys were trusted (bastion first).
+    let calls = k.trust_calls.lock().clone();
+    assert_eq!(
+        calls,
+        vec![
+            ("127.0.0.1".to_string(), bastion.addr.port()),
+            ("127.0.0.1".to_string(), dest.addr.port())
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_jump_hosts() {
+    let a = TestServer::start(ServerOpts::password("a")).await;
+    let b = TestServer::start(ServerOpts::password("b")).await;
+    let dest = TestServer::start(ServerOpts::password("pw")).await;
+    let mut t = target(dest.addr, "admin");
+    t.password = Some("pw".into());
+    let mut cfg = config(t);
+    cfg.jumps = vec![jump(&a, "a", "a"), jump(&b, "b", "b")];
+    let mut r = start(cfg, keys());
+    r.found("ready$ ").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn jump_auth_failure_names_the_hop() {
+    let bastion = TestServer::start(ServerOpts::password("right")).await;
+    let dest = TestServer::start(ServerOpts::password("pw")).await;
+    let mut t = target(dest.addr, "admin");
+    t.password = Some("pw".into());
+    let mut cfg = config(t);
+    cfg.jumps = vec![jump(&bastion, "bastion", "wrong")];
+    let mut r = start(cfg, keys());
+    r.found(&format!(
+        "[jump host bastion (127.0.0.1:{})] ",
+        bastion.addr.port()
+    ))
+    .await;
+    r.send("x\r");
+    r.send("y\r");
+    r.send("z\r");
+    let err = r.exit_error(15).await.expect("error");
+    assert!(
+        err.starts_with(&format!(
+            "jump host bastion (127.0.0.1:{}): ",
+            bastion.addr.port()
+        )),
+        "{err}"
+    );
+    assert!(err.contains("Authentication failed"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn jump_host_key_change_is_refused() {
+    let bastion = TestServer::start(ServerOpts::password("jpw")).await;
+    let dest = TestServer::start(ServerOpts::password("pw")).await;
+    let k = keys();
+    k.inner.lock().trust(
+        "127.0.0.1",
+        bastion.addr.port(),
+        "ssh-ed25519",
+        "SHA256:old",
+    );
+    let mut t = target(dest.addr, "admin");
+    t.password = Some("pw".into());
+    let mut cfg = config(t);
+    cfg.jumps = vec![jump(&bastion, "bastion", "jpw")];
+    let mut r = start(cfg, k);
+    let err = r.exit_error(10).await.expect("refused");
+    assert!(err.starts_with("jump host bastion"), "{err}");
+    assert!(err.contains("HOST KEY CHANGED"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unreachable_target_behind_jump_names_target() {
+    let bastion = TestServer::start(ServerOpts::password("jpw")).await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut cfg = config(target(
+        format!("127.0.0.1:{port}").parse().unwrap(),
+        "admin",
+    ));
+    cfg.jumps = vec![jump(&bastion, "bastion", "jpw")];
+    let mut r = start(cfg, keys());
+    let err = r.exit_error(15).await.expect("error");
+    assert!(err.contains(&format!("127.0.0.1:{port}")), "{err}");
+    assert!(!err.starts_with("jump host"), "{err}");
+}

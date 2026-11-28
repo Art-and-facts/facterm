@@ -72,6 +72,7 @@ impl TestServer {
         let mut srv = Srv {
             opts: Arc::new(opts),
             channels: Default::default(),
+            shells: Default::default(),
             line: Vec::new(),
         };
         let task = tokio::spawn(async move {
@@ -85,6 +86,7 @@ impl TestServer {
 struct Srv {
     opts: Arc<ServerOpts>,
     channels: Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
+    shells: Arc<Mutex<std::collections::HashSet<ChannelId>>>,
     line: Vec<u8>,
 }
 
@@ -94,6 +96,7 @@ impl russh::server::Server for Srv {
         Srv {
             opts: self.opts.clone(),
             channels: Default::default(),
+            shells: Default::default(),
             line: Vec::new(),
         }
     }
@@ -230,6 +233,7 @@ impl russh::server::Handler for Srv {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.shells.lock().insert(channel);
         session.data(channel, b"ready$ ".to_vec())?;
         session.channel_success(channel)?;
         Ok(())
@@ -271,6 +275,11 @@ impl russh::server::Handler for Srv {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        // Only the echo shell answers; forwarded and SFTP channels carry
+        // their own streams.
+        if !self.shells.lock().contains(&channel) {
+            return Ok(());
+        }
         for &b in data {
             if b == b'\r' || b == b'\n' {
                 let line = String::from_utf8_lossy(&self.line).into_owned();

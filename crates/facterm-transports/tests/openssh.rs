@@ -137,3 +137,23 @@ async fn real_openssh_legacy_only_server_needs_the_checkbox() {
     r.send("echo legacy-ok\r");
     r.found("legacy-ok").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn real_openssh_as_jump_host() {
+    let Some(sshd) = start_sshd("") else {
+        eprintln!("NOTICE: sshd not available, real OpenSSH test skipped");
+        return;
+    };
+    let addr: std::net::SocketAddr = format!("127.0.0.1:{}", sshd.port).parse().unwrap();
+    let mut hop = target(addr, &me());
+    hop.name = "bastion".into();
+    hop.auth = SshAuth::Key;
+    hop.key_path = Some("~/.ssh/id_ed25519".into());
+    // Target = the same sshd, reached through itself.
+    let mut cfg = config(hop.clone());
+    cfg.jumps = vec![hop];
+    cfg.home = Some(sshd.home.clone());
+    let mut r = start(cfg, Arc::new(MemHostKeys::default()));
+    r.send("echo via-jump-$((6*7))\r");
+    r.found("via-jump-42").await;
+}
