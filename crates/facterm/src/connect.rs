@@ -95,6 +95,25 @@ fn target(p: &SessionProfile, s: &SshProfile, secrets: &dyn SecretStore) -> SshT
     }
 }
 
+/// A profile's proxy with its password from the secret store.
+pub fn proxy_target(
+    profile_id: &str,
+    cfg: &facterm_core::profile::ProxyConfig,
+    secrets: &dyn SecretStore,
+) -> facterm_transports::proxy::ProxyTarget {
+    facterm_transports::proxy::ProxyTarget {
+        kind: cfg.kind,
+        host: cfg.host.trim().to_string(),
+        port: cfg.port,
+        username: cfg.username.clone(),
+        password: secrets
+            .get(&secret_key(profile_id, Secret::ProxyPassword))
+            .ok()
+            .flatten(),
+        command: cfg.command.clone(),
+    }
+}
+
 pub fn transport_for(p: &SessionProfile, d: &ConnectDeps) -> Result<Box<dyn Transport>, String> {
     match &p.kind {
         SessionKind::Local { shell } => Ok(Box::new(LocalTransport::new(shell.clone()))),
@@ -127,6 +146,10 @@ pub fn transport_for(p: &SessionProfile, d: &ConnectDeps) -> Result<Box<dyn Tran
             let mut cfg = SshConfig::new(target(p, s, d.secrets));
             cfg.jumps = jumps;
             cfg.keepalive = Duration::from_secs(u64::from(s.keepalive_secs));
+            cfg.proxy = s
+                .proxy
+                .as_ref()
+                .map(|pc| proxy_target(&p.id, pc, d.secrets));
             Ok(Box::new(SshTransport::new(cfg, d.host_keys.clone())))
         }
     }
@@ -218,6 +241,28 @@ mod tests {
             s.host = "  ".into();
         }
         assert!(err(transport_for(&empty, &deps(&lib, &m))).contains("no host"));
+    }
+
+    #[test]
+    fn proxy_password_from_secrets() {
+        use facterm_core::profile::{ProxyConfig, ProxyKind};
+        use facterm_core::secrets::{Secret, SecretStore, secret_key};
+        let m = MemoryStore::default();
+        m.set(&secret_key("t", Secret::ProxyPassword), "pp")
+            .unwrap();
+        let cfg = ProxyConfig {
+            kind: ProxyKind::Http,
+            host: "proxy".into(),
+            port: 3128,
+            username: "u".into(),
+            command: String::new(),
+        };
+        let pt = proxy_target("t", &cfg, &m);
+        assert_eq!(pt.password.as_deref(), Some("pp"));
+        assert_eq!(
+            (pt.host.as_str(), pt.port, pt.kind),
+            ("proxy", 3128, ProxyKind::Http)
+        );
     }
 
     #[test]

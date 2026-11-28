@@ -492,3 +492,45 @@ async fn unreachable_target_behind_jump_names_target() {
     assert!(err.contains(&format!("127.0.0.1:{port}")), "{err}");
     assert!(!err.starts_with("jump host"), "{err}");
 }
+
+// ---------------------------------------------------------------- proxies
+
+fn socks(a: std::net::SocketAddr) -> facterm_transports::proxy::ProxyTarget {
+    facterm_transports::proxy::ProxyTarget {
+        kind: facterm_core::profile::ProxyKind::Socks5,
+        host: a.ip().to_string(),
+        port: a.port(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ssh_through_socks5_proxy() {
+    let srv = TestServer::start(ServerOpts::password("pw")).await;
+    let p = socks5_proxy().await;
+    let mut t = target(srv.addr, "admin");
+    t.password = Some("pw".into());
+    let mut cfg = config(t);
+    cfg.proxy = Some(socks(p));
+    let mut r = start(cfg, keys());
+    r.found("ready$ ").await;
+    r.send("via-proxy\r");
+    r.found("got:via-proxy").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ssh_proxy_failure_names_proxy() {
+    let srv = TestServer::start(ServerOpts::password("pw")).await;
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut cfg = config(target(srv.addr, "admin"));
+    cfg.proxy = Some(socks(closed));
+    let mut r = start(cfg, keys());
+    let err = r.exit_error(10).await.expect("error");
+    assert!(
+        err.contains(&format!("proxy 127.0.0.1:{}", closed.port())),
+        "{err}"
+    );
+}

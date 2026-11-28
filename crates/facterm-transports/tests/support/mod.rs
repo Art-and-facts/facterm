@@ -350,6 +350,7 @@ pub fn config(target: SshTarget) -> SshConfig {
         home: None,
         agent_override: None,
         auth_timeout: Duration::from_secs(30),
+        proxy: None,
     }
 }
 
@@ -445,4 +446,31 @@ impl Running {
             Waited::Timeout => panic!("no exit within {secs}s; output: {}", self.text()),
         }
     }
+}
+
+/// A no-auth SOCKS5 proxy (IPv4 targets), for proxy tests.
+pub async fn socks5_proxy() -> SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let a = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut b = [0u8; 2];
+                s.read_exact(&mut b).await.unwrap();
+                let mut m = vec![0u8; b[1] as usize];
+                s.read_exact(&mut m).await.unwrap();
+                s.write_all(&[5, 0]).await.unwrap();
+                let mut r = [0u8; 10];
+                s.read_exact(&mut r).await.unwrap();
+                assert_eq!(r[3], 1, "test proxy handles IPv4 only");
+                let ip = std::net::Ipv4Addr::new(r[4], r[5], r[6], r[7]);
+                let port = u16::from_be_bytes([r[8], r[9]]);
+                let mut up = tokio::net::TcpStream::connect((ip, port)).await.unwrap();
+                s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut s, &mut up).await;
+            });
+        }
+    });
+    a
 }
