@@ -1542,6 +1542,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "facterm-tftp"
+version = "0.2.0"
+dependencies = [
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "facterm-transports"
 version = "0.2.0"
 dependencies = [
