@@ -49,6 +49,8 @@ pub struct FactermApp {
     ai: crate::ai::AiUi,
     agent: Option<crate::agent::AgentRuntime>,
     show_agent_token: bool,
+    /// The last import report, shown in a window.
+    import_report: Option<String>,
     pub(crate) state: WorkspaceState,
     store: Store,
     pub(crate) settings: Settings,
@@ -469,6 +471,7 @@ impl FactermApp {
                 settings.agent.approval_timeout_secs,
             )),
             show_agent_token: false,
+            import_report: None,
             state,
             store,
             saved_settings: settings.clone(),
@@ -2070,6 +2073,57 @@ impl FactermApp {
         }
     }
 
+    fn import_mobaxterm(&mut self) {
+        let Some(file) = rfd::FileDialog::new()
+            .set_title("Choose a MobaXterm sessions file")
+            .add_filter("MobaXterm sessions", &["mxtsessions", "ini"])
+            .add_filter("All files", &["*"])
+            .pick_file()
+        else {
+            return;
+        };
+        match self.library.import_mobaxterm(&file) {
+            Ok(r) => {
+                let mut text = crate::library::mobaxterm_summary(&r);
+                for p in &r.problems {
+                    text.push_str("\n• ");
+                    text.push_str(p);
+                }
+                self.import_report = Some(text);
+            }
+            Err(e) => self.note(format!("MobaXterm import failed: {e}")),
+        }
+    }
+
+    fn import_report_window(&mut self, ctx: &egui::Context) {
+        let Some(text) = self.import_report.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new("Import report")
+            .open(&mut open)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(360.0)
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(&text).wrap());
+                    });
+                ui.horizontal(|ui| {
+                    if ui.button("Copy").clicked() {
+                        ctx.copy_text(text.clone());
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if !open || close {
+            self.import_report = None;
+        }
+    }
+
     fn import_from_electron(&mut self) {
         use facterm_core::import::netpet;
         let default = netpet::netpet_dir()
@@ -2944,6 +2998,7 @@ impl eframe::App for FactermApp {
         }
         self.ai_frame(ui, &ctx);
         self.agent_frame(&ctx);
+        self.import_report_window(&ctx);
         let mut frame_out = None;
         let mut explorer_actions: Option<(PaneId, Vec<explorer::Action>)> = None;
         let mut central = egui::Rect::NOTHING;
@@ -3155,6 +3210,7 @@ impl eframe::App for FactermApp {
                 match a {
                     crate::ui::settings::Action::RemoveHost(h, p) => self.known_hosts.remove(&h, p),
                     crate::ui::settings::Action::Import => self.import_from_electron(),
+                    crate::ui::settings::Action::ImportMobaxterm => self.import_mobaxterm(),
                     crate::ui::settings::Action::Agent(crate::ui::agent::SettingsAction::Copy(
                         text,
                     )) => ctx.copy_text(text),
@@ -3357,6 +3413,7 @@ impl crate::agent::Host for FactermApp {
                             SessionKind::Telnet(_) => "telnet",
                             SessionKind::Serial(_) => "serial",
                             SessionKind::Sim { .. } => "simulated",
+                            SessionKind::Unsupported { .. } => "unsupported",
                         },
                         state: crate::ui::statusbar::status_word(&self.sessions.status(p)),
                     });
@@ -3415,6 +3472,11 @@ impl crate::agent::Host for FactermApp {
             .find(|p| p.name.eq_ignore_ascii_case(session.trim()))
             .cloned()
             .ok_or_else(|| format!("No saved session is named “{session}”."))?;
+        if let facterm_core::profile::SessionKind::Unsupported { kind_name, .. } = &profile.kind {
+            return Err(format!(
+                "This MobaXterm {kind_name} session cannot be opened by facterm."
+            ));
+        }
         Ok(self.new_tab_in(ws_i, profile).0)
     }
 
