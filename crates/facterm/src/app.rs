@@ -842,9 +842,18 @@ impl FactermApp {
                 A::Duplicate(id) => self.library.duplicate(&id).map(|_| ()),
                 A::Delete(id) => {
                     if let Some(p) = self.library.lib.get(&id) {
+                        let users = self.library.jump_dependents(&id);
+                        let mut message =
+                            "The saved session is removed. Open tabs stay open.".to_string();
+                        if !users.is_empty() {
+                            message.push_str(&format!(
+                                "\n\nThese sessions use it as a jump host and will not connect until you choose another one:\n{}",
+                                users.join("\n")
+                            ));
+                        }
                         self.modal = Some(Modal::confirm(
                             &format!("Delete “{}”?", p.name),
-                            "The saved session is removed. Open tabs stay open.",
+                            &message,
                             "Delete",
                             true,
                             Pending::DeleteSession(id),
@@ -1805,11 +1814,6 @@ impl eframe::App for FactermApp {
                     .map(|f| (f.pane, f.matches.clone(), f.active));
                 let ws_i = self.state.active;
                 let ti = self.state.workspaces[ws_i].active_tab;
-                let opts = PaneOpts {
-                    font_size: self.settings.font_size,
-                    grab_focus: grab,
-                    find: find.as_ref().map(|(p, m, a)| (*p, m.as_slice(), *a)),
-                };
                 let (explorer_on, focused_pane) = {
                     let tab = &self.state.workspaces[ws_i].tabs[ti];
                     (tab.explorer, tab.focused)
@@ -1880,6 +1884,14 @@ impl eframe::App for FactermApp {
                         self.settings.explorer_w = w;
                     }
                 }
+                let list_owns_keys = self.sidebar_ui.has_focus()
+                    || self.explorers.get(&focused_pane).is_some_and(|e| e.focused);
+                let opts = PaneOpts {
+                    font_size: self.settings.font_size,
+                    grab_focus: grab,
+                    find: find.as_ref().map(|(p, m, a)| (*p, m.as_slice(), *a)),
+                    terminal_autofocus: !list_owns_keys,
+                };
                 let tab = &mut self.state.workspaces[ws_i].tabs[ti];
                 frame_out = Some(panes::show(ui, tab, &self.sessions, &opts, &t));
             });

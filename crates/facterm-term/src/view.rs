@@ -160,6 +160,7 @@ pub struct TerminalView<'a> {
     id: egui::Id,
     active: bool,
     grab_focus: bool,
+    auto_focus: bool,
     find: Option<(&'a [Match], Option<usize>)>,
 }
 
@@ -192,6 +193,7 @@ impl<'a> TerminalView<'a> {
             id,
             active,
             grab_focus: false,
+            auto_focus: true,
             find: None,
         }
     }
@@ -199,6 +201,13 @@ impl<'a> TerminalView<'a> {
     /// Take keyboard focus this frame (e.g. after focus moved here by a shortcut).
     pub fn grab_focus(mut self, grab: bool) -> Self {
         self.grab_focus = grab;
+        self
+    }
+
+    /// Whether the active pane takes keyboard focus when nothing has it
+    /// (false while another list owns the keyboard).
+    pub fn auto_focus(mut self, auto: bool) -> Self {
+        self.auto_focus = auto;
         self
     }
 
@@ -221,7 +230,11 @@ impl<'a> TerminalView<'a> {
         let mut input = Vec::new();
         let mut bell = false;
 
-        if self.active && !response.has_focus() && ui.memory(|m| m.focused().is_none()) {
+        if self.active
+            && self.auto_focus
+            && !response.has_focus()
+            && ui.memory(|m| m.focused().is_none())
+        {
             response.request_focus();
         }
         if self.grab_focus
@@ -700,6 +713,29 @@ mod tests {
     use alacritty_terminal::term::cell::Flags;
     use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
     use egui::vec2;
+
+    fn focused_after_frame(auto: bool) -> bool {
+        let ctx = egui::Context::default();
+        let model = Arc::new(Mutex::new(TermModel::new(TermSize::new(80, 24))));
+        let id = egui::Id::unique("term-focus-test");
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                TerminalView::new(&model, 13.0, id, true)
+                    .auto_focus(auto)
+                    .show(ui);
+            });
+            out.textures_delta.clear();
+        }
+        ctx.memory(|m| m.focused()) == Some(id)
+    }
+
+    #[test]
+    fn active_terminal_takes_free_focus_unless_told_not_to() {
+        assert!(focused_after_frame(true));
+        // While a sidebar or explorer list owns the keyboard, the terminal
+        // must not grab focus back.
+        assert!(!focused_after_frame(false));
+    }
 
     #[test]
     fn grid_size_from_pixels() {

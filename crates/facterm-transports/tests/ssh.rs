@@ -35,9 +35,11 @@ async fn wrong_password_reports_error() {
     let mut r = start(config(t), keys());
     // A wrong stored password falls back to asking in the terminal.
     r.found("admin@127.0.0.1's password: ").await;
-    // Three tries, like OpenSSH.
+    // Three tries, like OpenSSH, each answered once its prompt is shown.
     r.send("bad1\r");
+    r.found_times("password: ", 2).await;
     r.send("bad2\r");
+    r.found_times("password: ", 3).await;
     r.send("bad3\r");
     let err = r.exit_error(15).await.expect("an error");
     assert!(err.contains("Authentication failed"), "{err}");
@@ -54,6 +56,19 @@ async fn password_prompted_in_terminal_when_not_stored() {
     r.send("ret\r");
     r.found("ready$ ").await;
     assert!(!r.text().contains("secret"), "password must not be echoed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_pressed_while_connecting_is_not_an_empty_password() {
+    let srv = TestServer::start(ServerOpts::password("secret")).await;
+    let mut r = start(config(target(srv.addr, "admin")), keys());
+    // Impatient Enter presses before the prompt exists.
+    r.send("\r");
+    r.send("\r");
+    r.found("admin@127.0.0.1's password: ").await;
+    r.send("secret\r");
+    r.found("ready$ ").await;
+    assert!(!r.text().contains("Permission denied"), "{}", r.text());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -278,6 +293,21 @@ async fn server_closing_during_auth_errors() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn server_stalling_during_auth_errors_even_without_keepalive() {
+    let mut opts = ServerOpts::password("pw");
+    opts.stall_on_auth = true;
+    let srv = TestServer::start(opts).await;
+    let mut t = target(srv.addr, "admin");
+    t.password = Some("pw".into());
+    let mut cfg = config(t);
+    cfg.keepalive = Duration::ZERO;
+    cfg.auth_timeout = Duration::from_secs(2);
+    let mut r = start(cfg, keys());
+    let err = r.exit_error(10).await.expect("an error, not a hang");
+    assert!(err.contains("stopped answering"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn output_bytes_pass_through_unchanged() {
     let srv = TestServer::start(ServerOpts::password("pw")).await;
     let mut t = target(srv.addr, "admin");
@@ -405,13 +435,12 @@ async fn jump_auth_failure_names_the_hop() {
     let mut cfg = config(t);
     cfg.jumps = vec![jump(&bastion, "bastion", "wrong")];
     let mut r = start(cfg, keys());
-    r.found(&format!(
-        "[jump host bastion (127.0.0.1:{})] ",
-        bastion.addr.port()
-    ))
-    .await;
+    let prompt = format!("[jump host bastion (127.0.0.1:{})] ", bastion.addr.port());
+    r.found(&prompt).await;
     r.send("x\r");
+    r.found_times(&prompt, 2).await;
     r.send("y\r");
+    r.found_times(&prompt, 3).await;
     r.send("z\r");
     let err = r.exit_error(15).await.expect("error");
     assert!(

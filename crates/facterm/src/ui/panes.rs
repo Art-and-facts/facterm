@@ -38,6 +38,8 @@ pub struct PaneOpts<'a> {
     pub grab_focus: Option<PaneId>,
     /// Find highlights for one pane.
     pub find: Option<(PaneId, &'a [Match], Option<usize>)>,
+    /// False while the sidebar or explorer list owns the keyboard.
+    pub terminal_autofocus: bool,
 }
 
 pub struct PaneFrame {
@@ -167,7 +169,8 @@ pub fn show(
                 );
                 let mut view =
                     TerminalView::new(&model, opts.font_size, pane_egui_id(pane), active)
-                        .grab_focus(opts.grab_focus == Some(pane));
+                        .grab_focus(opts.grab_focus == Some(pane))
+                        .auto_focus(opts.terminal_autofocus);
                 if let Some((fp, matches, idx)) = opts.find
                     && fp == pane
                 {

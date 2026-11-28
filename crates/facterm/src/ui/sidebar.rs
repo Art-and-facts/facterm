@@ -283,6 +283,11 @@ fn status_dot(ui: &egui::Ui, center: egui::Pos2, s: Option<&PaneStatus>, t: &Tok
 }
 
 impl SidebarState {
+    /// True while the session list (not the search box) owns the keyboard.
+    pub fn has_focus(&self) -> bool {
+        self.list_has_focus
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -687,6 +692,13 @@ impl SidebarState {
             self.list_has_focus = false;
         }
 
+        // Opening a session hands the keyboard to its terminal.
+        if actions
+            .iter()
+            .any(|a| matches!(a, Action::Open(_) | Action::OpenSplit(..)))
+        {
+            self.list_has_focus = false;
+        }
         if let Some(p) = toggle {
             let all: Vec<String> = all_folders(v.lib);
             let set = expanded.get_or_insert_with(|| all.clone());

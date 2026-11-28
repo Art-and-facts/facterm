@@ -110,10 +110,12 @@ pub fn transport_for(p: &SessionProfile, d: &ConnectDeps) -> Result<Box<dyn Tran
                 if *j == p.id {
                     return Err("A session cannot be its own jump host.".into());
                 }
-                let jp = d
-                    .library
-                    .get(j)
-                    .ok_or_else(|| format!("Jump host session “{j}” no longer exists."))?;
+                let jp = d.library.get(j).ok_or_else(|| {
+                    format!(
+                        "“{}” uses a jump host session that was deleted. Edit it to choose another jump host.",
+                        p.name
+                    )
+                })?;
                 let js = jp
                     .ssh()
                     .ok_or_else(|| format!("Jump host “{}” is not an SSH session.", jp.name))?;
@@ -169,7 +171,10 @@ mod tests {
         let lib = Library::default();
         let m = MemoryStore::default();
         let e = err(transport_for(&ssh("t", &["gone"]), &deps(&lib, &m)));
-        assert!(e.contains("no longer exists"), "{e}");
+        assert_eq!(
+            e,
+            "“t” uses a jump host session that was deleted. Edit it to choose another jump host."
+        );
     }
 
     #[test]
