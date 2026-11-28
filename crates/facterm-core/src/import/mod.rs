@@ -1,5 +1,6 @@
 //! One-shot importers from other apps' data.
 
+pub mod mobaxterm;
 pub mod netpet;
 
 /// What an import did, shown to the user afterwards.
