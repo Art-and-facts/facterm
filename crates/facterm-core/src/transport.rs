@@ -51,6 +51,8 @@ impl Default for TermSize {
 pub enum Control {
     Input(Vec<u8>),
     Resize(TermSize),
+    /// Serial BREAK / Telnet IAC BRK (ignored by other transports).
+    Break,
     Close,
 }
 

@@ -101,6 +101,9 @@ pub fn transport_for(p: &SessionProfile, d: &ConnectDeps) -> Result<Box<dyn Tran
         SessionKind::Sim { .. } => {
             Err("Simulated sessions are not available in this version yet.".into())
         }
+        SessionKind::Telnet(_) | SessionKind::Serial(_) => {
+            Err(format!("{} sessions are being wired up.", p.type_label()))
+        }
         SessionKind::Ssh(s) => {
             if s.host.trim().is_empty() {
                 return Err(format!("“{}” has no host address.", p.name));

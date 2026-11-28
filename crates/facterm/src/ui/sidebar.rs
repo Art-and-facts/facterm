@@ -546,6 +546,11 @@ impl SidebarState {
                             );
                             let (badge, badge_color) = match &p.kind {
                                 SessionKind::Ssh(s) => (s.host.clone(), t.muted_fg),
+                                SessionKind::Telnet(s) => (s.host.clone(), t.muted_fg),
+                                SessionKind::Serial(s) => (
+                                    s.port.clone().unwrap_or_else(|| "serial".into()),
+                                    t.muted_fg,
+                                ),
                                 SessionKind::Local { .. } => ("local".to_string(), t.muted_fg),
                                 SessionKind::Sim { .. } => ("SIM".to_string(), t.warning),
                             };
@@ -581,6 +586,15 @@ impl SidebarState {
                                 SessionKind::Ssh(s) => {
                                     format!("{}\n{}@{}:{}", p.name, s.username, s.host, s.port)
                                 }
+                                SessionKind::Telnet(s) => {
+                                    format!("{}\ntelnet {}:{}", p.name, s.host, s.port)
+                                }
+                                SessionKind::Serial(s) => format!(
+                                    "{}\n{} {}",
+                                    p.name,
+                                    s.port.as_deref().unwrap_or("port chosen when connecting"),
+                                    s.summary()
+                                ),
                                 SessionKind::Local { .. } => format!("{}\nLocal shell", p.name),
                                 SessionKind::Sim { .. } => {
                                     format!("{}\nSIMULATED device (no network)", p.name)

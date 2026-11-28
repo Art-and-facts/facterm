@@ -50,6 +50,7 @@ pub trait SecretStore: Send + Sync {
 pub enum Secret {
     Password,
     Passphrase,
+    ProxyPassword,
 }
 
 /// `"<profile id>/password"` or `"<profile id>/passphrase"`.
@@ -57,6 +58,7 @@ pub fn secret_key(profile_id: &str, which: Secret) -> String {
     match which {
         Secret::Password => format!("{profile_id}/password"),
         Secret::Passphrase => format!("{profile_id}/passphrase"),
+        Secret::ProxyPassword => format!("{profile_id}/proxy"),
     }
 }
 

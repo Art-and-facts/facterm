@@ -59,6 +59,8 @@ pub struct SshProfile {
     pub jumps: Vec<String>,
     pub keepalive_secs: u32,
     pub legacy_algorithms: bool,
+    /// Reach the (first) host through this proxy.
+    pub proxy: Option<ProxyConfig>,
 }
 
 impl Default for SshProfile {
@@ -72,7 +74,123 @@ impl Default for SshProfile {
             jumps: Vec::new(),
             keepalive_secs: 15,
             legacy_algorithms: false,
+            proxy: None,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyKind {
+    Socks4,
+    #[default]
+    Socks5,
+    Http,
+    /// A local command whose stdin/stdout carry the connection.
+    Command,
+}
+
+/// A proxy for SSH and Telnet. Its password is in the secret store.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProxyConfig {
+    pub kind: ProxyKind,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    /// For `Command`: `%host`, `%port` and `%user` are substituted.
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Newline {
+    /// Enter sends CR LF.
+    #[default]
+    CrLf,
+    /// Enter sends CR NUL.
+    CrNul,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TelnetProfile {
+    pub host: String,
+    pub port: u16,
+    pub newline: Newline,
+    /// IAC NOP interval; 0 turns it off.
+    pub keepalive_secs: u32,
+    pub proxy: Option<ProxyConfig>,
+}
+
+impl Default for TelnetProfile {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: 23,
+            newline: Newline::CrLf,
+            keepalive_secs: 60,
+            proxy: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Parity {
+    #[default]
+    None,
+    Odd,
+    Even,
+    Mark,
+    Space,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Flow {
+    #[default]
+    None,
+    XonXoff,
+    RtsCts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SerialProfile {
+    /// `None`: ask for the port each time the session connects.
+    pub port: Option<String>,
+    pub baud: u32,
+    pub data_bits: u8,
+    pub stop_bits: u8,
+    pub parity: Parity,
+    pub flow: Flow,
+}
+
+impl Default for SerialProfile {
+    fn default() -> Self {
+        Self {
+            port: None,
+            baud: 9600,
+            data_bits: 8,
+            stop_bits: 1,
+            parity: Parity::None,
+            flow: Flow::None,
+        }
+    }
+}
+
+impl SerialProfile {
+    /// e.g. `115200 8N1`.
+    pub fn summary(&self) -> String {
+        let p = match self.parity {
+            Parity::None => 'N',
+            Parity::Odd => 'O',
+            Parity::Even => 'E',
+            Parity::Mark => 'M',
+            Parity::Space => 'S',
+        };
+        format!("{} {}{p}{}", self.baud, self.data_bits, self.stop_bits)
     }
 }
 
@@ -94,6 +212,8 @@ pub enum SessionKind {
         shell: Option<String>,
     },
     Ssh(SshProfile),
+    Telnet(TelnetProfile),
+    Serial(SerialProfile),
     /// Simulated device (stage 5); imported and listed, not yet openable.
     Sim {
         #[serde(default)]
@@ -136,6 +256,8 @@ impl SessionProfile {
         match self.kind {
             SessionKind::Local { .. } => "LOCAL",
             SessionKind::Ssh(_) => "SSH",
+            SessionKind::Telnet(_) => "TELNET",
+            SessionKind::Serial(_) => "SERIAL",
             SessionKind::Sim { .. } => "SIM",
         }
     }

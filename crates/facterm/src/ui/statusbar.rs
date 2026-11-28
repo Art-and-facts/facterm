@@ -31,6 +31,18 @@ pub fn endpoint(p: &SessionProfile) -> String {
                 format!("{}@{host}:{}", s.username, s.port)
             }
         }
+        SessionKind::Telnet(t) => {
+            if t.host.contains(':') {
+                format!("[{}]:{}", t.host, t.port)
+            } else {
+                format!("{}:{}", t.host, t.port)
+            }
+        }
+        SessionKind::Serial(s) => format!(
+            "{} {}",
+            s.port.as_deref().unwrap_or("(port chosen when connecting)"),
+            s.summary()
+        ),
         SessionKind::Sim { host, .. } => host.clone(),
     }
 }
@@ -39,6 +51,8 @@ pub fn kind_label(p: &SessionProfile) -> &'static str {
     match p.kind {
         SessionKind::Local { .. } => "LOCAL shell",
         SessionKind::Ssh(_) => "SSH · real connection",
+        SessionKind::Telnet(_) => "TELNET · real connection",
+        SessionKind::Serial(_) => "SERIAL · real connection",
         SessionKind::Sim { .. } => "SIMULATED, no network",
     }
 }
