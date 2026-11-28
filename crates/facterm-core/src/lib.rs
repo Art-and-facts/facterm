@@ -4,6 +4,7 @@
 pub mod layout;
 pub mod library;
 pub mod profile;
+pub mod secrets;
 pub mod store;
 pub mod transport;
 pub mod workspace;

@@ -26,6 +26,9 @@ parking_lot = "0.13"
 async-trait = "0.1"
 anyhow = "1"
 uuid = { version = "1", features = ["v4"] }
+keyring = "4"
+chacha20poly1305 = "0.11"
+getrandom = "0.4"
 tempfile = "3"
 png = "0.18"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
