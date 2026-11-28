@@ -10,6 +10,7 @@ pub mod layout;
 pub mod library;
 pub mod logging;
 pub mod palette;
+pub mod parsers;
 pub mod profile;
 pub mod redact;
 pub mod secrets;
