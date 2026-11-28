@@ -64,6 +64,8 @@ pub struct Form {
     pub shell: String,
     pub error: Option<&'static str>,
     pub sim_flavor: SimFlavor,
+    /// An imported session type facterm cannot open: kept as is.
+    pub keep: Option<SessionKind>,
     pub telnet_port: String,
     pub newline: Newline,
     pub telnet_keepalive: String,
@@ -102,6 +104,7 @@ impl Form {
             shell: String::new(),
             error: None,
             sim_flavor: SimFlavor::Linux,
+            keep: None,
             telnet_port: "23".into(),
             newline: Newline::CrLf,
             telnet_keepalive: "60".into(),
@@ -153,6 +156,7 @@ impl Form {
                 f.kind = FormKind::Local;
                 f.shell = shell.clone().unwrap_or_default();
             }
+            SessionKind::Unsupported { .. } => f.keep = Some(p.kind.clone()),
             SessionKind::Sim {
                 flavor,
                 host,
@@ -208,6 +212,9 @@ impl Form {
         if self.name.trim().is_empty() {
             return Err("Name is required.");
         }
+        if self.keep.is_some() {
+            return Ok(());
+        }
         if self.kind == FormKind::Ssh {
             if self.host.trim().is_empty() {
                 return Err("Host is required.");
@@ -261,7 +268,9 @@ impl Form {
 
     /// The profile to save. Call [`Form::validate`] first.
     pub fn to_profile(&self, id: String) -> SessionProfile {
-        let kind = {
+        let kind = if let Some(k) = &self.keep {
+            k.clone()
+        } else {
             match self.kind {
                 FormKind::Sim => SessionKind::Sim {
                     flavor: self.sim_flavor,
@@ -383,7 +392,17 @@ pub fn show(
             ui.set_width(460.0);
             ui.heading(title);
             ui.add_space(6.0);
-            ui.scope(|ui| {
+            if let Some(SessionKind::Unsupported { kind_name, .. }) = &form.keep {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "IMPORTED · This MobaXterm {kind_name} session cannot be opened by facterm. You can rename it, move it or change its colour."
+                    ))
+                    .color(t.warning)
+                    .size(11.0),
+                );
+            }
+            let editable = form.keep.is_none();
+            ui.add_enabled_ui(editable, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut form.kind, FormKind::Ssh, "SSH");
                 ui.selectable_value(&mut form.kind, FormKind::Telnet, "Telnet");
@@ -435,6 +454,7 @@ pub fn show(
                     );
                     ui.end_row();
                     match form.kind {
+                        _ if form.keep.is_some() => {}
                         FormKind::Sim => {
                             ui.label("Device");
                             ui.horizontal(|ui| {
@@ -613,7 +633,7 @@ pub fn show(
                         }
                     }
                 });
-            if form.kind == FormKind::Ssh {
+            if form.kind == FormKind::Ssh && form.keep.is_none() {
                 ui.add_space(4.0);
                 match form.auth {
                     SshAuth::Password => secret_row(
@@ -722,7 +742,7 @@ pub fn show(
                         .on_hover_text("Only for old devices. Weaker security.");
                 });
             }
-            if matches!(form.kind, FormKind::Ssh | FormKind::Telnet) {
+            if matches!(form.kind, FormKind::Ssh | FormKind::Telnet) && form.keep.is_none() {
                 ui.collapsing("Proxy", |ui| {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut form.proxy_kind, None, "None");
@@ -956,6 +976,32 @@ mod tests {
         assert_eq!(
             Form::from_profile(&p, false, false).to_profile("x".into()),
             p
+        );
+    }
+
+    #[test]
+    fn editing_unsupported_keeps_it() {
+        let p = SessionProfile {
+            id: "u".into(),
+            name: "rdp".into(),
+            folder: "MobaXterm".into(),
+            color: None,
+            kind: SessionKind::Unsupported {
+                kind_name: "RDP".into(),
+                host: "10.2.2.2".into(),
+                port: 3389,
+                username: "bob".into(),
+            },
+        };
+        let mut f = Form::from_profile(&p, false, false);
+        f.name = "rdp-renamed".into();
+        f.folder = "Moved".into();
+        assert_eq!(f.validate(), Ok(()));
+        let back = f.to_profile("u".into());
+        assert_eq!(back.kind, p.kind);
+        assert_eq!(
+            (back.name.as_str(), back.folder.as_str()),
+            ("rdp-renamed", "Moved")
         );
     }
 

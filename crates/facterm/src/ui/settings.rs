@@ -9,6 +9,7 @@ use facterm_core::secrets::StoreKind;
 pub enum Action {
     RemoveHost(String, u16),
     Import,
+    ImportMobaxterm,
     Agent(crate::ui::agent::SettingsAction),
     OpenLogFolder,
 }
@@ -188,6 +189,13 @@ pub fn show(
                 .clicked()
             {
                 out.push(Action::Import);
+            }
+            if ui
+                .button("Import MobaXterm sessions…")
+                .on_hover_text("SSH, Telnet and serial sessions with their folders from a .mxtsessions or MobaXterm.ini file. Passwords are not imported.")
+                .clicked()
+            {
+                out.push(Action::ImportMobaxterm);
             }
         });
     out

@@ -233,9 +233,36 @@ impl LibraryState {
         self.save()?;
         Ok(report)
     }
+
+    /// Import a MobaXterm `.mxtsessions` or `MobaXterm.ini` (no passwords).
+    pub fn import_mobaxterm(&mut self, file: &Path) -> Result<ImportReport, String> {
+        let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let text = String::from_utf8_lossy(&bytes);
+        let r = facterm_core::import::mobaxterm::import(&text, &self.lib);
+        for p in r.profiles {
+            if !p.folder.is_empty() {
+                self.lib.create_folder(&p.folder);
+            }
+            self.lib.upsert(p);
+        }
+        self.save()?;
+        Ok(r.report)
+    }
 }
 
 /// One line for the notice bar after an import.
+pub fn mobaxterm_summary(r: &ImportReport) -> String {
+    let mut s = match r.added {
+        0 => "No new sessions to import from MobaXterm.".to_string(),
+        1 => "Imported 1 session from MobaXterm.".to_string(),
+        n => format!("Imported {n} sessions from MobaXterm."),
+    };
+    if r.skipped_existing > 0 {
+        s.push_str(&format!(" {} already existed.", r.skipped_existing));
+    }
+    s
+}
+
 pub fn import_summary(r: &ImportReport) -> String {
     let mut s = match r.added {
         0 => "No new sessions to import from the previous facterm (Electron) app.".to_string(),
@@ -441,6 +468,36 @@ mod tests {
         let mut imported = state(other.path(), Arc::new(MemoryStore::default()));
         imported.lib.upsert(ssh("a", &[]));
         assert!(!imported.seed_if_fresh());
+    }
+
+    #[test]
+    fn import_mobaxterm_saves_and_reports() {
+        let data = tempfile::tempdir().unwrap();
+        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../facterm-core/tests/fixtures/mobaxterm/basic.mxtsessions");
+        let mut s = state(data.path(), Arc::new(MemoryStore::default()));
+        let r = s.import_mobaxterm(&file).unwrap();
+        assert!(r.added >= 8, "{r:?}");
+        assert!(r.problems[0].starts_with("The MobaXterm importer is new"));
+        assert!(
+            s.lib
+                .folders
+                .iter()
+                .any(|f| f == "MobaXterm/Datacenter/Paris/Lab"),
+            "{:?}",
+            s.lib.folders
+        );
+        let again = state(data.path(), Arc::new(MemoryStore::default()));
+        assert_eq!(again.lib.profiles.len(), r.added, "saved");
+        let mut again = again;
+        let r2 = again.import_mobaxterm(&file).unwrap();
+        assert_eq!(r2.added, 0);
+        assert!(mobaxterm_summary(&r2).contains("already existed"));
+        assert!(
+            again
+                .import_mobaxterm(Path::new("/nope/x.mxtsessions"))
+                .is_err()
+        );
     }
 
     #[test]

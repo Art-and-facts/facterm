@@ -55,6 +55,7 @@ pub fn endpoint(p: &SessionProfile) -> String {
             s.summary()
         ),
         SessionKind::Sim { host, .. } => host.clone(),
+        SessionKind::Unsupported { host, port, .. } => format!("{host}:{port}"),
     }
 }
 
@@ -65,6 +66,7 @@ pub fn kind_label(p: &SessionProfile) -> &'static str {
         SessionKind::Telnet(_) => "TELNET · real connection",
         SessionKind::Serial(_) => "SERIAL · real connection",
         SessionKind::Sim { .. } => "SIMULATED, no network",
+        SessionKind::Unsupported { .. } => "not supported by facterm",
     }
 }
 

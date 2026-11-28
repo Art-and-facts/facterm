@@ -553,6 +553,9 @@ impl SidebarState {
                                 ),
                                 SessionKind::Local { .. } => ("local".to_string(), t.muted_fg),
                                 SessionKind::Sim { .. } => ("SIM".to_string(), t.warning),
+                                SessionKind::Unsupported { kind_name, .. } => {
+                                    (kind_name.clone(), t.muted_fg.gamma_multiply(0.6))
+                                }
                             };
                             let badge_w = ui.fonts_mut(|f| {
                                 f.layout_no_wrap(badge.clone(), mono.clone(), badge_color)
@@ -599,6 +602,10 @@ impl SidebarState {
                                 SessionKind::Sim { .. } => {
                                     format!("{}\nSIMULATED device (no network)", p.name)
                                 }
+                                SessionKind::Unsupported { kind_name, host, .. } => format!(
+                                    "{}\nMobaXterm {kind_name} session {host} (facterm cannot open it)",
+                                    p.name
+                                ),
                             };
                             let resp = resp.on_hover_text_at_pointer(tip);
                             let idc = id.clone();

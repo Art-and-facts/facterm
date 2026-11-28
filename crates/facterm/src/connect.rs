@@ -135,6 +135,9 @@ pub fn proxy_target(
 pub fn transport_for(p: &SessionProfile, d: &ConnectDeps) -> Result<Box<dyn Transport>, String> {
     match &p.kind {
         SessionKind::Local { shell } => Ok(Box::new(LocalTransport::new(shell.clone()))),
+        SessionKind::Unsupported { kind_name, .. } => Err(format!(
+            "This MobaXterm {kind_name} session cannot be opened by facterm."
+        )),
         SessionKind::Sim {
             flavor,
             host,
@@ -289,6 +292,28 @@ mod tests {
             };
             assert!(transport_for(&p, &deps(&lib, &m)).is_ok());
         }
+    }
+
+    #[test]
+    fn transport_for_unsupported_is_clear_error() {
+        let lib = Library::default();
+        let m = MemoryStore::default();
+        let p = SessionProfile {
+            id: "u".into(),
+            name: "rdp".into(),
+            folder: String::new(),
+            color: None,
+            kind: SessionKind::Unsupported {
+                kind_name: "RDP".into(),
+                host: "h".into(),
+                port: 3389,
+                username: String::new(),
+            },
+        };
+        assert_eq!(
+            err(transport_for(&p, &deps(&lib, &m))),
+            "This MobaXterm RDP session cannot be opened by facterm."
+        );
     }
 
     #[test]
