@@ -246,6 +246,19 @@ impl TermModel {
         self.joined(g.topmost_line().0, g.bottommost_line().0)
     }
 
+    /// The last `n` lines of [`TermModel::lines_text`], without copying
+    /// the whole buffer.
+    pub fn last_lines(&self, n: usize) -> String {
+        let g = self.term.grid();
+        let top = g.topmost_line().0;
+        let mut last = g.bottommost_line().0;
+        while last > top && self.line_text(last).trim_end().is_empty() {
+            last -= 1;
+        }
+        let from = (last - n.max(1) as i32 + 1).max(top);
+        self.joined(from, last)
+    }
+
     /// All occurrences of `needle` in the buffer, oldest first.
     pub fn find(&self, needle: &str, case_sensitive: bool) -> Vec<Match> {
         if needle.is_empty() {
@@ -321,6 +334,23 @@ mod tests {
         let n = m.lines_text().lines().count();
         assert!(n <= 10_000 + 24, "{n} lines");
         assert!(m.lines_text().contains("line 11999"));
+    }
+
+    #[test]
+    fn last_lines_matches_the_tail_of_lines_text() {
+        let mut m = model();
+        for i in 0..300 {
+            m.feed(format!("row {i}\r\n").as_bytes());
+        }
+        m.feed(b"prompt$ ");
+        let all = m.lines_text();
+        let tail: Vec<&str> = all.lines().collect();
+        let want = tail[tail.len() - 5..].join("\n");
+        assert_eq!(m.last_lines(5).trim_end_matches('\n'), want);
+        assert!(
+            m.last_lines(100_000).contains("row 0"),
+            "capped at the buffer"
+        );
     }
 
     #[test]

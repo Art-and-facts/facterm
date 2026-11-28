@@ -12,10 +12,19 @@ pub const DROPPED: &str = "facterm closed the connection before answering (agent
 pub const BAD_TOKEN: &str = "facterm refused the agent token. Copy the current setup from facterm's Settings → Agent connector.";
 
 /// Where the running app listens; written by the app, read by the shim.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Endpoint {
     pub url: String,
     pub token: String,
+}
+
+impl std::fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Endpoint")
+            .field("url", &self.url)
+            .field("token", &"••••")
+            .finish()
+    }
 }
 
 impl Endpoint {
@@ -325,6 +334,15 @@ mod tests {
         )
         .await;
         assert_eq!(out[0]["error"]["message"], BAD_TOKEN);
+    }
+
+    #[test]
+    fn endpoint_debug_hides_the_token() {
+        let ep = Endpoint {
+            url: "u".into(),
+            token: "SECRET-TOKEN".into(),
+        };
+        assert!(!format!("{ep:?}").contains("SECRET"));
     }
 
     #[test]

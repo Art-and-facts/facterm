@@ -43,6 +43,15 @@ pub struct TabInfo {
 pub const HEIGHT: f32 = 32.0;
 const MAX_TAB_W: f32 = 260.0;
 
+/// A workspace name with its count of agent requests waiting for approval.
+pub fn with_badge(name: &str, pending: usize) -> String {
+    if pending == 0 {
+        name.to_string()
+    } else {
+        format!("{name} ●{pending}")
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
@@ -51,6 +60,8 @@ pub fn show(
     workspaces: &[String],
     active_ws: usize,
     agent: (facterm_core::workspace::AgentAccess, bool),
+    // Agent requests waiting for approval, per workspace.
+    pending: &[usize],
     t: &Tokens,
     _os: crate::shortcuts::Os,
 ) -> Option<TabBarAction> {
@@ -63,7 +74,10 @@ pub fn show(
         egui::Stroke::new(1.0, t.border),
     );
     // Workspace switcher at the left end.
-    let ws_name = workspaces.get(active_ws).cloned().unwrap_or_default();
+    let ws_name = with_badge(
+        &workspaces.get(active_ws).cloned().unwrap_or_default(),
+        pending.iter().sum(),
+    );
     let ws_font = FontId::new(
         12.0,
         FontFamily::Name(crate::fonts::FAMILY_UI_MEDIUM.into()),
@@ -104,7 +118,8 @@ pub fn show(
     egui::Popup::menu(&ws_resp).show(|ui| {
         ui.set_min_width(200.0);
         for (i, name) in workspaces.iter().enumerate() {
-            if ui.selectable_label(i == active_ws, name).clicked() {
+            let label = with_badge(name, pending.get(i).copied().unwrap_or(0));
+            if ui.selectable_label(i == active_ws, label).clicked() {
                 action = Some(TabBarAction::SwitchWorkspace(i));
             }
         }
@@ -362,4 +377,15 @@ pub fn show(
         action = Some(TabBarAction::New);
     }
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_badge() {
+        assert_eq!(with_badge("Lab", 0), "Lab");
+        assert_eq!(with_badge("Lab", 2), "Lab ●2");
+    }
 }

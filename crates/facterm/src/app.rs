@@ -2848,7 +2848,15 @@ impl eframe::App for FactermApp {
             .frame(egui::Frame::new())
             .show(ui, |ui| {
                 let agent_view = (self.ws().agent_access, self.ws().agent_raw);
-                match tabbar::show(ui, &infos, active, &ws_names, active_ws, agent_view, &t, self.os) {
+                let pending: Vec<usize> = self
+                    .state
+                    .workspaces
+                    .iter()
+                    .map(|w| {
+                        self.agent.as_ref().map_or(0, |a| a.core.approvals.pending().iter().filter(|p| p.workspace == w.id).count())
+                    })
+                    .collect();
+                match tabbar::show(ui, &infos, active, &ws_names, active_ws, agent_view, &pending, &t, self.os) {
                     Some(TabBarAction::SwitchWorkspace(i)) => {
                         self.run(&ctx, AppCommand::GotoWorkspace(i))
                     }
@@ -3359,17 +3367,16 @@ impl crate::agent::Host for FactermApp {
     }
 
     fn output(&self, pane: u64, lines: Option<usize>) -> Option<String> {
-        let text = self.sessions.model(PaneId(pane))?.lock().lines_text();
         let n = lines.unwrap_or_else(|| {
             self.sizes
                 .get(&PaneId(pane))
                 .map_or(24, |s| usize::from(s.rows))
         });
-        let all: Vec<&str> = text.lines().collect();
-        Some(all[all.len().saturating_sub(n)..].join("\n"))
+        let text = self.sessions.model(PaneId(pane))?.lock().last_lines(n);
+        Some(text.trim_end_matches('\n').to_string())
     }
 
-    fn send(&mut self, pane: u64, bytes: &[u8]) {
+    fn send(&mut self, pane: u64, bytes: &[u8]) -> Result<(), String> {
         let pane = PaneId(pane);
         let Some(w) = self
             .state
@@ -3377,13 +3384,20 @@ impl crate::agent::Host for FactermApp {
             .iter()
             .find(|w| w.tabs.iter().any(|t| t.root.leaves().contains(&pane)))
         else {
-            return;
+            return Err("No such pane.".into());
         };
+        let status = self.sessions.status(pane);
+        if !matches!(status, PaneStatus::Connected) {
+            return Err(crate::agent::not_connected(
+                crate::ui::statusbar::status_word(&status),
+            ));
+        }
         let sessions = &self.sessions;
         let live = |p: PaneId| matches!(sessions.status(p), PaneStatus::Connected);
         for p in input_targets(w, facterm_core::input::Source::Agent, pane, &live) {
             self.sessions.input(p, bytes.to_vec());
         }
+        Ok(())
     }
 
     fn open(&mut self, workspace: u64, session: &str) -> Result<u64, String> {
