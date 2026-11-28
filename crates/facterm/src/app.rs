@@ -8,6 +8,7 @@ use crate::settings::{FONT_DEFAULT, FONT_MAX, FONT_MIN, Settings};
 use crate::shortcuts::{AppCommand, Os, take_commands};
 use crate::theme::{self, Tokens};
 use crate::ui::dialogs::{self, Answer, Modal, Pending};
+use crate::ui::explorer::{self, ExplorerState, TransferRow};
 use crate::ui::panes::{self, PaneEvent, PaneOpts};
 use crate::ui::session_dialog::{self, Form, Outcome};
 use crate::ui::sidebar::{self, SessionDrag, SidebarState, SidebarView};
@@ -15,6 +16,7 @@ use crate::ui::statusbar;
 use crate::ui::tabbar::{self, TabBarAction, TabInfo};
 use crate::ui::toolbar::{self, ToolbarState, ToolbarView};
 use egui::{Align2, FontFamily, FontId, vec2};
+use facterm_core::files::FileBackend;
 use facterm_core::layout::{PaneId, PaneNode, Rect01, SplitDir, neighbour};
 use facterm_core::profile::SessionProfile;
 use facterm_core::store::{LoadOutcome, Store};
@@ -22,6 +24,7 @@ use facterm_core::transport::TermSize;
 use facterm_core::workspace::{Tab, Workspace, WorkspaceState};
 use facterm_term::model::Match;
 use facterm_term::view;
+use facterm_transports::transfers::{Direction, TransferEngine, TransferEvent, TransferState};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -67,6 +70,90 @@ pub struct FactermApp {
     dialog: Option<Form>,
     /// The open confirm / prompt dialog, if any.
     modal: Option<Modal>,
+    settings_open: bool,
+    egui_ctx: egui::Context,
+    /// File explorer state per pane (survives reconnects).
+    explorers: HashMap<PaneId, ExplorerState>,
+    transfers: TransferEngine,
+    transfer_rx: tokio::sync::broadcast::Receiver<TransferEvent>,
+    /// Transfer rows per owning pane.
+    transfer_rows: Vec<(PaneId, TransferRow)>,
+    /// Transfers waiting for "Replace" in the overwrite dialog.
+    pending_jobs: Vec<Job>,
+    /// Uploads whose remote conflicts are being checked.
+    upload_checks: Arc<parking_lot::Mutex<Vec<UploadCheck>>>,
+}
+
+/// One queued copy, ready for the transfer engine.
+#[derive(Clone)]
+pub struct Job {
+    pane: PaneId,
+    up: bool,
+    src: Arc<dyn FileBackend>,
+    src_path: String,
+    dst: Arc<dyn FileBackend>,
+    dst_dir: String,
+    name: Option<String>,
+}
+
+pub struct UploadCheck {
+    jobs: Vec<Job>,
+    existing: Vec<String>,
+}
+
+/// The overwrite question (baseline §5).
+fn overwrite_modal(existing: &[String]) -> Modal {
+    let message = if existing.len() == 1 {
+        format!(
+            "“{}” already exists at the destination. Replacing it overwrites its contents.",
+            existing[0]
+        )
+    } else {
+        let mut list: Vec<String> = existing.iter().take(8).cloned().collect();
+        if existing.len() > 8 {
+            list.push("…".into());
+        }
+        format!(
+            "{} items already exist at the destination:\n{}",
+            existing.len(),
+            list.join("\n")
+        )
+    };
+    Modal::confirm(
+        "Replace existing items?",
+        &message,
+        "Replace",
+        true,
+        Pending::Overwrite,
+    )
+}
+
+/// The delete question for explorer items (baseline §9.7, list shown for every backend).
+fn delete_modal(pane: PaneId, names: Vec<String>, any_dir: bool) -> Modal {
+    let title = if names.len() == 1 {
+        format!("Delete “{}”?", names[0])
+    } else {
+        format!("Delete {} items?", names.len())
+    };
+    let mut message = String::new();
+    if any_dir {
+        message.push_str("Folders are deleted with everything inside them. ");
+    }
+    message.push_str("This cannot be undone.");
+    if names.len() > 1 {
+        let mut list: Vec<String> = names.iter().take(6).cloned().collect();
+        if names.len() > 6 {
+            list.push("…".into());
+        }
+        message.push_str(&format!("\n\n{}", list.join("\n")));
+    }
+    Modal::confirm(
+        &title,
+        &message,
+        "Delete",
+        true,
+        Pending::DeleteFiles(pane, names),
+    )
 }
 
 /// Where a session dropped on a pane goes (baseline §9.6).
@@ -185,7 +272,7 @@ impl FactermApp {
                 .filter(|d| d.join(facterm_core::import::netpet::FILE_NAME).is_file())
             {
                 let mut kh = known_hosts.hosts.lock();
-                match library.import_netpet(&dir, &mut kh) {
+                match library.import_netpet(&dir.join(facterm_core::import::netpet::FILE_NAME), &mut kh) {
                     Ok(r) => {
                         if let Some(ai) = r.ai.clone() {
                             settings.ai = Some(crate::settings::AiPrefs {
@@ -216,6 +303,20 @@ impl FactermApp {
             .build()
             .expect("tokio runtime");
         let sessions = SessionRuntime::new(rt.handle().clone(), cc.egui_ctx.clone());
+        let transfers = TransferEngine::new(2, rt.handle().clone());
+        let transfer_rx = transfers.subscribe();
+        {
+            // Repaint whenever a transfer moves.
+            let mut rx = transfers.subscribe();
+            let ctx = cc.egui_ctx.clone();
+            rt.spawn(async move {
+                while let Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) =
+                    rx.recv().await
+                {
+                    ctx.request_repaint();
+                }
+            });
+        }
         let mut app = FactermApp {
             _rt: rt,
             sessions,
@@ -241,6 +342,14 @@ impl FactermApp {
             toolbar_ui: ToolbarState::default(),
             dialog: None,
             modal: None,
+            settings_open: false,
+            egui_ctx: cc.egui_ctx.clone(),
+            explorers: HashMap::new(),
+            transfers,
+            transfer_rx,
+            transfer_rows: Vec::new(),
+            pending_jobs: Vec::new(),
+            upload_checks: Arc::new(parking_lot::Mutex::new(Vec::new())),
         };
         if let Some(name) = app.smoke.open.take() {
             let id = app
@@ -364,6 +473,7 @@ impl FactermApp {
     fn close_pane(&mut self, pane: PaneId) {
         self.sessions.close(pane);
         self.sizes.remove(&pane);
+        self.explorers.remove(&pane);
         if self.find.as_ref().is_some_and(|f| f.pane == pane) {
             self.find = None;
         }
@@ -409,6 +519,7 @@ impl FactermApp {
         for p in tab.root.leaves() {
             self.sessions.close(p);
             self.sizes.remove(&p);
+            self.explorers.remove(&p);
         }
         if self.find.as_ref().is_some_and(|f| {
             !self
@@ -806,6 +917,34 @@ impl FactermApp {
                 let parent = path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
                 self.library.rename_folder(&path, &join(parent, &name))
             }
+            (Pending::DeleteFiles(pane, names), _) => {
+                if let (Some(fs), Some(st)) =
+                    (self.sessions.files(pane), self.explorers.get_mut(&pane))
+                {
+                    let rt = self.sessions.runtime();
+                    let ctx = self.egui_ctx.clone();
+                    let c = explorer::Ctx {
+                        fs: &fs,
+                        rt: &rt,
+                        egui: &ctx,
+                    };
+                    let paths: Vec<String> = names.iter().map(|n| st.full(n)).collect();
+                    let fs2 = fs.clone();
+                    st.op(&c, None, async move {
+                        for p in paths {
+                            fs2.remove(&p).await?;
+                        }
+                        Ok(())
+                    });
+                }
+                Ok(())
+            }
+            (Pending::Overwrite, _) => {
+                for j in std::mem::take(&mut self.pending_jobs) {
+                    self.start_job(j);
+                }
+                Ok(())
+            }
             _ => Ok(()),
         };
         if let Err(e) = r {
@@ -848,7 +987,10 @@ impl FactermApp {
         }
         if let Some(m) = &mut self.modal {
             match dialogs::show(ctx, m, &t) {
-                Some(Answer::Cancel) => self.modal = None,
+                Some(Answer::Cancel) => {
+                    self.modal = None;
+                    self.pending_jobs.clear();
+                }
                 Some(Answer::Ok(then, value)) => {
                     self.modal = None;
                     self.handle_answer(then, value);
@@ -896,6 +1038,286 @@ impl FactermApp {
                 DropZone::Right => self.open_split(Some(pane), &d.0, SplitDir::Row, false),
                 DropZone::Top => self.open_split(Some(pane), &d.0, SplitDir::Col, true),
                 DropZone::Bottom => self.open_split(Some(pane), &d.0, SplitDir::Col, false),
+            }
+        }
+    }
+
+    fn import_from_electron(&mut self) {
+        use facterm_core::import::netpet;
+        let default = netpet::netpet_dir()
+            .map(|d| d.join(netpet::FILE_NAME))
+            .filter(|f| f.is_file());
+        let file = default.or_else(|| {
+            rfd::FileDialog::new()
+                .set_title("Choose netpet-config.json from the previous facterm app")
+                .add_filter("facterm (Electron) data", &["json"])
+                .pick_file()
+        });
+        let Some(file) = file else { return };
+        let r = {
+            let mut kh = self.known_hosts.hosts.lock();
+            self.library.import_netpet(&file, &mut kh)
+        };
+        self.known_hosts.save();
+        match r {
+            Ok(r) => {
+                if let Some(ai) = r.ai.clone() {
+                    self.settings.ai = Some(crate::settings::AiPrefs {
+                        provider: ai.provider,
+                        model: ai.model,
+                        base_url: ai.base_url,
+                    });
+                }
+                self.note(import_summary(&r));
+            }
+            Err(e) => self.note(format!("Import failed: {e}")),
+        }
+    }
+
+    fn start_job(&mut self, j: Job) {
+        let id = self.transfers.start_as(
+            if j.up { Direction::Up } else { Direction::Down },
+            j.src,
+            j.src_path.clone(),
+            j.dst,
+            j.dst_dir,
+            j.name.clone(),
+        );
+        let name = j.name.unwrap_or_else(|| {
+            j.src_path
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("")
+                .to_string()
+        });
+        self.transfer_rows.push((
+            j.pane,
+            TransferRow {
+                id,
+                name,
+                up: j.up,
+                transferred: 0,
+                total: 0,
+                outcome: None,
+                cancelled: false,
+            },
+        ));
+    }
+
+    /// Apply transfer progress; refresh an explorer when an upload lands.
+    fn poll_transfers(&mut self) {
+        loop {
+            match self.transfer_rx.try_recv() {
+                Ok(ev) => {
+                    let Some((pane, row)) =
+                        self.transfer_rows.iter_mut().find(|(_, r)| r.id == ev.id)
+                    else {
+                        continue;
+                    };
+                    row.transferred = ev.transferred;
+                    row.total = ev.total;
+                    match ev.state {
+                        TransferState::Done => {
+                            row.outcome = Some(Ok(()));
+                            if row.up {
+                                let pane = *pane;
+                                self.refresh_explorer(pane);
+                            }
+                        }
+                        TransferState::Error(e) => row.outcome = Some(Err(e)),
+                        TransferState::Cancelled => row.cancelled = true,
+                        _ => {}
+                    }
+                }
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+        let checks: Vec<UploadCheck> = std::mem::take(&mut *self.upload_checks.lock());
+        for c in checks {
+            if c.existing.is_empty() {
+                for j in c.jobs {
+                    self.start_job(j);
+                }
+            } else if self.modal.is_none() {
+                self.pending_jobs = c.jobs;
+                self.modal = Some(overwrite_modal(&c.existing));
+            }
+        }
+    }
+
+    fn refresh_explorer(&mut self, pane: PaneId) {
+        if let (Some(fs), Some(st)) = (self.sessions.files(pane), self.explorers.get_mut(&pane)) {
+            let rt = self.sessions.runtime();
+            let ctx = self.egui_ctx.clone();
+            st.refresh(&explorer::Ctx {
+                fs: &fs,
+                rt: &rt,
+                egui: &ctx,
+            });
+        }
+    }
+
+    /// Queue uploads of local `paths` into remote `dir`, asking first if any exist.
+    fn upload(
+        &mut self,
+        pane: PaneId,
+        fs: Arc<dyn FileBackend>,
+        dir: String,
+        paths: Vec<std::path::PathBuf>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let local: Arc<dyn FileBackend> = Arc::new(facterm_transports::localfs::LocalFs::new());
+        let jobs: Vec<Job> = paths
+            .iter()
+            .map(|p| Job {
+                pane,
+                up: true,
+                src: local.clone(),
+                src_path: p.to_string_lossy().into_owned(),
+                dst: fs.clone(),
+                dst_dir: dir.clone(),
+                name: None,
+            })
+            .collect();
+        let names: Vec<String> = paths
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        let inbox = self.upload_checks.clone();
+        let ctx = self.egui_ctx.clone();
+        self.sessions.runtime().spawn(async move {
+            let existing = TransferEngine::existing_names(fs.as_ref(), &dir, &names).await;
+            inbox.lock().push(UploadCheck { jobs, existing });
+            ctx.request_repaint();
+        });
+    }
+
+    fn download(&mut self, pane: PaneId, fs: Arc<dyn FileBackend>, names: Vec<String>) {
+        let Some(st) = self.explorers.get(&pane) else {
+            return;
+        };
+        let local: Arc<dyn FileBackend> = Arc::new(facterm_transports::localfs::LocalFs::new());
+        let single_file =
+            names.len() == 1 && st.entries.iter().any(|e| e.name == names[0] && !e.is_dir);
+        if single_file {
+            // One file: a Save dialog (the OS asks before overwriting).
+            let Some(target) = rfd::FileDialog::new().set_file_name(&names[0]).save_file() else {
+                return;
+            };
+            let dir = target
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let name = target.file_name().map(|n| n.to_string_lossy().into_owned());
+            self.start_job(Job {
+                pane,
+                up: false,
+                src: fs,
+                src_path: st.full(&names[0]),
+                dst: local,
+                dst_dir: dir,
+                name,
+            });
+            return;
+        }
+        let Some(folder) = rfd::FileDialog::new()
+            .set_title("Download to folder")
+            .pick_folder()
+        else {
+            return;
+        };
+        let jobs: Vec<Job> = names
+            .iter()
+            .map(|n| Job {
+                pane,
+                up: false,
+                src: fs.clone(),
+                src_path: st.full(n),
+                dst: local.clone(),
+                dst_dir: folder.to_string_lossy().into_owned(),
+                name: None,
+            })
+            .collect();
+        let existing: Vec<String> = names
+            .iter()
+            .filter(|n| folder.join(n).exists())
+            .cloned()
+            .collect();
+        if existing.is_empty() {
+            for j in jobs {
+                self.start_job(j);
+            }
+        } else {
+            self.pending_jobs = jobs;
+            self.modal = Some(overwrite_modal(&existing));
+        }
+    }
+
+    fn handle_explorer(
+        &mut self,
+        ctx: &egui::Context,
+        pane: PaneId,
+        actions: Vec<explorer::Action>,
+    ) {
+        let Some(fs) = self.sessions.files(pane) else {
+            return;
+        };
+        for a in actions {
+            match a {
+                explorer::Action::Download(names) => self.download(pane, fs.clone(), names),
+                explorer::Action::UploadFiles | explorer::Action::UploadFolder => {
+                    let dir = self
+                        .explorers
+                        .get(&pane)
+                        .map(|s| s.path.clone())
+                        .unwrap_or_default();
+                    let dlg = rfd::FileDialog::new().set_title(format!("Upload to {dir}"));
+                    let picked = if matches!(a, explorer::Action::UploadFiles) {
+                        dlg.pick_files().unwrap_or_default()
+                    } else {
+                        dlg.pick_folder().into_iter().collect()
+                    };
+                    self.upload(pane, fs.clone(), dir, picked);
+                }
+                explorer::Action::UploadPaths { dir, paths } => {
+                    self.upload(pane, fs.clone(), dir, paths)
+                }
+                explorer::Action::Delete(names) => {
+                    let any_dir = self.explorers.get(&pane).is_some_and(|s| {
+                        s.entries
+                            .iter()
+                            .any(|e| e.is_dir && names.contains(&e.name))
+                    });
+                    self.modal = Some(delete_modal(pane, names, any_dir));
+                }
+                explorer::Action::CdHere(path) => {
+                    let sftp = self
+                        .explorers
+                        .get(&pane)
+                        .and_then(|s| s.info.as_ref())
+                        .is_some_and(|i| i.label == facterm_core::files::FsLabel::Sftp);
+                    let style = if sftp || !cfg!(windows) {
+                        facterm_core::files::CdStyle::Posix
+                    } else {
+                        let shell = facterm_transports::shell::default_shell()
+                            .program
+                            .to_lowercase();
+                        if shell.contains("cmd") {
+                            facterm_core::files::CdStyle::Cmd
+                        } else {
+                            facterm_core::files::CdStyle::PowerShell
+                        }
+                    };
+                    self.sessions.input(
+                        pane,
+                        facterm_core::files::cd_command(&path, style).into_bytes(),
+                    );
+                    self.grab_focus = Some(pane);
+                }
+                explorer::Action::CopyPath(p) => ctx.copy_text(p),
             }
         }
     }
@@ -1235,7 +1657,10 @@ impl eframe::App for FactermApp {
             panes: tab_view.map_or(0, |v| v.0),
             zoomed: tab_view.is_some_and(|v| v.1),
             explorer_on: tab_view.is_some_and(|v| v.2),
-            explorer_ok: tab_view.is_some(),
+            explorer_ok: self
+                .focused_pane()
+                .is_some_and(|p| self.sessions.files(p).is_some())
+                || tab_view.is_some_and(|v| v.2),
             find_on: self.find.is_some(),
             sidebar_on: self.settings.sidebar,
             dark: t.dark,
@@ -1260,7 +1685,7 @@ impl eframe::App for FactermApp {
                 T::ToggleTheme => {
                     self.settings.theme = theme::toggle(self.settings.theme, theme::os_dark(&ctx));
                 }
-                T::Settings => {}
+                T::Settings => self.settings_open = !self.settings_open,
             }
         }
 
@@ -1274,7 +1699,11 @@ impl eframe::App for FactermApp {
                 .as_ref()
                 .zip(focused)
                 .map(|(p, pane)| (p, self.sessions.status(pane))),
-            transfers: 0,
+            transfers: self
+                .transfer_rows
+                .iter()
+                .filter(|(_, r)| r.outcome.is_none() && !r.cancelled)
+                .count(),
             size: focused
                 .and_then(|p| self.sizes.get(&p))
                 .map(|s| (s.cols, s.rows)),
@@ -1357,7 +1786,9 @@ impl eframe::App for FactermApp {
                 });
         }
 
+        self.poll_transfers();
         let mut frame_out = None;
+        let mut explorer_actions: Option<(PaneId, Vec<explorer::Action>)> = None;
         let mut central = egui::Rect::NOTHING;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.background))
@@ -1379,6 +1810,76 @@ impl eframe::App for FactermApp {
                     grab_focus: grab,
                     find: find.as_ref().map(|(p, m, a)| (*p, m.as_slice(), *a)),
                 };
+                let (explorer_on, focused_pane) = {
+                    let tab = &self.state.workspaces[ws_i].tabs[ti];
+                    (tab.explorer, tab.focused)
+                };
+                if explorer_on {
+                    let resp = egui::Panel::left("explorer")
+                        .resizable(true)
+                        .default_size(self.settings.explorer_w)
+                        .size_range(crate::settings::EXPLORER_W.0..=crate::settings::EXPLORER_W.2)
+                        .frame(
+                            egui::Frame::new()
+                                .fill(t.sidebar)
+                                .inner_margin(egui::Margin::symmetric(4, 2)),
+                        )
+                        .show(ui, |ui| match self.sessions.files(focused_pane) {
+                            Some(fs) => {
+                                let rt = self.sessions.runtime();
+                                let ctx = ctx.clone();
+                                let c = explorer::Ctx {
+                                    fs: &fs,
+                                    rt: &rt,
+                                    egui: &ctx,
+                                };
+                                let st = self.explorers.entry(focused_pane).or_default();
+                                st.attach(&c);
+                                let rows: Vec<TransferRow> = self
+                                    .transfer_rows
+                                    .iter()
+                                    .filter(|(p, _)| *p == focused_pane)
+                                    .map(|(_, r)| TransferRow {
+                                        id: r.id,
+                                        name: r.name.clone(),
+                                        up: r.up,
+                                        transferred: r.transferred,
+                                        total: r.total,
+                                        outcome: r.outcome.clone(),
+                                        cancelled: r.cancelled,
+                                    })
+                                    .collect();
+                                let (acts, cmds) = explorer::show(ui, st, &c, &rows, &t);
+                                for cmd in cmds {
+                                    match cmd {
+                                        explorer::TransferCmd::Cancel(id) => {
+                                            self.transfers.cancel(id)
+                                        }
+                                        explorer::TransferCmd::ClearFinished => {
+                                            self.transfer_rows.retain(|(p, r)| {
+                                                *p != focused_pane
+                                                    || (r.outcome.is_none() && !r.cancelled)
+                                            })
+                                        }
+                                    }
+                                }
+                                explorer_actions = Some((focused_pane, acts));
+                            }
+                            None => {
+                                ui.add_space(12.0);
+                                let msg = match self.sessions.status(focused_pane) {
+                                    PaneStatus::Connecting => "Connecting…",
+                                    PaneStatus::Connected => "This session has no file view.",
+                                    _ => "Connect to browse files.",
+                                };
+                                ui.label(egui::RichText::new(msg).color(t.muted_fg));
+                            }
+                        });
+                    let w = resp.response.rect.width().round();
+                    if (w - self.settings.explorer_w).abs() >= 1.0 {
+                        self.settings.explorer_w = w;
+                    }
+                }
                 let tab = &mut self.state.workspaces[ws_i].tabs[ti];
                 frame_out = Some(panes::show(ui, tab, &self.sessions, &opts, &t));
             });
@@ -1409,6 +1910,28 @@ impl eframe::App for FactermApp {
             }
         }
 
+        if let Some((pane, acts)) = explorer_actions {
+            self.handle_explorer(&ctx, pane, acts);
+        }
+        if self.settings_open {
+            let hosts = self.known_hosts.hosts.lock().entries.clone();
+            let mut open = true;
+            let acts = crate::ui::settings::show(
+                &ctx,
+                &mut open,
+                &mut self.settings,
+                self.library.secrets.kind(),
+                &hosts,
+                &t,
+            );
+            self.settings_open = open;
+            for a in acts {
+                match a {
+                    crate::ui::settings::Action::RemoveHost(h, p) => self.known_hosts.remove(&h, p),
+                    crate::ui::settings::Action::Import => self.import_from_electron(),
+                }
+            }
+        }
         self.dialogs(&ctx);
         self.persist(&ctx);
 

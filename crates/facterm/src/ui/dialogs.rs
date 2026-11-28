@@ -7,8 +7,14 @@ use crate::theme::Tokens;
 pub enum Pending {
     DeleteSession(String),
     DeleteFolder(String),
-    NewFolder { parent: String },
+    NewFolder {
+        parent: String,
+    },
     RenameFolder(String),
+    /// Delete these names in a pane's explorer folder.
+    DeleteFiles(facterm_core::layout::PaneId, Vec<String>),
+    /// Start the transfers waiting for an overwrite confirmation.
+    Overwrite,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

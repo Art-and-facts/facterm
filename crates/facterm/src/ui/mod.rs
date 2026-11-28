@@ -1,7 +1,9 @@
 pub mod dialogs;
+pub mod explorer;
 pub mod icons;
 pub mod panes;
 pub mod session_dialog;
+pub mod settings;
 pub mod sidebar;
 pub mod statusbar;
 pub mod tabbar;
