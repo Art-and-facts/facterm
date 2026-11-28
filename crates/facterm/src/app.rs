@@ -45,6 +45,7 @@ pub struct FactermApp {
     sessions: SessionRuntime,
     pub(crate) library: LibraryState,
     known_hosts: Arc<KnownHostsFile>,
+    sims: crate::connect::SimStore,
     pub(crate) state: WorkspaceState,
     store: Store,
     pub(crate) settings: Settings,
@@ -423,7 +424,7 @@ impl FactermApp {
                         "Your sessions from the previous facterm (Electron) app could not be imported: {e}"
                     )),
                 }
-            } else {
+            } else if !library.seed_if_fresh() {
                 let _ = library.save();
             }
             known_hosts.save();
@@ -458,6 +459,7 @@ impl FactermApp {
             sessions,
             library,
             known_hosts: Arc::new(known_hosts),
+            sims: Default::default(),
             state,
             store,
             saved_settings: settings.clone(),
@@ -582,6 +584,7 @@ impl FactermApp {
             library: &self.library.lib,
             secrets: self.library.secrets.as_ref(),
             host_keys: self.known_hosts.clone(),
+            sims: &self.sims,
         };
         let transport = transport_for(&profile, &deps).unwrap_or_else(crate::session::failed);
         let log = self.settings.log.wants(&profile.id).then(|| {
@@ -589,6 +592,7 @@ impl FactermApp {
                 facterm_core::profile::SessionKind::Ssh(s) => s.host.clone(),
                 facterm_core::profile::SessionKind::Telnet(t) => t.host.clone(),
                 facterm_core::profile::SessionKind::Serial(s) => s.port.clone().unwrap_or_default(),
+                facterm_core::profile::SessionKind::Sim { host, .. } => host.clone(),
                 _ => "local".into(),
             };
             let now = std::time::SystemTime::now()

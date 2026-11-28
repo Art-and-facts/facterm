@@ -6,15 +6,20 @@
 pub enum EditorEvent {
     Output(Vec<u8>),
     /// A non-empty line was submitted; the editor is now busy until
-    /// [`Editor::ready`].
+    /// [`Editor::ready`]. Keys typed meanwhile are queued: call
+    /// `feed(&[])` after `ready` to process them.
     Line(String),
     /// Ctrl+C. The editor has already printed `^C` and a fresh prompt.
     Interrupt,
     /// Ctrl+D on an empty line.
     Eof,
-    /// Tab: the text up to the cursor. Answer with [`Editor::complete`].
+    /// Tab: the text up to the cursor. Answer with [`Editor::complete`],
+    /// then call `feed(&[])` to process keys that came after the Tab.
     Complete(String),
 }
+
+/// Characters kept while a command runs.
+const MAX_TYPE_AHEAD: usize = 64 * 1024;
 
 pub struct Editor {
     prompt: String,
@@ -27,6 +32,9 @@ pub struct Editor {
     esc: Option<String>,
     /// Incomplete UTF-8 sequence carried to the next feed.
     utf8: Vec<u8>,
+    /// Keys received after a Tab, processed on the next `feed`.
+    queued: std::collections::VecDeque<char>,
+    paused: bool,
     out: Vec<u8>,
     events: Vec<EditorEvent>,
 }
@@ -88,6 +96,8 @@ impl Editor {
             hist_idx: 0,
             esc: None,
             utf8: Vec::new(),
+            queued: Default::default(),
+            paused: false,
             out: Vec::new(),
             events: Vec::new(),
         }
@@ -128,7 +138,21 @@ impl Editor {
             Err(_) => (String::from_utf8_lossy(&data).into_owned(), Vec::new()),
         };
         self.utf8 = rest;
-        for ch in text.chars() {
+        if self.busy {
+            // A running command: keep type-ahead (bounded) for later; only
+            // Ctrl+C acts now, and it also drops what was typed ahead.
+            if text.contains('\x03') {
+                self.queued.clear();
+                self.esc = None;
+                self.key('\x03');
+            } else if self.queued.len() + text.len() <= MAX_TYPE_AHEAD {
+                self.queued.extend(text.chars());
+            }
+            self.flush();
+            return std::mem::take(&mut self.events);
+        }
+        self.queued.extend(text.chars());
+        while let Some(ch) = self.queued.pop_front() {
             if let Some(esc) = &mut self.esc {
                 esc.push(ch);
                 let len = esc.chars().count();
@@ -149,8 +173,13 @@ impl Editor {
                 }
             } else if ch == '\x1b' {
                 self.esc = Some(String::new());
-            } else if !self.busy || ch == '\x03' {
+            } else {
                 self.key(ch);
+                // After Tab or Enter the rest waits: for `complete`, or for
+                // `ready`; either way the caller then calls `feed(&[])`.
+                if std::mem::take(&mut self.paused) || self.busy {
+                    break;
+                }
             }
         }
         self.flush();
@@ -262,6 +291,7 @@ impl Editor {
             '\t' => {
                 let upto: String = self.buf[..self.pos].iter().collect();
                 self.emit(EditorEvent::Complete(upto));
+                self.paused = true;
             }
             c if c >= ' ' => {
                 self.buf.insert(self.pos, c);
@@ -393,8 +423,14 @@ mod tests {
         assert_eq!(out(&ev), "ls -l\r\n");
         assert_eq!(lines(&ev), ["ls -l"]);
         assert!(ed.busy());
-        assert_eq!(ed.feed(b"ignored"), vec![], "typing while busy is dropped");
+        assert_eq!(
+            ed.feed(b"later"),
+            vec![],
+            "typing while busy is not echoed yet"
+        );
         assert_eq!(ed.ready(), b"$ ");
+        assert_eq!(out(&ed.feed(&[])), "later", "then it appears");
+        ed.feed(b"\x15");
         let ev = ed.feed(b"   \r");
         assert!(lines(&ev).is_empty(), "blank line runs nothing");
         assert_eq!(out(&ev), "   \r\n$ ");
@@ -512,15 +548,28 @@ mod tests {
         for i in 0..200 {
             paste.push_str(&format!("echo line {i} with some text\r"));
         }
-        // The first line runs; the rest arrives while busy and is dropped,
-        // like the baseline. A 20k single line is kept whole.
-        assert_eq!(
-            lines(&ed.feed(paste.as_bytes())),
-            ["echo line 0 with some text"]
-        );
-        ed.ready();
+        // Type-ahead is queued, like a real terminal: each line runs once
+        // the previous one is done (`ready`, then `feed(&[])`).
+        let mut got = lines(&ed.feed(paste.as_bytes()));
+        while ed.busy() {
+            ed.ready();
+            got.extend(lines(&ed.feed(&[])));
+        }
+        assert_eq!(got.len(), 200);
+        assert_eq!(got[199], "echo line 199 with some text");
         let big = "x".repeat(20_000);
         assert_eq!(lines(&ed.feed(format!("{big}\r").as_bytes())), [big]);
+    }
+
+    #[test]
+    fn ctrl_c_while_busy_drops_type_ahead() {
+        let mut ed = Editor::new("$ ");
+        ed.feed(b"sleep\r");
+        assert!(ed.busy());
+        assert!(ed.feed(b"queued\r").is_empty(), "nothing echoed while busy");
+        assert!(ed.feed(b"\x03").contains(&Interrupt));
+        assert!(!ed.busy());
+        assert!(lines(&ed.feed(&[])).is_empty(), "type-ahead flushed by ^C");
     }
 
     #[test]
@@ -552,6 +601,16 @@ mod tests {
             .into_owned();
         assert!(o.starts_with("\r\nshow  shutdown\r\n"), "{o:?}");
         assert!(ed.complete(0, &[]).is_empty());
+    }
+
+    #[test]
+    fn tab_pauses_until_completed() {
+        let mut ed = Editor::new("$ ");
+        let ev = ed.feed(b"cat /etc/hostn\t\r");
+        assert_eq!(ev.last(), Some(&Complete("cat /etc/hostn".into())));
+        assert!(lines(&ev).is_empty(), "Enter waits for the completion");
+        ed.complete(4, &["/etc/hostname".into()]);
+        assert_eq!(lines(&ed.feed(&[])), ["cat /etc/hostname "]);
     }
 
     #[test]
