@@ -309,3 +309,50 @@ async fn bind_in_use_is_error() {
     .unwrap();
     assert!(err.contains("already in use"), "{err}");
 }
+
+#[tokio::test]
+async fn duplicate_acks_do_not_postpone_the_resend() {
+    // DATA 2 is "lost"; the client keeps re-ACKing block 1 every 300 ms
+    // (shorter than the 2 s timeout). The server must still resend DATA 2.
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("f"), bytes(512 * 3)).unwrap();
+    let srv = server(d.path(), false).await;
+    let s = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    s.send_to(
+        &encode(&Packet::Rrq {
+            file: "f".into(),
+            mode: "octet".into(),
+            opts: vec![kv("timeout", "2")],
+        }),
+        srv.local_addr(),
+    )
+    .await
+    .unwrap();
+    let (p, peer) = recv(&s).await;
+    assert!(matches!(p, Packet::Oack { .. }));
+    s.send_to(&encode(&Packet::Ack { block: 0 }), peer)
+        .await
+        .unwrap();
+    assert!(matches!(recv(&s).await.0, Packet::Data { block: 1, .. }));
+    s.send_to(&encode(&Packet::Ack { block: 1 }), peer)
+        .await
+        .unwrap();
+    assert!(matches!(recv(&s).await.0, Packet::Data { block: 2, .. })); // dropped by us
+    let t0 = std::time::Instant::now();
+    let mut buf = vec![0u8; 2048];
+    loop {
+        assert!(
+            t0.elapsed() < Duration::from_secs(6),
+            "server never resent DATA 2"
+        );
+        s.send_to(&encode(&Packet::Ack { block: 1 }), peer)
+            .await
+            .unwrap();
+        if let Ok(Ok((n, _))) =
+            tokio::time::timeout(Duration::from_millis(300), s.recv_from(&mut buf)).await
+            && matches!(decode(&buf[..n]).unwrap(), Packet::Data { block: 2, .. })
+        {
+            break;
+        }
+    }
+}

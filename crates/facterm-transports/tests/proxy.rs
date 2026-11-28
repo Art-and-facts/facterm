@@ -346,3 +346,19 @@ async fn command_exiting_is_error() {
     assert!(err.starts_with("proxy command: "), "{err}");
     assert!(err.contains("no route to 10.9.9.9"), "{err}");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn command_failing_late_reports_its_stderr() {
+    let mut p = proxy(ProxyKind::Command, "127.0.0.1:1".parse().unwrap(), "", None);
+    p.command = "sleep 0.5; echo bastion: Permission denied >&2; exit 255".into();
+    let mut s = connect("h", 22, Some(&p), "me", T).await.unwrap();
+    let mut b = [0u8; 16];
+    let err = tokio::time::timeout(T, s.read(&mut b))
+        .await
+        .unwrap()
+        .unwrap_err();
+    let m = err.to_string();
+    assert!(m.starts_with("proxy command"), "{m}");
+    assert!(m.contains("bastion: Permission denied"), "{m}");
+}

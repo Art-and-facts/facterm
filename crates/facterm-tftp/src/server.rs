@@ -302,6 +302,9 @@ async fn download(x: &mut Xfer, path: &Path, req: &[(String, String)]) {
     let last = size / o.blksize as u64 + 1;
     let mut cache: std::collections::BTreeMap<u64, Vec<u8>> = std::collections::BTreeMap::new();
     let (mut acked, mut next, mut tries) = (0u64, 1u64, 0u32);
+    // One resend deadline: only an advancing ACK pushes it back, so a client
+    // repeating an old ACK cannot postpone the resend forever.
+    let mut deadline = Instant::now() + timeout;
     while acked < last {
         while next <= last && next <= acked + o.windowsize as u64 {
             if let std::collections::btree_map::Entry::Vacant(slot) = cache.entry(next) {
@@ -325,10 +328,12 @@ async fn download(x: &mut Xfer, path: &Path, req: &[(String, String)]) {
             .await;
             next += 1;
         }
-        match x.recv(timeout).await {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        match x.recv(wait).await {
             Some(Packet::Ack { block }) => {
                 let b = unwrap_block(acked, block);
                 if b > acked && b < next {
+                    deadline = Instant::now() + timeout;
                     for k in acked + 1..=b {
                         if let Some(d) = cache.remove(&k) {
                             x.event.bytes += d.len() as u64;
@@ -349,6 +354,7 @@ async fn download(x: &mut Xfer, path: &Path, req: &[(String, String)]) {
                     return x.finish(TftpState::Error("client stopped answering".into()));
                 }
                 next = acked + 1; // resend the window
+                deadline = Instant::now() + timeout;
             }
         }
     }
@@ -381,8 +387,10 @@ async fn upload(x: &mut Xfer, path: &Path, req: &[(String, String)]) {
     };
     let (mut got, mut tries) = (0u64, 0u32);
     x.send(&reply).await;
+    let mut deadline = Instant::now() + timeout;
     let ok = loop {
-        match x.recv(timeout).await {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        match x.recv(wait).await {
             Some(Packet::Data { block, data }) => {
                 let b = unwrap_block(got, block);
                 if b == got + 1 {
@@ -396,6 +404,7 @@ async fn upload(x: &mut Xfer, path: &Path, req: &[(String, String)]) {
                     }
                     got = b;
                     tries = 0;
+                    deadline = Instant::now() + timeout;
                     x.event.bytes += data.len() as u64;
                     x.progress(false);
                     let done = data.len() < o.blksize;
@@ -424,6 +433,7 @@ async fn upload(x: &mut Xfer, path: &Path, req: &[(String, String)]) {
                     break Err("client stopped sending".into());
                 }
                 x.send(&reply).await;
+                deadline = Instant::now() + timeout;
             }
         }
     };

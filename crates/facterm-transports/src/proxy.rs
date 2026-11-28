@@ -270,9 +270,12 @@ async fn http_connect(
 
 /// A child process whose stdout is read and stdin written.
 struct ChildStream {
-    _child: tokio::process::Child,
+    child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
     stdout: tokio::process::ChildStdout,
+    /// The last few KB the command wrote to stderr.
+    stderr_tail: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    line: String,
 }
 
 impl AsyncRead for ChildStream {
@@ -281,7 +284,30 @@ impl AsyncRead for ChildStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.stdout).poll_read(cx, buf)
+        let before = buf.filled().len();
+        let r = Pin::new(&mut self.stdout).poll_read(cx, buf);
+        if let Poll::Ready(Ok(())) = &r
+            && buf.filled().len() == before
+        {
+            // End of output: if the command failed, say why.
+            let status = self.child.try_wait().ok().flatten();
+            let tail = self
+                .stderr_tail
+                .lock()
+                .map(|t| String::from_utf8_lossy(&t).trim().to_string())
+                .unwrap_or_default();
+            if status.is_some_and(|s| !s.success()) || !tail.is_empty() {
+                let mut msg = format!("proxy command `{}` ended", self.line);
+                if let Some(s) = status {
+                    msg.push_str(&format!(" ({s})"));
+                }
+                if !tail.is_empty() {
+                    msg.push_str(&format!(": {tail}"));
+                }
+                return Poll::Ready(Err(std::io::Error::other(msg)));
+            }
+        }
+        r
     }
 }
 
@@ -301,20 +327,30 @@ impl AsyncWrite for ChildStream {
     }
 }
 
+/// The command line run by the platform shell. On Windows the line goes to
+/// `cmd /C` untouched (`raw_arg`): Rust's argument quoting would turn
+/// `"C:\Program Files\PuTTY\plink.exe" …` into something cmd cannot parse.
+fn shell_command(line: &str) -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        let mut c = tokio::process::Command::new("cmd");
+        c.arg("/C").raw_arg(line);
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = tokio::process::Command::new("sh");
+        c.arg("-c").arg(line);
+        c
+    }
+}
+
 async fn command(p: &ProxyTarget, host: &str, port: u16, user: &str) -> Result<BoxStream, String> {
     let line = substitute(&p.command, host, port, user);
     if line.trim().is_empty() {
         return Err("no command set".into());
     }
-    let mut cmd = if cfg!(windows) {
-        let mut c = tokio::process::Command::new("cmd");
-        c.arg("/C").arg(&line);
-        c
-    } else {
-        let mut c = tokio::process::Command::new("sh");
-        c.arg("-c").arg(&line);
-        c
-    };
+    let mut cmd = shell_command(&line);
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -336,18 +372,32 @@ async fn command(p: &ProxyTarget, host: &str, port: u16, user: &str) -> Result<B
             format!("`{line}` exited ({status}): {err}")
         });
     }
-    // Keep reading stderr so a chatty command never blocks on a full pipe.
+    // Keep reading stderr so a chatty command never blocks on a full pipe;
+    // remember its tail to explain a failure later.
+    let stderr_tail = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     if let Some(mut e) = child.stderr.take() {
+        let tail = stderr_tail.clone();
         tokio::spawn(async move {
-            let mut sink = [0u8; 4096];
-            while matches!(e.read(&mut sink).await, Ok(n) if n > 0) {}
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = e.read(&mut chunk).await {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut t) = tail.lock() {
+                    t.extend_from_slice(&chunk[..n]);
+                    let excess = t.len().saturating_sub(4096);
+                    t.drain(..excess);
+                }
+            }
         });
     }
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     Ok(Box::new(ChildStream {
-        _child: child,
+        child,
         stdin,
         stdout,
+        stderr_tail,
+        line,
     }))
 }

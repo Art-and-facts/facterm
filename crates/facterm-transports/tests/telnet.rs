@@ -270,3 +270,30 @@ async fn telnet_through_socks5() {
     let mut r = start(c);
     r.found("naws:80x24").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn echoes_locally_when_the_server_does_not() {
+    // A plain TCP service (like SMTP on port 25): no negotiation, no echo.
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let a = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        s.write_all(b"220 mail ready\r\n").await.unwrap();
+        let mut b = [0u8; 64];
+        let _ = s.read(&mut b).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+    let mut r = start(cfg(a));
+    r.found("220 mail ready").await;
+    r.send(b"HELO x\r");
+    r.found("HELO x\r\n").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_local_echo_when_the_server_echoes() {
+    let mut r = start(cfg(server().await));
+    r.found("naws:").await;
+    r.send(b"zzq\r");
+    r.found("got:zzq").await;
+    assert_eq!(r.text().matches("zzq").count(), 1, "{}", r.text());
+}
