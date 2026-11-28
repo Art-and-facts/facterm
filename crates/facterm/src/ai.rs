@@ -169,8 +169,8 @@ pub struct Analysis {
     pub result: Option<Result<DeviceAnalysis, String>>,
 }
 
-/// The AI settings form.
-#[derive(Debug, Clone)]
+/// The AI settings form. `Debug` never shows the key.
+#[derive(Clone)]
 pub struct SettingsForm {
     pub provider: Provider,
     pub model: String,
@@ -178,6 +178,25 @@ pub struct SettingsForm {
     pub key: String,
     /// A key is already stored for `provider`.
     pub has_key: bool,
+}
+
+impl std::fmt::Debug for SettingsForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SettingsForm")
+            .field("provider", &self.provider)
+            .field("model", &self.model)
+            .field("base_url", &self.base_url)
+            .field(
+                "key",
+                &if self.key.is_empty() {
+                    ""
+                } else {
+                    "••••"
+                },
+            )
+            .field("has_key", &self.has_key)
+            .finish()
+    }
 }
 
 impl SettingsForm {
@@ -313,6 +332,18 @@ mod tests {
         let h = history(&msgs);
         assert_eq!(h.len(), 2);
         assert!(h.iter().all(|m| m.content != "boom"));
+    }
+
+    #[test]
+    fn settings_debug_hides_the_key() {
+        let f = SettingsForm {
+            provider: Provider::OpenAi,
+            model: "m".into(),
+            base_url: String::new(),
+            key: "sk-SECRET".into(),
+            has_key: false,
+        };
+        assert!(!format!("{f:?}").contains("SECRET"));
     }
 
     #[test]

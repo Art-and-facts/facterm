@@ -191,14 +191,27 @@ impl Env {
     }
 }
 
-/// `*` and `?` wildcard match.
+/// `*` and `?` wildcard match, in linear time (greedy with backtracking
+/// to the last `*` only).
 fn wild(p: &[char], s: &[char]) -> bool {
-    match p.first() {
-        None => s.is_empty(),
-        Some('*') => (0..=s.len()).any(|k| wild(&p[1..], &s[k..])),
-        Some('?') => !s.is_empty() && wild(&p[1..], &s[1..]),
-        Some(c) => s.first() == Some(c) && wild(&p[1..], &s[1..]),
+    let (mut pi, mut si) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while si < s.len() {
+        if pi < p.len() && (p[pi] == '?' || (p[pi] != '*' && p[pi] == s[si])) {
+            pi += 1;
+            si += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some((pi, si));
+            pi += 1;
+        } else if let Some((sp, ss)) = star {
+            pi = sp + 1;
+            si = ss + 1;
+            star = Some((sp, ss + 1));
+        } else {
+            return false;
+        }
     }
+    p[pi..].iter().all(|c| *c == '*')
 }
 
 fn human(n: u64) -> String {
@@ -1981,6 +1994,24 @@ mod tests {
         let out = run(&mut sh, "ls /");
         assert!(out.lines().count() > 3, "{out}");
         assert!(out.lines().all(|l| l.chars().count() <= 20));
+    }
+
+    #[test]
+    fn glob_with_many_stars_is_fast() {
+        let t = std::time::Instant::now();
+        let pat: Vec<char> = format!("{}b", "*".repeat(30)).chars().collect();
+        let name: Vec<char> = "a".repeat(60).chars().collect();
+        assert!(!wild(&pat, &name));
+        assert!(wild(
+            &"*a?c*".chars().collect::<Vec<_>>(),
+            &"xxabcyy".chars().collect::<Vec<_>>()
+        ));
+        assert!(!wild(
+            &"a?".chars().collect::<Vec<_>>(),
+            &"a".chars().collect::<Vec<_>>()
+        ));
+        assert!(wild(&"*".chars().collect::<Vec<_>>(), &[]));
+        assert!(t.elapsed() < std::time::Duration::from_millis(500));
     }
 
     // §10.13 fixes

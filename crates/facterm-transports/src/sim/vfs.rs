@@ -293,27 +293,46 @@ impl Vfs {
         if self.get(from, false).is_none() {
             return Err(format!("cannot stat '{from}': No such file or directory"));
         }
-        if to == from || to.starts_with(&format!("{from}/")) {
-            return Err(format!("cannot move '{from}' to a subdirectory of itself"));
-        }
-        match self.get(&td, true) {
-            Some(n) if n.is_dir() => {}
+        // Compare real paths, so a symlink cannot hide a move into itself.
+        let real_fd = self
+            .real_path(&fd)
+            .ok_or_else(|| format!("cannot stat '{from}': No such file or directory"))?;
+        let real_from = normalize(&real_fd, &fname);
+        let real_td = match self.real_path(&td) {
+            Some(p) if self.get(&p, true).is_some_and(Node::is_dir) => p,
             _ => return Err(format!("cannot move to '{to}': No such directory")),
+        };
+        let real_to = normalize(&real_td, &tname);
+        if real_to == real_from
+            || real_td == real_from
+            || real_td.starts_with(&format!("{real_from}/"))
+        {
+            return Err(format!("cannot move '{from}' to a subdirectory of itself"));
         }
         if let Some(Node {
             kind: Kind::Dir(c), ..
-        }) = self.get(to, false)
+        }) = self.get(&real_to, false)
             && !c.is_empty()
         {
             return Err(format!("cannot move to '{to}': Directory not empty"));
         }
         let node = self
-            .dir_mut(&fd)
+            .dir_mut(&real_fd)
             .and_then(|c| c.remove(&fname))
             .ok_or_else(|| format!("cannot stat '{from}': No such file or directory"))?;
-        let dest = self.dir_mut(&td).expect("checked above");
-        dest.insert(tname, node);
-        Ok(())
+        match self.dir_mut(&real_td) {
+            Some(dest) => {
+                dest.insert(tname, node);
+                Ok(())
+            }
+            None => {
+                // Cannot happen after the checks above; never lose the node.
+                if let Some(c) = self.dir_mut(&real_fd) {
+                    c.insert(fname, node);
+                }
+                Err(format!("cannot move to '{to}': No such directory"))
+            }
+        }
     }
 
     pub fn size(&self, node: &Node) -> u64 {
@@ -624,6 +643,28 @@ mod tests {
         assert!(fs.get("/a", true).is_none());
         fs.mkdir_p("/d/e", "u").unwrap();
         assert!(fs.rename("/d", "/d/e/x").is_err(), "no move into itself");
+    }
+
+    #[test]
+    fn rename_into_itself_through_a_symlink_is_refused() {
+        let mut fs = seed_linux("web-01", "admin", "10.20.0.11");
+        // /opt/app/current -> /opt/app/releases
+        let e = fs
+            .rename("/opt/app/releases", "/opt/app/current/releases")
+            .unwrap_err();
+        assert!(e.contains("subdirectory of itself"), "{e}");
+        assert!(
+            fs.read("/opt/app/releases/v1.4.2.txt").is_ok(),
+            "nothing lost"
+        );
+        fs.mkdir_p("/x/y", "u").unwrap();
+        fs.symlink("/l", "/x", "u");
+        assert!(fs.rename("/x", "/l/y/z").is_err());
+        assert!(fs.get("/x/y", true).is_some());
+        // A normal move through a link still works.
+        fs.write("/f", b"1", "u", 0o644, false).unwrap();
+        fs.rename("/f", "/l/f").unwrap();
+        assert_eq!(fs.read("/x/f").unwrap(), b"1");
     }
 
     #[test]
