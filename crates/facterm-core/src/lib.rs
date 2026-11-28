@@ -1,6 +1,7 @@
 //! facterm-core: data model, layout tree, storage and the transport contract.
 //! No UI and no network I/O live here.
 
+pub mod import;
 pub mod known_hosts;
 pub mod layout;
 pub mod library;
