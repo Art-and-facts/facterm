@@ -72,6 +72,11 @@ pub struct FactermApp {
     modal: Option<Modal>,
     settings_open: bool,
     serial_pick: Option<SerialPick>,
+    tftp_open: bool,
+    tftp: Option<facterm_tftp::ServerHandle>,
+    tftp_rx: Option<tokio::sync::broadcast::Receiver<facterm_tftp::TftpEvent>>,
+    tftp_log: Vec<facterm_tftp::TftpEvent>,
+    tftp_error: Option<String>,
     egui_ctx: egui::Context,
     /// File explorer state per pane (survives reconnects).
     explorers: HashMap<PaneId, ExplorerState>,
@@ -205,6 +210,17 @@ pub fn zone_preview(rect: egui::Rect, zone: DropZone) -> egui::Rect {
         }
         DropZone::Center => rect,
     }
+}
+
+/// This machine's address on the LAN (the route a packet to the internet
+/// would take; nothing is sent).
+fn lan_ip() -> Option<std::net::IpAddr> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    s.local_addr()
+        .ok()
+        .map(|a| a.ip())
+        .filter(|ip| !ip.is_unspecified())
 }
 
 /// The local account name, used when quick connect has no `user@`.
@@ -353,6 +369,11 @@ impl FactermApp {
             modal: None,
             settings_open: false,
             serial_pick: None,
+            tftp_open: false,
+            tftp: None,
+            tftp_rx: None,
+            tftp_log: Vec::new(),
+            tftp_error: None,
             egui_ctx: cc.egui_ctx.clone(),
             explorers: HashMap::new(),
             transfers,
@@ -1166,6 +1187,66 @@ impl FactermApp {
         }
     }
 
+    fn start_tftp(&mut self) {
+        let p = self.settings.tftp.clone();
+        let Some(root) = p.root.clone() else { return };
+        let bind = match format!("{}:{}", p.bind.trim(), p.port).parse::<std::net::SocketAddr>() {
+            Ok(a) => a,
+            Err(_) => {
+                self.tftp_error = Some(format!("“{}” is not an IP address.", p.bind.trim()));
+                return;
+            }
+        };
+        if !std::path::Path::new(&root).is_dir() {
+            self.tftp_error = Some(format!("Folder not found: {root}"));
+            return;
+        }
+        let cfg = facterm_tftp::ServerConfig {
+            root: root.into(),
+            bind,
+            allow_write: p.allow_write,
+        };
+        match self.sessions.runtime().block_on(cfg.start()) {
+            Ok(h) => {
+                self.tftp_error = None;
+                let mut rx = h.events();
+                self.tftp_rx = Some(h.events());
+                let ctx = self.egui_ctx.clone();
+                self.sessions.runtime().spawn(async move {
+                    while let Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) =
+                        rx.recv().await
+                    {
+                        ctx.request_repaint();
+                    }
+                });
+                self.tftp = Some(h);
+            }
+            Err(e) => {
+                self.note(format!("TFTP: {e}"));
+                self.tftp_error = Some(e);
+            }
+        }
+    }
+
+    fn poll_tftp(&mut self) {
+        let Some(rx) = &mut self.tftp_rx else { return };
+        loop {
+            match rx.try_recv() {
+                Ok(e) => match self.tftp_log.iter_mut().find(|x| x.id == e.id) {
+                    Some(slot) => *slot = e,
+                    None => {
+                        self.tftp_log.push(e);
+                        if self.tftp_log.len() > 50 {
+                            self.tftp_log.remove(0);
+                        }
+                    }
+                },
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+    }
+
     fn import_from_electron(&mut self) {
         use facterm_core::import::netpet;
         let default = netpet::netpet_dir()
@@ -1788,6 +1869,7 @@ impl eframe::App for FactermApp {
                 || tab_view.is_some_and(|v| v.2),
             find_on: self.find.is_some(),
             sidebar_on: self.settings.sidebar,
+            tftp_on: self.tftp.is_some(),
         };
         let mut tb_action = None;
         egui::Panel::top("toolbar")
@@ -1806,6 +1888,7 @@ impl eframe::App for FactermApp {
                 T::Find => self.run(&ctx, AppCommand::Find),
                 T::ToggleSidebar => self.run(&ctx, AppCommand::ToggleSidebar),
                 T::Quick(q) => self.quick_connect(q),
+                T::Tftp => self.tftp_open = !self.tftp_open,
                 T::Settings => self.settings_open = !self.settings_open,
             }
         }
@@ -1830,6 +1913,7 @@ impl eframe::App for FactermApp {
                 .map(|s| (s.cols, s.rows)),
             font: self.settings.font_size,
             tabs: self.ws().tabs.len(),
+            tftp_port: self.tftp.as_ref().map(|h| h.local_addr().port()),
         };
         egui::Panel::bottom("statusbar")
             .exact_size(statusbar::HEIGHT)
@@ -2036,6 +2120,28 @@ impl eframe::App for FactermApp {
 
         if let Some((pane, acts)) = explorer_actions {
             self.handle_explorer(&ctx, pane, acts);
+        }
+        self.poll_tftp();
+        if self.tftp_open {
+            let lan_ip = lan_ip();
+            let running = self.tftp.as_ref().map(|h| h.local_addr());
+            let view = crate::ui::tftp::View {
+                running,
+                error: self.tftp_error.as_deref(),
+                log: &self.tftp_log,
+                lan_ip,
+            };
+            let mut open = true;
+            let act = crate::ui::tftp::show(&ctx, &mut open, &mut self.settings.tftp, &view, &t);
+            self.tftp_open = open;
+            match act {
+                Some(crate::ui::tftp::Action::Start) => self.start_tftp(),
+                Some(crate::ui::tftp::Action::Stop) => {
+                    self.tftp = None;
+                    self.tftp_rx = None;
+                }
+                None => {}
+            }
         }
         if self.settings_open {
             let hosts = self.known_hosts.hosts.lock().entries.clone();

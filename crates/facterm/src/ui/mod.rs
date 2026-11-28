@@ -7,4 +7,5 @@ pub mod settings;
 pub mod sidebar;
 pub mod statusbar;
 pub mod tabbar;
+pub mod tftp;
 pub mod toolbar;

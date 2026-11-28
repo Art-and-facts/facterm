@@ -1498,6 +1498,7 @@ dependencies = [
  "egui",
  "facterm-core",
  "facterm-term",
+ "facterm-tftp",
  "facterm-transports",
  "parking_lot 0.13.0",
  "png",

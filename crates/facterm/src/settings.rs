@@ -23,6 +23,36 @@ pub struct Settings {
     /// a remote host could otherwise replace what you paste next.
     pub osc52_clipboard: bool,
     pub ai: Option<AiPrefs>,
+    pub tftp: TftpPrefs,
+}
+
+/// TFTP server settings (the server itself never starts on its own).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TftpPrefs {
+    /// Folder served; `None` until chosen.
+    pub root: Option<String>,
+    pub bind: String,
+    pub port: u16,
+    pub allow_write: bool,
+}
+
+impl Default for TftpPrefs {
+    fn default() -> Self {
+        TftpPrefs {
+            root: None,
+            bind: "0.0.0.0".into(),
+            port: 69,
+            allow_write: false,
+        }
+    }
+}
+
+/// Why a low port may fail to bind (macOS and Linux need admin rights).
+pub fn low_port_hint(port: u16) -> Option<&'static str> {
+    (cfg!(unix) && port < 1024).then_some(
+        "Ports below 1024 need administrator rights on macOS and Linux. Use 6969 and point the device at it, or start facterm as administrator.",
+    )
 }
 
 /// Non-secret AI settings (the key lives in the secret store).
@@ -62,6 +92,7 @@ impl Default for Settings {
             expanded: None,
             osc52_clipboard: false,
             ai: None,
+            tftp: TftpPrefs::default(),
         }
     }
 }
@@ -124,6 +155,37 @@ mod tests {
             Some("x")
         );
         assert_eq!(clipboard_from_remote(true, None), None);
+    }
+
+    #[test]
+    fn tftp_prefs_defaults_and_roundtrip() {
+        let t = TftpPrefs::default();
+        assert_eq!(
+            (t.root.as_deref(), t.bind.as_str(), t.port, t.allow_write),
+            (None, "0.0.0.0", 69, false)
+        );
+        let s = Settings {
+            tftp: TftpPrefs {
+                root: Some("/srv/tftp".into()),
+                bind: "192.168.1.10".into(),
+                port: 6969,
+                allow_write: true,
+            },
+            ..Settings::default()
+        };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.tftp, s.tftp);
+        let old: Settings = serde_json::from_str(r#"{"version":1}"#).unwrap();
+        assert_eq!(old.tftp, TftpPrefs::default());
+    }
+
+    #[test]
+    fn low_port_hint_unix_only() {
+        assert_eq!(low_port_hint(69).is_some(), cfg!(unix));
+        assert!(low_port_hint(6969).is_none());
+        if cfg!(unix) {
+            assert!(low_port_hint(69).unwrap().contains("6969"));
+        }
     }
 
     #[test]
