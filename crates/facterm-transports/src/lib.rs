@@ -7,4 +7,5 @@ pub mod proxy;
 pub mod sftp;
 pub mod shell;
 pub mod ssh;
+pub mod telnet;
 pub mod transfers;
