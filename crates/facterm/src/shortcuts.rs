@@ -33,6 +33,7 @@ pub enum AppCommand {
     ToggleExplorer,
     ToggleMultiExec,
     OpenPalette,
+    GotoWorkspace(usize),
 }
 
 /// Commands offered in the palette, with their labels (baseline §8 order).
@@ -99,6 +100,9 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
     }
     match os {
         Os::Mac => {
+            if m.mac_cmd && m.ctrl && !m.alt && !m.shift {
+                return digit(key).map(GotoWorkspace);
+            }
             if !m.mac_cmd || m.ctrl {
                 return None;
             }
@@ -143,6 +147,9 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
             }
             if m.ctrl && m.alt && !m.shift {
                 return arrow(key).map(Focus);
+            }
+            if m.ctrl && m.alt && m.shift {
+                return digit(key).map(GotoWorkspace);
             }
             if !(m.ctrl && m.shift) || m.alt {
                 return None;
@@ -202,6 +209,7 @@ pub fn label(cmd: AppCommand, os: Os) -> String {
         ToggleExplorer => ("Cmd+E", "Ctrl+Shift+B"),
         ToggleMultiExec => ("Cmd+Shift+M", "Ctrl+Shift+M"),
         OpenPalette => ("Cmd+P", "Ctrl+Shift+P"),
+        GotoWorkspace(_) => ("Cmd+Ctrl+1…9", "Ctrl+Alt+Shift+1…9"),
     };
     match os {
         Os::Mac => mac.to_string(),
@@ -379,6 +387,23 @@ mod tests {
             assert!(!l.is_empty());
             assert!(!label(*c, Os::Mac).is_empty());
         }
+    }
+
+    #[test]
+    fn workspace_shortcuts_per_os() {
+        assert_eq!(
+            mac(Key::Num2, plus(cmd(), Modifiers::CTRL)),
+            Some(AppCommand::GotoWorkspace(1))
+        );
+        assert_eq!(
+            oth(
+                Key::Num1,
+                plus(plus(ctrl(), Modifiers::ALT), Modifiers::SHIFT)
+            ),
+            Some(AppCommand::GotoWorkspace(0))
+        );
+        // Ctrl+Alt alone (AltGr on Windows) stays with the shell.
+        assert_eq!(oth(Key::Num1, plus(ctrl(), Modifiers::ALT)), None);
     }
 
     #[test]
