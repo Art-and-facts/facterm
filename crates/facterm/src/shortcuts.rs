@@ -34,6 +34,9 @@ pub enum AppCommand {
     ToggleMultiExec,
     OpenPalette,
     GotoWorkspace(usize),
+    MoveTabLeft,
+    MoveTabRight,
+    ExportOutput,
 }
 
 /// Commands offered in the palette, with their labels (baseline §8 order).
@@ -43,6 +46,9 @@ pub const COMMANDS: &[(AppCommand, &str)] = &[
     (AppCommand::QuickConnect, "Quick connect…"),
     (AppCommand::Reconnect, "Reconnect session"),
     (AppCommand::CloseTab, "Close tab"),
+    (AppCommand::MoveTabLeft, "Move tab left"),
+    (AppCommand::MoveTabRight, "Move tab right"),
+    (AppCommand::ExportOutput, "Export terminal output…"),
     (AppCommand::NextTab, "Next tab"),
     (AppCommand::PrevTab, "Previous tab"),
     (AppCommand::SplitRight, "Split right"),
@@ -102,6 +108,13 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
         Os::Mac => {
             if m.mac_cmd && m.ctrl && !m.alt && !m.shift {
                 return digit(key).map(GotoWorkspace);
+            }
+            if m.mac_cmd && m.alt && m.shift && !m.ctrl {
+                return match key {
+                    Key::OpenBracket => Some(MoveTabLeft),
+                    Key::CloseBracket => Some(MoveTabRight),
+                    _ => None,
+                };
             }
             if !m.mac_cmd || m.ctrl {
                 return None;
@@ -175,6 +188,8 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
                 Key::B => ToggleExplorer,
                 Key::M => ToggleMultiExec,
                 Key::P => OpenPalette,
+                Key::PageUp => MoveTabLeft,
+                Key::PageDown => MoveTabRight,
                 _ => return None,
             })
         }
@@ -210,6 +225,9 @@ pub fn label(cmd: AppCommand, os: Os) -> String {
         ToggleMultiExec => ("Cmd+Shift+M", "Ctrl+Shift+M"),
         OpenPalette => ("Cmd+P", "Ctrl+Shift+P"),
         GotoWorkspace(_) => ("Cmd+Ctrl+1…9", "Ctrl+Alt+Shift+1…9"),
+        MoveTabLeft => ("Cmd+Alt+Shift+[", "Ctrl+Shift+PageUp"),
+        MoveTabRight => ("Cmd+Alt+Shift+]", "Ctrl+Shift+PageDown"),
+        ExportOutput => ("", ""),
     };
     match os {
         Os::Mac => mac.to_string(),
@@ -385,7 +403,8 @@ mod tests {
         assert!(!COMMANDS.iter().any(|(c, _)| *c == AppCommand::OpenPalette));
         for (c, l) in COMMANDS {
             assert!(!l.is_empty());
-            assert!(!label(*c, Os::Mac).is_empty());
+            // Only commands without a key binding have an empty hint.
+            assert_eq!(label(*c, Os::Mac).is_empty(), *c == AppCommand::ExportOutput, "{l}");
         }
     }
 
@@ -404,6 +423,16 @@ mod tests {
         );
         // Ctrl+Alt alone (AltGr on Windows) stays with the shell.
         assert_eq!(oth(Key::Num1, plus(ctrl(), Modifiers::ALT)), None);
+    }
+
+    #[test]
+    fn shortcut_table_tab_moves() {
+        let mas = plus(plus(cmd(), Modifiers::ALT), Modifiers::SHIFT);
+        assert_eq!(mac(Key::OpenBracket, mas), Some(AppCommand::MoveTabLeft));
+        assert_eq!(mac(Key::CloseBracket, mas), Some(AppCommand::MoveTabRight));
+        let cs = plus(ctrl(), Modifiers::SHIFT);
+        assert_eq!(oth(Key::PageUp, cs), Some(AppCommand::MoveTabLeft));
+        assert_eq!(oth(Key::PageDown, cs), Some(AppCommand::MoveTabRight));
     }
 
     #[test]
