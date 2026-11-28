@@ -53,6 +53,20 @@ jobs:
       - name: release build (native)
         if: matrix.cross == null
         run: cargo build --release -p facterm
+      - name: facterm mcp answers over piped stdio (Windows GUI exe)
+        if: matrix.cross == null && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:FACTERM_DATA_DIR = "$env:RUNNER_TEMP\fdata"
+          $out = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | & target\release\facterm.exe mcp
+          Write-Output $out
+          if ("$out" -notmatch 'not running') { Write-Error "unexpected answer"; exit 1 }
+      - name: facterm mcp answers over piped stdio
+        if: matrix.cross == null && runner.os != 'Windows'
+        shell: bash
+        run: |
+          out=$(echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | FACTERM_DATA_DIR="$RUNNER_TEMP/fdata" target/release/facterm mcp)
+          echo "$out"; echo "$out" | grep -q 'not running'
       - name: release build (cross)
         if: matrix.cross != null
         run: cargo build --release -p facterm --target ${{ matrix.cross }}
