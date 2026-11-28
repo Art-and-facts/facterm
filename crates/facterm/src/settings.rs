@@ -25,6 +25,10 @@ pub struct Settings {
     pub ai: Option<AiPrefs>,
     pub tftp: TftpPrefs,
     pub log: LogPrefs,
+    /// Keyword highlighting.
+    pub highlight: bool,
+    pub highlight_scheme: facterm_core::highlight::Scheme,
+    pub highlight_rules: Vec<facterm_core::highlight::Rule>,
 }
 
 /// Session logging. Per-session choices override `enabled`.
@@ -142,6 +146,9 @@ impl Default for Settings {
             ai: None,
             tftp: TftpPrefs::default(),
             log: LogPrefs::default(),
+            highlight: true,
+            highlight_scheme: facterm_core::highlight::Scheme::Network,
+            highlight_rules: Vec::new(),
         }
     }
 }

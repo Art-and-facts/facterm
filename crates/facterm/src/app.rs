@@ -77,6 +77,8 @@ pub struct FactermApp {
     tftp_rx: Option<tokio::sync::broadcast::Receiver<facterm_tftp::TftpEvent>>,
     tftp_log: Vec<facterm_tftp::TftpEvent>,
     tftp_error: Option<String>,
+    /// Compiled highlight rules and the settings they came from.
+    highlighter: Option<(facterm_core::highlight::Highlighter, String)>,
     egui_ctx: egui::Context,
     /// File explorer state per pane (survives reconnects).
     explorers: HashMap<PaneId, ExplorerState>,
@@ -397,6 +399,7 @@ impl FactermApp {
             tftp_rx: None,
             tftp_log: Vec::new(),
             tftp_error: None,
+            highlighter: None,
             egui_ctx: cc.egui_ctx.clone(),
             explorers: HashMap::new(),
             transfers,
@@ -1265,6 +1268,22 @@ impl FactermApp {
         }
     }
 
+    /// Recompile highlight rules when their settings change. A broken user
+    /// rule falls back to the built-in rules (the editor shows the error).
+    fn refresh_highlighter(&mut self) {
+        let key = format!(
+            "{:?}{:?}",
+            self.settings.highlight_scheme, self.settings.highlight_rules
+        );
+        if self.highlighter.as_ref().is_some_and(|(_, k)| *k == key) {
+            return;
+        }
+        let scheme = self.settings.highlight_scheme;
+        let h = facterm_core::highlight::Highlighter::new(scheme, &self.settings.highlight_rules)
+            .or_else(|_| facterm_core::highlight::Highlighter::new(scheme, &[]));
+        self.highlighter = h.ok().map(|h| (h, key));
+    }
+
     fn start_tftp(&mut self) {
         let p = self.settings.tftp.clone();
         let Some(root) = p.root.clone() else { return };
@@ -1955,6 +1974,7 @@ impl eframe::App for FactermApp {
             sidebar_on: self.settings.sidebar,
             tftp_on: self.tftp.is_some(),
             multiexec_on: self.ws().multiexec.on,
+            highlight_on: self.settings.highlight,
         };
         let mut tb_action = None;
         egui::Panel::top("toolbar")
@@ -1975,6 +1995,7 @@ impl eframe::App for FactermApp {
                 T::Quick(q) => self.quick_connect(q),
                 T::Tftp => self.tftp_open = !self.tftp_open,
                 T::MultiExec => self.run(&ctx, AppCommand::ToggleMultiExec),
+                T::Highlight => self.settings.highlight = !self.settings.highlight,
                 T::Settings => self.settings_open = !self.settings_open,
             }
         }
@@ -2092,6 +2113,7 @@ impl eframe::App for FactermApp {
         }
 
         self.poll_transfers();
+        self.refresh_highlighter();
         for n in self.sessions.take_notices() {
             self.note(n);
         }
@@ -2192,6 +2214,11 @@ impl eframe::App for FactermApp {
                     find: find.as_ref().map(|(p, m, a)| (*p, m.as_slice(), *a)),
                     terminal_autofocus: !list_owns_keys,
                     multiexec: mx.as_ref(),
+                    highlighter: if self.settings.highlight {
+                        self.highlighter.as_ref().map(|(h, _)| h)
+                    } else {
+                        None
+                    },
                 };
                 let tab = &mut self.state.workspaces[ws_i].tabs[ti];
                 frame_out = Some(panes::show(ui, tab, &self.sessions, &opts, &t));
