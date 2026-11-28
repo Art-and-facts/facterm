@@ -40,6 +40,7 @@ russh-sftp = "4"
 rfd = "0.18"
 serialport = "4"
 regex = "1"
+ureq = "3"
 rand = { version = "0.10", features = ["thread_rng"] }
 tempfile = "3"
 png = "0.18"

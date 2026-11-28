@@ -187,6 +187,75 @@ fn pick(w: Option<&Word>, opts: &[Kw]) -> Result<&'static str, Fail> {
     }
 }
 
+const FILTERS: &[Kw] = &[
+    ("begin", "Begin with the line that matches"),
+    ("exclude", "Exclude lines that match"),
+    ("include", "Include lines that match"),
+    ("section", "Filter a section of output"),
+];
+
+struct OutFilter {
+    kind: &'static str,
+    re: regex::Regex,
+}
+
+/// The filter after the `|` at byte `bar` of `line`.
+fn parse_filter(line: &str, bar: usize) -> Result<OutFilter, Fail> {
+    let base = line[..=bar].chars().count();
+    let rest = &line[bar + 1..];
+    let fw: Vec<Word> = split_words(rest)
+        .into_iter()
+        .map(|(o, w)| (o + base, w))
+        .collect();
+    let kind = pick(fw.first(), FILTERS)?;
+    // The pattern is everything after the keyword, as typed.
+    let kw_end = rest
+        .trim_start()
+        .find(char::is_whitespace)
+        .map(|i| rest.len() - rest.trim_start().len() + i);
+    let pattern = kw_end.map(|i| rest[i..].trim()).unwrap_or("");
+    if pattern.is_empty() {
+        return Err(Fail::Incomplete);
+    }
+    let re = regex::Regex::new(pattern)
+        .unwrap_or_else(|_| regex::Regex::new(&regex::escape(pattern)).expect("escaped"));
+    Ok(OutFilter { kind, re })
+}
+
+impl OutFilter {
+    fn apply(&self, out: &str) -> String {
+        let mut kept: Vec<&str> = Vec::new();
+        let mut begun = false;
+        let mut in_section = false;
+        for l in out.lines() {
+            let hit = self.re.is_match(l);
+            let keep = match self.kind {
+                "include" => hit,
+                "exclude" => !hit,
+                "begin" => {
+                    begun |= hit;
+                    begun
+                }
+                _ => {
+                    // section: a matching line and the indented lines under it.
+                    if !l.starts_with(' ') {
+                        in_section = hit;
+                    }
+                    in_section || hit
+                }
+            };
+            if keep {
+                kept.push(l);
+            }
+        }
+        let mut s = kept.join("\n");
+        if !s.is_empty() {
+            s.push('\n');
+        }
+        s
+    }
+}
+
 /// Nothing may follow at `i`.
 fn end(w: &[Word], i: usize) -> Result<(), Fail> {
     match w.get(i) {
@@ -1117,11 +1186,38 @@ impl Interpreter for CiscoCli {
             };
         }
         let prompt_len = self.prompt().chars().count();
+        // `| include|exclude|begin|section <regex>` filters the output.
+        let (words, filter) = match line.find('|') {
+            None => (words, None),
+            Some(bar) => match parse_filter(line, bar) {
+                Ok(f) => (split_words(&line[..bar]), Some(f)),
+                Err(f) => {
+                    return Run {
+                        output: self.fail_text(f, prompt_len, line),
+                        ..Run::default()
+                    };
+                }
+            },
+        };
+        if words.is_empty() {
+            return Run {
+                output: self.fail_text(Fail::Invalid(0), prompt_len, line),
+                ..Run::default()
+            };
+        }
         let r = match self.mode {
             Mode::User | Mode::Priv => self.exec(&words, self.privileged()),
             Mode::Config => self.config(&words),
             Mode::ConfigIf => self.config_if(&words),
         };
+        let r = r.map(|mut run| {
+            if let Some(f) = &filter
+                && run.job.is_none()
+            {
+                run.output = f.apply(&run.output);
+            }
+            run
+        });
         r.unwrap_or_else(|f| Run {
             output: self.fail_text(f, prompt_len, line),
             ..Run::default()
@@ -1435,6 +1531,36 @@ mod tests {
         let t = c.run("traceroute 8.8.8.8");
         assert!(t.output.contains("Tracing the route to 8.8.8.8 (8.8.8.8)"));
         assert_eq!(drain(t.job.unwrap()).lines().count(), 3);
+    }
+
+    #[test]
+    fn output_filters() {
+        let mut c = sw();
+        run(&mut c, "enable");
+        assert_eq!(
+            run(&mut c, "show running-config | include hostname"),
+            "hostname core-sw-01\n"
+        );
+        assert_eq!(run(&mut c, "sh run | i ^interface Gig").lines().count(), 5);
+        assert_eq!(
+            run(&mut c, "sh ip int br | e unassigned"),
+            "Interface              IP-Address      OK? Method Status                Protocol\nVlan1                  10.20.0.2       YES manual up                    up\n"
+        );
+        assert!(run(&mut c, "sh run | b line vty").starts_with("line vty 0 4\n login local"));
+        assert_eq!(
+            run(&mut c, "sh run | sec interface Vlan1"),
+            "interface Vlan1\n ip address 10.20.0.2 255.255.255.0\n"
+        );
+        assert_eq!(run(&mut c, "sh run | i nothing-matches"), "");
+        // "core-sw-01#" (11) + offset of "foo" (11).
+        assert_eq!(
+            run(&mut c, "show run | foo x"),
+            format!(
+                "{}^\n% Invalid input detected at '^' marker.\n",
+                " ".repeat(22)
+            )
+        );
+        assert_eq!(run(&mut c, "show run |"), "% Incomplete command.\n");
     }
 
     #[test]

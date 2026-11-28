@@ -21,6 +21,7 @@ pub enum Action {
     Tftp,
     MultiExec,
     Highlight,
+    Ai,
     Settings,
 }
 
@@ -42,6 +43,7 @@ pub struct ToolbarView {
     pub tftp_on: bool,
     pub multiexec_on: bool,
     pub highlight_on: bool,
+    pub ai_on: bool,
 }
 
 impl ToolbarState {
@@ -207,6 +209,17 @@ impl ToolbarState {
             v.multiexec_on,
         ) {
             action = Some(Action::MultiExec);
+        }
+        sep(ui, &mut x);
+        if button(
+            ui,
+            &mut x,
+            "AI",
+            "AI assistant (sends redacted output to your provider)",
+            true,
+            v.ai_on,
+        ) {
+            action = Some(Action::Ai);
         }
         let left_end = x + 8.0;
 
