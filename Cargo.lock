@@ -1538,6 +1538,7 @@ dependencies = [
  "eframe",
  "egui",
  "facterm-core",
+ "facterm-mcp",
  "facterm-term",
  "facterm-tftp",
  "facterm-transports",
