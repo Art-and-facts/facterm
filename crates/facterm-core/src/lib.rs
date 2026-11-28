@@ -3,6 +3,7 @@
 
 pub mod files;
 pub mod import;
+pub mod input;
 pub mod known_hosts;
 pub mod layout;
 pub mod library;
