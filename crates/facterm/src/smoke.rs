@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 pub struct Smoke {
     pub input: Option<String>,
+    /// `FACTERM_SMOKE_OPEN=<name>`: open the saved session with this name.
+    pub open: Option<String>,
     /// `FACTERM_SMOKE_SPLITS=n`: open a local tab split n times.
     pub layout: Option<usize>,
     shot: Option<(PathBuf, Instant)>,
@@ -21,6 +23,7 @@ impl Smoke {
         if !cfg!(debug_assertions) {
             return Smoke {
                 input: None,
+                open: None,
                 layout: None,
                 shot: None,
             };
@@ -30,6 +33,7 @@ impl Smoke {
             .and_then(|s| s.parse::<f64>().ok())
             .unwrap_or(3.0);
         Smoke {
+            open: std::env::var("FACTERM_SMOKE_OPEN").ok(),
             layout: std::env::var("FACTERM_SMOKE_SPLITS")
                 .ok()
                 .and_then(|s| s.parse().ok()),

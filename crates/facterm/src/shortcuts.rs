@@ -26,6 +26,11 @@ pub enum AppCommand {
     Paste,
     Find,
     Clear,
+    NewSession,
+    QuickConnect,
+    Reconnect,
+    ToggleSidebar,
+    ToggleExplorer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +99,11 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
                 (Key::Enter, true) => ToggleZoom,
                 (Key::OpenBracket, true) => PrevTab,
                 (Key::CloseBracket, true) => NextTab,
+                (Key::N, false) => NewSession,
+                (Key::L, false) => QuickConnect,
+                (Key::R, true) => Reconnect,
+                (Key::B, false) => ToggleSidebar,
+                (Key::E, false) => ToggleExplorer,
                 _ => return None,
             })
         }
@@ -124,6 +134,11 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
                 Key::F => Find,
                 Key::K => Clear,
                 Key::Enter => ToggleZoom,
+                Key::N => NewSession,
+                Key::L => QuickConnect,
+                Key::R => Reconnect,
+                Key::S => ToggleSidebar,
+                Key::B => ToggleExplorer,
                 _ => return None,
             })
         }
@@ -151,6 +166,11 @@ pub fn label(cmd: AppCommand, os: Os) -> String {
         Paste => ("Cmd+V", "Ctrl+Shift+V"),
         Find => ("Cmd+F", "Ctrl+Shift+F"),
         Clear => ("Cmd+K", "Ctrl+Shift+K"),
+        NewSession => ("Cmd+N", "Ctrl+Shift+N"),
+        QuickConnect => ("Cmd+L", "Ctrl+Shift+L"),
+        Reconnect => ("Cmd+Shift+R", "Ctrl+Shift+R"),
+        ToggleSidebar => ("Cmd+B", "Ctrl+Shift+S"),
+        ToggleExplorer => ("Cmd+E", "Ctrl+Shift+B"),
     };
     match os {
         Os::Mac => mac.to_string(),
@@ -278,6 +298,25 @@ mod tests {
         assert_eq!(oth(Key::Enter, cs), Some(ToggleZoom));
         // Shift+Insert pastes, as in most terminals.
         assert_eq!(oth(Key::Insert, Modifiers::SHIFT), Some(Paste));
+    }
+
+    #[test]
+    fn shortcut_table_has_sidebar_explorer_newsession_per_os() {
+        use AppCommand::*;
+        let cs = plus(ctrl(), Modifiers::SHIFT);
+        assert_eq!(mac(Key::B, cmd()), Some(ToggleSidebar));
+        assert_eq!(mac(Key::E, cmd()), Some(ToggleExplorer));
+        assert_eq!(mac(Key::N, cmd()), Some(NewSession));
+        assert_eq!(mac(Key::L, cmd()), Some(QuickConnect));
+        assert_eq!(mac(Key::R, plus(cmd(), Modifiers::SHIFT)), Some(Reconnect));
+        assert_eq!(oth(Key::S, cs), Some(ToggleSidebar));
+        assert_eq!(oth(Key::B, cs), Some(ToggleExplorer));
+        assert_eq!(oth(Key::N, cs), Some(NewSession));
+        assert_eq!(oth(Key::L, cs), Some(QuickConnect));
+        assert_eq!(oth(Key::R, cs), Some(Reconnect));
+        // Split down keeps Ctrl+Shift+E.
+        assert_eq!(oth(Key::E, cs), Some(SplitDown));
+        assert_eq!(label(ToggleSidebar, Os::Other), "Ctrl+Shift+S");
     }
 
     #[test]
