@@ -180,6 +180,7 @@ impl Io {
                     }
                 },
                 Some(Control::Resize(s)) => self.size = s,
+                Some(Control::Break) => {}
                 Some(Control::Close) | None => return Err(Fail::Closed),
             }
         }
@@ -204,6 +205,7 @@ impl Io {
                         }
                         self.typed_ahead.push_back(b);
                     }
+                    Some(Control::Break) => {}
                     Some(Control::Close) | None => return Err(Fail::Closed),
                 }
             }
@@ -762,6 +764,7 @@ impl SshTransport {
                             .window_change(u32::from(s.cols), u32::from(s.rows), u32::from(s.px_w), u32::from(s.px_h))
                             .await;
                     }
+                    Some(Control::Break) => {}
                     Some(Control::Close) | None => {
                         closed_by_user = true;
                         break;

@@ -96,6 +96,7 @@ impl LibraryState {
                 match which {
                     Secret::Password => "password",
                     Secret::Passphrase => "key passphrase",
+                    Secret::ProxyPassword => "proxy password",
                 }
             )
         })

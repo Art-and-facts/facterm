@@ -207,7 +207,8 @@ fn host_of(p: &SessionProfile) -> String {
     match &p.kind {
         SessionKind::Ssh(s) => s.host.clone(),
         SessionKind::Sim { host, .. } => host.clone(),
-        SessionKind::Local { .. } => String::new(),
+        SessionKind::Telnet(t) => t.host.clone(),
+        SessionKind::Local { .. } | SessionKind::Serial(_) => String::new(),
     }
 }
 

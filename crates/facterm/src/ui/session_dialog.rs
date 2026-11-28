@@ -107,6 +107,8 @@ impl Form {
                 f.username = username.clone();
                 f.sim = Some(p.kind.clone());
             }
+            // Edited properly once the dialog has their fields (task 7).
+            SessionKind::Telnet(_) | SessionKind::Serial(_) => f.sim = Some(p.kind.clone()),
         }
         f.password.stored = has_password;
         f.passphrase.stored = has_passphrase;
@@ -156,6 +158,7 @@ impl Form {
                     jumps: self.jumps.clone(),
                     keepalive_secs: self.keepalive.trim().parse().unwrap_or(15),
                     legacy_algorithms: self.legacy,
+                    proxy: None,
                 }),
                 FormKind::Local => SessionKind::Local {
                     shell: Some(self.shell.trim().to_string()).filter(|s| !s.is_empty()),

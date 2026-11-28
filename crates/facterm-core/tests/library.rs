@@ -178,3 +178,94 @@ fn new_ids_are_unique() {
     assert_ne!(a, facterm_core::library::new_id());
     assert_eq!(a.len(), 36);
 }
+
+// ------------------------------------------------------------- stage 3 types
+
+use facterm_core::profile::{
+    Flow, Newline, Parity, ProxyConfig, ProxyKind, SerialProfile, TelnetProfile,
+};
+
+fn wrap(kind: SessionKind) -> SessionProfile {
+    SessionProfile {
+        id: "x".into(),
+        name: "dev".into(),
+        folder: String::new(),
+        color: None,
+        kind,
+    }
+}
+
+#[test]
+fn telnet_and_serial_roundtrip_json() {
+    let t = wrap(SessionKind::Telnet(TelnetProfile {
+        host: "10.0.0.9".into(),
+        port: 2323,
+        newline: Newline::CrNul,
+        keepalive_secs: 30,
+        proxy: Some(ProxyConfig {
+            kind: ProxyKind::Socks5,
+            host: "proxy".into(),
+            port: 1080,
+            username: "u".into(),
+            command: String::new(),
+        }),
+    }));
+    let s = wrap(SessionKind::Serial(SerialProfile {
+        port: Some("/dev/ttyUSB0".into()),
+        baud: 115_200,
+        data_bits: 7,
+        stop_bits: 2,
+        parity: Parity::Even,
+        flow: Flow::RtsCts,
+    }));
+    for p in [t, s] {
+        let back: SessionProfile =
+            serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back, p);
+    }
+}
+
+#[test]
+fn stage2_ssh_json_without_proxy_still_loads() {
+    let p: SessionProfile =
+        serde_json::from_str(r#"{"id":"x","name":"n","kind":{"type":"ssh","host":"h","port":22}}"#)
+            .unwrap();
+    assert!(p.ssh().unwrap().proxy.is_none());
+}
+
+#[test]
+fn serial_defaults() {
+    let s = SerialProfile::default();
+    assert_eq!(
+        (
+            s.port.as_deref(),
+            s.baud,
+            s.data_bits,
+            s.stop_bits,
+            s.parity,
+            s.flow
+        ),
+        (None, 9600, 8, 1, Parity::None, Flow::None)
+    );
+    let t = TelnetProfile::default();
+    assert_eq!(
+        (t.port, t.newline, t.keepalive_secs),
+        (23, Newline::CrLf, 60)
+    );
+    assert_eq!(wrap(SessionKind::Serial(s)).type_label(), "SERIAL");
+    assert_eq!(wrap(SessionKind::Telnet(t)).type_label(), "TELNET");
+}
+
+#[test]
+fn filter_matches_telnet_host_and_serial_port() {
+    let t = wrap(SessionKind::Telnet(TelnetProfile {
+        host: "core-sw".into(),
+        ..TelnetProfile::default()
+    }));
+    assert!(matches_filter(&t, "core telnet"));
+    let s = wrap(SessionKind::Serial(SerialProfile {
+        port: Some("COM3".into()),
+        ..SerialProfile::default()
+    }));
+    assert!(matches_filter(&s, "com3 serial"));
+}

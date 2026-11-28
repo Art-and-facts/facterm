@@ -164,6 +164,13 @@ pub fn matches_filter(p: &SessionProfile, filter: &str) -> bool {
     let hay = match &p.kind {
         SessionKind::Local { .. } => format!("{} localhost  {} local", p.name, p.folder),
         SessionKind::Ssh(s) => format!("{} {} {} {} ssh", p.name, s.host, s.username, p.folder),
+        SessionKind::Telnet(t) => format!("{} {} {} telnet", p.name, t.host, p.folder),
+        SessionKind::Serial(s) => format!(
+            "{} {} {} serial",
+            p.name,
+            s.port.as_deref().unwrap_or("choose"),
+            p.folder
+        ),
         SessionKind::Sim { host, username, .. } => {
             format!(
                 "{} {} {} {} sim simulated",

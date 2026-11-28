@@ -196,6 +196,7 @@ impl Transport for LocalTransport {
                 msg = ctl.recv() => match msg {
                     Some(Control::Input(bytes)) => { let _ = wtx.push(bytes); }
                     Some(Control::Resize(s)) => { let _ = master.resize(pty_size(s)); }
+                    Some(Control::Break) => {}
                     Some(Control::Close) | None => break,
                 }
             }
