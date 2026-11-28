@@ -16,6 +16,7 @@ anyhow.workspace = true
 directories.workspace = true
 russh.workspace = true
 russh-sftp.workspace = true
+base64.workspace = true
 parking_lot.workspace = true
 
 [dev-dependencies]

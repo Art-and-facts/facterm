@@ -3,6 +3,7 @@
 
 pub mod local;
 pub mod localfs;
+pub mod proxy;
 pub mod sftp;
 pub mod shell;
 pub mod ssh;
