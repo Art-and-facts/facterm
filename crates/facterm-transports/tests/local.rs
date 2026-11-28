@@ -142,6 +142,9 @@ async fn resize_zero_is_clamped() {
             px_h: 0,
         }))
         .unwrap();
+    // Back to a usable size: ConPTY re-wraps output at 2 columns, which would
+    // split the marker across lines. The point is that size 0 did not kill it.
+    r.ctl.send(Control::Resize(TermSize::new(80, 24))).unwrap();
     r.send_line("echo still-alive").await;
     assert!(r.wait_output("still-alive", 15).await, "output: {}", r.seen);
     r.ctl.send(Control::Close).unwrap();
