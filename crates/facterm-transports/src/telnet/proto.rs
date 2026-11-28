@@ -163,7 +163,7 @@ impl Telnet {
                 out.extend_from_slice(&[IAC, DONT, opt]);
             }
             DO => {
-                if matches!(opt, NAWS | TTYPE | BINARY) {
+                if matches!(opt, NAWS | TTYPE | BINARY | SGA) {
                     if !self.local[o] {
                         self.local[o] = true;
                         out.extend_from_slice(&[IAC, WILL, opt]);
@@ -205,6 +205,23 @@ impl Telnet {
         } else {
             Vec::new()
         }
+    }
+
+    /// What to show for typed bytes when the server does not echo them.
+    pub fn local_echo(&self, bytes: &[u8]) -> Vec<u8> {
+        if self.remote_echo() {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(bytes.len());
+        for &b in bytes {
+            match b {
+                b'\r' => out.extend_from_slice(b"\r\n"),
+                0x7f | 0x08 => out.extend_from_slice(b"\x08 \x08"),
+                b if b >= 0x20 || b == b'\t' => out.push(b),
+                _ => {}
+            }
+        }
+        out
     }
 
     /// Keyboard bytes for the wire: 0xFF doubled, Enter per the newline mode.
@@ -285,6 +302,7 @@ mod tests {
         assert_eq!(a.feed(&[IAC, WILL, 99]).1, vec![IAC, DONT, 99]);
         assert_eq!(a.feed(&[IAC, DO, NAWS]).1, vec![IAC, WILL, NAWS]);
         assert_eq!(a.feed(&[IAC, DO, 42]).1, vec![IAC, WONT, 42]);
+        assert_eq!(a.feed(&[IAC, DO, SGA]).1, vec![IAC, WILL, SGA]);
         assert_eq!(a.feed(&[IAC, WONT, ECHO]).1, vec![IAC, DONT, ECHO]);
         assert!(!a.remote_echo());
     }

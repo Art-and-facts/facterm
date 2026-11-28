@@ -13,29 +13,38 @@ use tokio::sync::{mpsc, oneshot};
 pub struct PortInfo {
     pub name: String,
     pub description: String,
+    /// Reported as a USB device (the usual console adapter).
+    pub usb: bool,
 }
 
-/// Sort rank: USB adapters first, `/dev/cu.*` before `/dev/tty.*` on macOS.
+/// Sort rank by name: USB-style names first, `/dev/cu.*` before `/dev/tty.*`
+/// on macOS, built-in and virtual ports (Bluetooth, debug consoles) last.
 pub fn port_rank(name: &str) -> u8 {
     let n = name.trim_start_matches("/dev/");
-    if n.starts_with("cu.") || n.starts_with("ttyUSB") || n.to_ascii_uppercase().starts_with("COM")
+    let lower = n.to_ascii_lowercase();
+    if lower.contains("bluetooth") || lower.contains("debug") || lower.contains("wlan") {
+        6
+    } else if n.starts_with("cu.")
+        || n.starts_with("ttyUSB")
+        || n.to_ascii_uppercase().starts_with("COM")
     {
-        0
-    } else if n.starts_with("ttyACM") {
         1
-    } else if n.starts_with("tty.") {
+    } else if n.starts_with("ttyACM") {
         2
-    } else if n.starts_with("ttyS") {
-        4
-    } else {
+    } else if n.starts_with("tty.") {
         3
+    } else if n.starts_with("ttyS") {
+        5
+    } else {
+        4
     }
 }
 
 pub fn sort_ports(v: &mut [PortInfo]) {
+    let rank = |p: &PortInfo| if p.usb { 0 } else { port_rank(&p.name) };
     v.sort_by(|a, b| {
-        port_rank(&a.name)
-            .cmp(&port_rank(&b.name))
+        rank(a)
+            .cmp(&rank(b))
             .then_with(|| natural_cmp(&a.name, &b.name))
     });
 }
@@ -58,6 +67,7 @@ pub fn list_ports() -> Vec<PortInfo> {
                 serialport::SerialPortType::PciPort => "built-in".into(),
                 serialport::SerialPortType::Unknown => String::new(),
             },
+            usb: matches!(p.port_type, serialport::SerialPortType::UsbPort(_)),
             name: p.port_name,
         })
         .collect();
@@ -154,6 +164,34 @@ fn open(cfg: &SerialConfig) -> Result<Box<dyn serialport::SerialPort>, String> {
         .timeout(Duration::from_millis(100))
         .open()
         .map_err(|e| open_error_message(&cfg.port, &e))
+}
+
+/// Write all of `data`, retrying while the port times out (flow control
+/// holding it back), until `stop` is set. Never calls `flush` (`tcdrain`
+/// blocks forever when CTS never rises), so closing always releases the port.
+pub(crate) fn write_until_stopped(
+    w: &mut dyn Write,
+    mut data: &[u8],
+    stop: &AtomicBool,
+) -> std::io::Result<()> {
+    while !data.is_empty() {
+        if stop.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        match w.write(data) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(n) => data = &data[n..],
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 enum Write_ {
@@ -256,15 +294,20 @@ impl Transport for SerialTransport {
                 .expect("spawn serial reader");
         }
         let (wtx, wrx) = std::sync::mpsc::sync_channel::<Write_>(256);
+        let (wgone_tx, mut wgone_rx) = oneshot::channel::<String>();
         {
             let mut port = port;
+            let (stop, name) = (stop.clone(), cfg.port.clone());
             std::thread::Builder::new()
                 .name("serial-write".into())
                 .spawn(move || {
                     while let Ok(w) = wrx.recv() {
                         match w {
                             Write_::Data(b) => {
-                                if port.write_all(&b).and_then(|_| port.flush()).is_err() {
+                                if let Err(e) = write_until_stopped(&mut port, &b, &stop) {
+                                    let _ = wgone_tx.send(format!(
+                                        "Serial port {name} stopped accepting data ({e})."
+                                    ));
                                     return;
                                 }
                             }
@@ -274,6 +317,9 @@ impl Transport for SerialTransport {
                                 let _ = port.clear_break();
                             }
                         }
+                        if stop.load(Ordering::SeqCst) {
+                            return;
+                        }
                     }
                 })
                 .expect("spawn serial writer");
@@ -281,6 +327,12 @@ impl Transport for SerialTransport {
         let error = loop {
             tokio::select! {
                 why = &mut gone_rx => break Some(why.unwrap_or_else(|_| "Serial port closed.".into())),
+                why = &mut wgone_rx, if !wgone_rx.is_terminated() => {
+                    // Err: the writer ended normally.
+                    if let Ok(w) = why {
+                        break Some(w);
+                    }
+                }
                 msg = ctl.recv() => match msg {
                     Some(Control::Input(b)) => { let _ = wtx.try_send(Write_::Data(b)); }
                     Some(Control::Break) => { let _ = wtx.try_send(Write_::Break); }
@@ -310,7 +362,24 @@ mod tests {
         PortInfo {
             name: n.into(),
             description: String::new(),
+            usb: false,
         }
+    }
+
+    #[test]
+    fn usb_adapters_come_before_bluetooth_and_debug_ports_on_macos() {
+        let mut v = vec![
+            p("/dev/cu.Bluetooth-Incoming-Port"),
+            p("/dev/cu.debug-console"),
+            PortInfo {
+                usb: true,
+                ..p("/dev/cu.usbserial-A10")
+            },
+            p("/dev/cu.wlan-debug"),
+        ];
+        sort_ports(&mut v);
+        assert_eq!(v[0].name, "/dev/cu.usbserial-A10");
+        assert!(v.iter().position(|x| x.name.contains("Bluetooth")).unwrap() >= 1);
     }
 
     #[test]
@@ -350,6 +419,33 @@ mod tests {
         let m = open_error_message("/dev/ttyUSB0", &e);
         assert!(m.starts_with("Permission denied opening /dev/ttyUSB0"));
         assert_eq!(m.contains("dialout"), cfg!(target_os = "linux"));
+    }
+
+    /// A port whose output never drains (CTS never asserted): writes time
+    /// out and flush would block forever (tcdrain).
+    struct Stalled;
+    impl std::io::Write for Stalled {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            std::thread::sleep(Duration::from_millis(20));
+            Err(std::io::ErrorKind::TimedOut.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            panic!("flush blocks forever on a stalled serial port");
+        }
+    }
+
+    #[test]
+    fn stalled_writes_give_up_when_closed_and_never_flush() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            s2.store(true, Ordering::SeqCst);
+        });
+        let t0 = std::time::Instant::now();
+        let r = write_until_stopped(&mut Stalled, b"show run\r", &stop);
+        assert!(r.is_ok(), "stopping is not an error");
+        assert!(t0.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

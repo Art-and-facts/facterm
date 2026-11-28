@@ -130,7 +130,13 @@ impl Transport for TelnetTransport {
                 },
                 msg = ctl.recv() => {
                     let out = match msg {
-                        Some(Control::Input(b)) => tn.encode_input(&b),
+                        Some(Control::Input(b)) => {
+                            let echo = tn.local_echo(&b);
+                            if !echo.is_empty() {
+                                let _ = ev.send(Event::Output(echo)).await;
+                            }
+                            tn.encode_input(&b)
+                        }
                         Some(Control::Resize(s)) => {
                             let s = s.clamped();
                             tn.resize(s.cols, s.rows)
