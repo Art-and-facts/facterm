@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod connect;
 mod fonts;
+mod library;
 mod persist;
 mod session;
 mod settings;

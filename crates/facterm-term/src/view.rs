@@ -150,6 +150,8 @@ pub struct TerminalResponse {
     /// New size, when the pane's cell grid changed.
     pub resized: Option<TermSize>,
     pub bell: bool,
+    /// Text a program asked to put on the clipboard (OSC 52); the app decides.
+    pub clipboard: Option<String>,
 }
 
 pub struct TerminalView<'a> {
@@ -425,9 +427,7 @@ impl<'a> TerminalView<'a> {
         if model.take_bell() {
             bell = true;
         }
-        if let Some(text) = model.take_clipboard() {
-            ui.ctx().copy_text(text);
-        }
+        let clipboard = model.take_clipboard();
 
         self.paint(ui, &model, rect, cell, focused);
         drop(model);
@@ -450,6 +450,7 @@ impl<'a> TerminalView<'a> {
             input,
             resized,
             bell,
+            clipboard,
         }
     }
 

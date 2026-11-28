@@ -168,3 +168,19 @@ async fn bad_shell_reports_error() {
     assert!(err.is_some(), "expected a spawn error");
     drop(ctl_tx);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_session_offers_local_files() {
+    let mut r = start();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut got = None;
+    while let Ok(Some(e)) = tokio::time::timeout_at(deadline, r.ev.recv()).await {
+        if let Event::Files(f) = e {
+            got = Some(f);
+            break;
+        }
+    }
+    let info = got.expect("a Files event").0.info().await.unwrap();
+    assert_eq!(info.label, facterm_core::files::FsLabel::Local);
+    r.ctl.send(Control::Close).unwrap();
+}
