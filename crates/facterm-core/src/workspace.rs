@@ -40,6 +40,9 @@ pub struct Workspace {
     pub tabs: Vec<Tab>,
     #[serde(default)]
     pub active_tab: usize,
+    /// MultiExec state (keyboard and paste fan-out) for this workspace.
+    #[serde(default)]
+    pub multiexec: crate::input::MultiExec,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,6 +64,7 @@ impl Default for WorkspaceState {
                 agent_access: AgentAccess::Off,
                 tabs: Vec::new(),
                 active_tab: 0,
+                multiexec: Default::default(),
             }],
             active: 0,
             next_id: 2,
