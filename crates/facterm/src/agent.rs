@@ -29,8 +29,9 @@ pub trait Host {
     fn panes(&self) -> Vec<PaneInfo>;
     /// Last `lines` lines (scrollback + screen), or the screen.
     fn output(&self, pane: u64, lines: Option<usize>) -> Option<String>;
-    /// Agent input: to this pane only (never MultiExec).
-    fn send(&mut self, pane: u64, bytes: &[u8]);
+    /// Agent input: to this pane only (never MultiExec). Fails when the
+    /// pane is not connected, so the agent is not told it was sent.
+    fn send(&mut self, pane: u64, bytes: &[u8]) -> Result<(), String>;
     /// Open a saved session in a workspace; returns the new pane.
     fn open(&mut self, workspace: u64, session: &str) -> Result<u64, String>;
     fn tftp(&self) -> Value;
@@ -63,6 +64,14 @@ pub const ACCESS_CHANGED: &str =
     "The workspace's agent access changed before approval. Nothing was sent.";
 const NOT_SHARED: &str = "That workspace is not shared with agents.";
 const NO_PANE: &str = "No such pane in a shared workspace.";
+/// Requests that may wait for approval in one workspace.
+pub const MAX_WAITING: usize = 16;
+/// Largest input one call may send.
+pub const MAX_INPUT: usize = 64 * 1024;
+
+pub fn not_connected(state: &str) -> String {
+    format!("The pane is not connected (state: {state}). Nothing was sent.")
+}
 
 pub struct AgentCore {
     pub approvals: Approvals,
@@ -194,6 +203,15 @@ impl AgentCore {
                 tool,
                 text,
             } => {
+                if bytes.len() > MAX_INPUT {
+                    self.log(now, tool, None, Some(pane), &text, "denied (too long)");
+                    return answer(
+                        reply,
+                        Err(
+                            "Input is too long (at most 64 KiB per call); send it in parts.".into(),
+                        ),
+                    );
+                }
                 let Some((ws, level, _)) = Self::pane_level(host, pane) else {
                     self.log(now, tool, None, Some(pane), &text, "denied (no such pane)");
                     return answer(reply, Err(NO_PANE.into()));
@@ -204,6 +222,30 @@ impl AgentCore {
                         answer(reply, Err(m));
                     }
                     Decision::Ask if !self.approvals.auto_allowed(ws, now) => {
+                        if self
+                            .approvals
+                            .pending()
+                            .iter()
+                            .filter(|p| p.workspace == ws)
+                            .count()
+                            >= MAX_WAITING
+                        {
+                            self.log(
+                                now,
+                                tool,
+                                Some(ws),
+                                Some(pane),
+                                &text,
+                                "denied (too many waiting)",
+                            );
+                            return answer(
+                                reply,
+                                Err(
+                                    "Too many requests are waiting for approval in this workspace."
+                                        .into(),
+                                ),
+                            );
+                        }
                         let id = self.approvals.request(ws, pane, tool, &text, now);
                         self.waiting.insert(
                             id,
@@ -225,16 +267,28 @@ impl AgentCore {
                             "waiting for approval",
                         );
                     }
-                    _ => {
-                        host.send(pane, &bytes);
-                        let how = if level == AgentAccess::Full {
-                            "sent"
-                        } else {
-                            "sent (allowed for 10 min)"
-                        };
-                        self.log(now, tool, Some(ws), Some(pane), &text, how);
-                        answer(reply, Ok(json!({"sent": true})));
-                    }
+                    _ => match host.send(pane, &bytes) {
+                        Ok(()) => {
+                            let how = if level == AgentAccess::Full {
+                                "sent"
+                            } else {
+                                "sent (allowed for 10 min)"
+                            };
+                            self.log(now, tool, Some(ws), Some(pane), &text, how);
+                            answer(reply, Ok(json!({"sent": true})));
+                        }
+                        Err(e) => {
+                            self.log(
+                                now,
+                                tool,
+                                Some(ws),
+                                Some(pane),
+                                &text,
+                                "not sent (pane not connected)",
+                            );
+                            answer(reply, Err(e));
+                        }
+                    },
                 }
             }
             AppRequest::Open { workspace, session } => {
@@ -355,10 +409,7 @@ impl AgentCore {
             return;
         }
         let r = match w.action {
-            Action::Send { pane, bytes } => {
-                host.send(pane, &bytes);
-                Ok(json!({"sent": true}))
-            }
+            Action::Send { pane, bytes } => host.send(pane, &bytes).map(|()| json!({"sent": true})),
             Action::Open { session } => host
                 .open(w.workspace, &session)
                 .map(|p| json!({"pane_id": p})),
@@ -369,13 +420,47 @@ impl AgentCore {
             Some(w.workspace),
             pane,
             &w.text,
-            if choice == Choice::AllowAll {
-                "allowed (all for 10 min)"
-            } else {
-                "allowed"
+            match (&r, choice) {
+                (Err(_), _) => "allowed, but not sent",
+                (Ok(_), Choice::AllowAll) => "allowed (all for 10 min)",
+                _ => "allowed",
             },
         );
         let _ = w.reply.send(r);
+    }
+
+    /// Deny waiting requests whose pane closed or whose workspace stopped
+    /// allowing writes.
+    pub fn prune(&mut self, host: &dyn Host, now: i64) {
+        let gone: Vec<u64> = self
+            .waiting
+            .iter()
+            .filter(|(_, w)| {
+                let level = match &w.action {
+                    Action::Send { pane, .. } => match Self::pane_level(host, *pane) {
+                        Some((ws, l, _)) if ws == w.workspace => l,
+                        _ => AgentAccess::Off,
+                    },
+                    Action::Open { .. } => Self::ws_level(host, w.workspace),
+                };
+                matches!(decide(level, w.tool), Decision::Deny(_))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in gone {
+            self.approvals.deny(id);
+            if let Some(w) = self.waiting.remove(&id) {
+                self.log(
+                    now,
+                    w.tool,
+                    Some(w.workspace),
+                    None,
+                    &w.text,
+                    "denied (access changed)",
+                );
+                let _ = w.reply.send(Err(ACCESS_CHANGED.into()));
+            }
+        }
     }
 
     /// Time out old requests.
@@ -604,6 +689,7 @@ impl AgentRuntime {
                 self.core.handle(host, req, reply, now);
             }
         }
+        self.core.prune(host, now);
         self.core.expire(now);
     }
 }
@@ -631,6 +717,7 @@ mod tests {
         panes: Vec<(u64, u64)>,
         sent: Vec<(u64, Vec<u8>)>,
         opened: Vec<(u64, String)>,
+        idle: Vec<u64>,
     }
 
     impl Fake {
@@ -641,6 +728,7 @@ mod tests {
                 panes: vec![(11, 1), (12, 2), (13, 3), (14, 4)],
                 sent: vec![],
                 opened: vec![],
+                idle: vec![],
             }
         }
         fn set(&mut self, ws: u64, l: AgentAccess) {
@@ -675,8 +763,12 @@ mod tests {
         fn output(&self, _: u64, _: Option<usize>) -> Option<String> {
             Some("enable secret 5 $1$ab$HASHVALUE\nrouter#".into())
         }
-        fn send(&mut self, pane: u64, bytes: &[u8]) {
+        fn send(&mut self, pane: u64, bytes: &[u8]) -> Result<(), String> {
+            if self.idle.contains(&pane) {
+                return Err(not_connected("idle"));
+            }
             self.sent.push((pane, bytes.to_vec()));
+            Ok(())
         }
         fn open(&mut self, ws: u64, s: &str) -> Result<u64, String> {
             self.opened.push((ws, s.into()));
@@ -760,6 +852,74 @@ mod tests {
         c.answer(&mut h, id, Choice::Allow, 7);
         assert_eq!(rx.try_recv().unwrap().unwrap_err(), ACCESS_CHANGED);
         assert_eq!(h.sent.len(), n);
+    }
+
+    #[test]
+    fn idle_pane_is_not_reported_as_sent() {
+        let (mut c, mut h) = (AgentCore::new(300_000), Fake::new());
+        h.idle.push(13);
+        let e = call(&mut c, &mut h, send(13), 0)
+            .try_recv()
+            .unwrap()
+            .unwrap_err();
+        assert!(e.contains("not connected"), "{e}");
+        assert!(
+            c.audit
+                .entries()
+                .back()
+                .unwrap()
+                .decision
+                .contains("not connected")
+        );
+        // Same after an approval.
+        h.idle.push(12);
+        let mut rx = call(&mut c, &mut h, send(12), 1);
+        c.answer(&mut h, c.approvals.pending()[0].id, Choice::Allow, 2);
+        assert!(
+            rx.try_recv()
+                .unwrap()
+                .unwrap_err()
+                .contains("not connected")
+        );
+        assert!(h.sent.is_empty());
+    }
+
+    #[test]
+    fn waiting_requests_and_input_size_are_capped() {
+        let (mut c, mut h) = (AgentCore::new(300_000), Fake::new());
+        let mut keep = Vec::new();
+        for i in 0..MAX_WAITING {
+            keep.push(call(&mut c, &mut h, send(12), i as i64));
+        }
+        let e = call(&mut c, &mut h, send(12), 99)
+            .try_recv()
+            .unwrap()
+            .unwrap_err();
+        assert!(e.contains("Too many requests"), "{e}");
+        let big = AppRequest::Send {
+            pane: 13,
+            bytes: vec![b'x'; MAX_INPUT + 1],
+            tool: Tool::SendInput,
+            text: "x".repeat(MAX_INPUT + 1),
+        };
+        assert!(
+            call(&mut c, &mut h, big, 100)
+                .try_recv()
+                .unwrap()
+                .unwrap_err()
+                .contains("too long")
+        );
+        assert!(h.sent.is_empty());
+    }
+
+    #[test]
+    fn closed_pane_denies_its_waiting_requests() {
+        let (mut c, mut h) = (AgentCore::new(300_000), Fake::new());
+        let mut rx = call(&mut c, &mut h, send(12), 0);
+        h.panes.retain(|p| p.0 != 12);
+        c.prune(&h, 1);
+        assert_eq!(rx.try_recv().unwrap().unwrap_err(), ACCESS_CHANGED);
+        assert!(c.approvals.pending().is_empty());
     }
 
     #[test]

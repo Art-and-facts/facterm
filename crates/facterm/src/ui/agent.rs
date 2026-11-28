@@ -13,6 +13,23 @@ fn describe(p: &PendingRequest) -> String {
     }
 }
 
+/// "12 chars" / "1,234 chars, 40 lines".
+pub fn size_note(text: &str) -> String {
+    let n = text.chars().count();
+    let lines = text.lines().count();
+    let mut digits = n.to_string();
+    let mut i = digits.len() as isize - 3;
+    while i > 0 {
+        digits.insert(i as usize, ',');
+        i -= 3;
+    }
+    if lines > 1 {
+        format!("{digits} chars, {lines} lines")
+    } else {
+        format!("{digits} chars")
+    }
+}
+
 fn buttons(ui: &mut egui::Ui, id: u64, out: &mut Vec<(u64, Choice)>) {
     if ui.button("Allow").clicked() {
         out.push((id, Choice::Allow));
@@ -54,14 +71,24 @@ pub fn banners(
                     .inner_margin(8.0)
                     .show(ui, |ui| {
                         ui.label(
-                            egui::RichText::new("An agent asks to")
-                                .color(t.warning)
-                                .size(11.0),
+                            egui::RichText::new(format!(
+                                "An agent asks to ({})",
+                                size_note(&p.text)
+                            ))
+                            .color(t.warning)
+                            .size(11.0),
                         );
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(describe(p)).monospace()).wrap(),
-                        );
+                        // Buttons first, so a long request never hides them.
                         ui.horizontal(|ui| buttons(ui, p.id, out));
+                        egui::ScrollArea::vertical()
+                            .id_salt(("agent-banner-text", p.id))
+                            .max_height((rect.height() * 0.4).max(60.0))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(describe(p)).monospace())
+                                        .wrap(),
+                                );
+                            });
                     });
                 ui.add_space(4.0);
             }
@@ -99,12 +126,31 @@ pub fn queue_window(
             if reqs.is_empty() {
                 ui.label(egui::RichText::new("Nothing is waiting.").color(t.muted_fg));
             }
-            for p in reqs {
-                ui.label(egui::RichText::new(names(p.workspace)).strong());
-                ui.add(egui::Label::new(egui::RichText::new(describe(p)).monospace()).wrap());
-                ui.horizontal(|ui| buttons(ui, p.id, &mut out));
-                ui.separator();
-            }
+            egui::ScrollArea::vertical()
+                .max_height(480.0)
+                .show(ui, |ui| {
+                    for p in reqs {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} · {}",
+                                names(p.workspace),
+                                size_note(&p.text)
+                            ))
+                            .strong(),
+                        );
+                        ui.horizontal(|ui| buttons(ui, p.id, &mut out));
+                        egui::ScrollArea::vertical()
+                            .id_salt(("agent-queue-text", p.id))
+                            .max_height(120.0)
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(describe(p)).monospace())
+                                        .wrap(),
+                                );
+                            });
+                        ui.separator();
+                    }
+                });
         });
     out
 }
@@ -262,4 +308,16 @@ pub fn settings_section(
         ui.add(egui::Label::new(egui::RichText::new(text).monospace().size(11.0)).wrap());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn size_notes() {
+        assert_eq!(super::size_note("ls\r"), "3 chars");
+        assert_eq!(
+            super::size_note(&"a\n".repeat(617)),
+            "1,234 chars, 617 lines"
+        );
+    }
 }

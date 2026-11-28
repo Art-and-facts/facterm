@@ -208,7 +208,12 @@ mod tests {
         let addr = l.local_addr().unwrap();
         std::thread::spawn(move || {
             if let Ok((mut s, _)) = l.accept() {
+                // Read the ClientHello first: closing with unread data sends a
+                // reset on Windows, which the client would see before TLS.
+                let mut hello = [0u8; 4096];
+                let _ = s.read(&mut hello);
                 let _ = s.write_all(b"HTTP/1.1 400 Bad\r\nContent-Length: 0\r\n\r\n");
+                std::thread::sleep(Duration::from_millis(500));
             }
         });
         let cfg = AiConfig {
