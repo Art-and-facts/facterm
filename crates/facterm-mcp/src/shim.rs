@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 pub const NOT_RUNNING: &str = "facterm is not running, or its agent connector is off. Start facterm and turn on Settings → Agent connector.";
+pub const DROPPED: &str = "facterm closed the connection before answering (agents were disconnected, or facterm quit). Nothing more was done.";
 pub const BAD_TOKEN: &str = "facterm refused the agent token. Copy the current setup from facterm's Settings → Agent connector.";
 
 /// Where the running app listens; written by the app, read by the shim.
@@ -133,12 +134,21 @@ fn forward<W: Write>(agent: &ureq::Agent, ep: &Endpoint, sh: &Shared<W>, msg: &V
     } else {
         payloads.push(body);
     }
+    let mut answered = false;
+    let mut out = |v: &Value| {
+        answered |= id.as_ref().is_some_and(|id| v.get("id") == Some(id));
+        sh.emit(v);
+    };
     for p in payloads {
         match serde_json::from_str::<Value>(&p) {
-            Ok(Value::Array(items)) => items.iter().for_each(|v| sh.emit(v)),
-            Ok(v) if v.is_object() => sh.emit(&v),
+            Ok(Value::Array(items)) => items.iter().for_each(&mut out),
+            Ok(v) if v.is_object() => out(&v),
             _ => {}
         }
+    }
+    // A request must always get an answer, or the agent waits forever.
+    if !answered {
+        fail(DROPPED);
     }
 }
 
