@@ -4,7 +4,7 @@
 use facterm_core::import::{ImportReport, netpet};
 use facterm_core::known_hosts::KnownHosts;
 use facterm_core::library::Library;
-use facterm_core::profile::{SessionKind, SessionProfile};
+use facterm_core::profile::SessionProfile;
 use facterm_core::secrets::{Secret, SecretStore, secret_key};
 use facterm_core::store::{LoadOutcome, Store};
 use std::path::Path;
@@ -118,14 +118,24 @@ impl LibraryState {
         saved.and(secrets)
     }
 
-    /// Remove the profile, its secrets, and any use of it as a jump host.
+    /// Names of saved sessions that hop through `id`.
+    pub fn jump_dependents(&self, id: &str) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .lib
+            .profiles
+            .iter()
+            .filter(|p| p.ssh().is_some_and(|s| s.jumps.iter().any(|j| j == id)))
+            .map(|p| p.name.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Remove the profile and its secrets. Sessions that used it as a jump
+    /// host keep the reference, so they fail with a clear message rather than
+    /// silently connecting directly.
     pub fn delete_profile(&mut self, id: &str) -> Result<(), String> {
         self.lib.remove(id);
-        for p in &mut self.lib.profiles {
-            if let SessionKind::Ssh(s) = &mut p.kind {
-                s.jumps.retain(|j| j != id);
-            }
-        }
         let _ = self.secrets.delete(&secret_key(id, Secret::Password));
         let _ = self.secrets.delete(&secret_key(id, Secret::Passphrase));
         self.save()
@@ -206,7 +216,7 @@ pub fn import_summary(r: &ImportReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use facterm_core::profile::{SshAuth, SshProfile};
+    use facterm_core::profile::{SessionKind, SshAuth, SshProfile};
     use facterm_core::secrets::{MemoryStore, SecretError, StoreKind};
 
     fn state(dir: &Path, secrets: Arc<dyn SecretStore>) -> LibraryState {
@@ -286,7 +296,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_profile_deletes_secrets_and_jump_uses() {
+    fn delete_profile_deletes_secrets_but_keeps_jump_references() {
         let dir = tempfile::tempdir().unwrap();
         let mem = Arc::new(MemoryStore::default());
         let mut s = state(dir.path(), mem.clone());
@@ -298,9 +308,15 @@ mod tests {
         .unwrap();
         s.save_profile(ssh("t", &["bastion"]), SecretEdit::Keep, SecretEdit::Keep)
             .unwrap();
+        assert_eq!(s.jump_dependents("bastion"), vec!["n-t".to_string()]);
         s.delete_profile("bastion").unwrap();
         assert!(s.secret("bastion", Secret::Password).is_none());
-        assert!(s.lib.get("t").unwrap().ssh().unwrap().jumps.is_empty());
+        // The reference stays: connecting then fails clearly instead of
+        // silently going direct (and sending the password elsewhere).
+        assert_eq!(
+            s.lib.get("t").unwrap().ssh().unwrap().jumps,
+            vec!["bastion".to_string()]
+        );
     }
 
     #[test]

@@ -105,6 +105,14 @@ pub fn context_targets(selection: &mut BTreeSet<String>, clicked: &str) -> Vec<S
     selection.iter().cloned().collect()
 }
 
+/// Upload action for files dropped from the OS onto the explorer.
+pub fn dropped_upload(paths: &[std::path::PathBuf], current: &str) -> Option<Action> {
+    (!paths.is_empty()).then(|| Action::UploadPaths {
+        dir: current.to_string(),
+        paths: paths.to_vec(),
+    })
+}
+
 pub fn cap_message(total: usize) -> Option<String> {
     (total > MAX_ROWS).then(|| format!("Showing 4,000 of {} items", thousands(total)))
 }
@@ -185,6 +193,8 @@ pub struct ExplorerState {
     pub error: Option<String>,
     pub loading: bool,
     pub edit: Option<InlineEdit>,
+    /// The file list owns the keyboard (clicked; cleared by a click elsewhere).
+    pub focused: bool,
     inbox: Arc<Mutex<Vec<Msg>>>,
     /// Identity of the backend this state was loaded from.
     backend_id: usize,
@@ -204,6 +214,7 @@ impl Default for ExplorerState {
             error: None,
             loading: false,
             edit: None,
+            focused: false,
             inbox: Arc::new(Mutex::new(Vec::new())),
             backend_id: 0,
         }
@@ -620,21 +631,11 @@ pub fn show(
                 }
                 let (rect, resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
                 let selected = st.selection.contains(&e.name);
-                let drop_hover =
-                    e.is_dir && ui.input(|i| !i.raw.hovered_files.is_empty()) && resp.hovered();
                 if selected {
                     ui.painter()
                         .rect_filled(rect, 0.0, t.primary.gamma_multiply(0.22));
                 } else if resp.hovered() {
                     ui.painter().rect_filled(rect, 0.0, t.accent);
-                }
-                if drop_hover {
-                    ui.painter().rect_stroke(
-                        rect,
-                        2.0,
-                        egui::Stroke::new(1.0, t.primary),
-                        egui::StrokeKind::Inside,
-                    );
                 }
                 let mut x = rect.left() + 6.0;
                 // Type marker: folder icon or a small square for files.
@@ -742,25 +743,6 @@ pub fn show(
                     item(ui, "Refresh (F5)", "refresh", true);
                     item(ui, "cd here in terminal", "cd", true);
                 });
-                // OS files dropped onto a folder row upload into it.
-                if e.is_dir && resp.hovered() {
-                    let dropped: Vec<std::path::PathBuf> = ui.input(|i| {
-                        i.raw
-                            .dropped_files
-                            .iter()
-                            .filter_map(|f| {
-                                let p = f.path();
-                                (!p.as_os_str().is_empty()).then(|| p.to_path_buf())
-                            })
-                            .collect()
-                    });
-                    if !dropped.is_empty() {
-                        actions.push(Action::UploadPaths {
-                            dir: join(sep, &st.path, &e.name),
-                            paths: dropped,
-                        });
-                    }
-                }
             }
             if let Some(m) = cap_message(total) {
                 ui.label(egui::RichText::new(m).color(t.muted_fg).size(11.0));
@@ -798,31 +780,17 @@ pub fn show(
     if bg.clicked() {
         st.selection.clear();
     }
-    // OS files dropped on the list (not on a folder row) upload here.
+    // Files dropped from the OS go into the folder on show. (winit sends no
+    // pointer position during an OS drag, so a per-row target is unreliable.)
     let dropped: Vec<std::path::PathBuf> = ui.input(|i| {
-        if list_rect.contains(i.pointer.latest_pos().unwrap_or_default()) {
-            i.raw
-                .dropped_files
-                .iter()
-                .filter_map(|f| {
-                    let p = f.path();
-                    (!p.as_os_str().is_empty()).then(|| p.to_path_buf())
-                })
-                .collect()
-        } else {
-            Vec::new()
-        }
-    });
-    if !dropped.is_empty()
-        && !actions
+        i.raw
+            .dropped_files
             .iter()
-            .any(|a| matches!(a, Action::UploadPaths { .. }))
-    {
-        actions.push(Action::UploadPaths {
-            dir: st.path.clone(),
-            paths: dropped,
-        });
-    }
+            .map(|f| f.path().to_path_buf())
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect()
+    });
+    actions.extend(dropped_upload(&dropped, &st.path));
 
     if let Some(e) = open {
         if e.is_dir {
@@ -857,8 +825,22 @@ pub fn show(
     }
 
     // Keyboard (list focused = nothing else wants keys and pointer is over us).
-    let over = ui.rect_contains_pointer(ui.max_rect());
-    if over && !ui.ctx().egui_wants_keyboard_input() && st.edit.is_none() {
+    // Keyboard focus: a click in the list takes it, a click anywhere else
+    // (terminal, sidebar, path box) gives it back.
+    if ui.input(|i| i.pointer.any_pressed()) {
+        let in_list = ui
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| list_rect.contains(p));
+        st.focused = in_list;
+        if in_list {
+            ui.ctx().memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
+    }
+    if st.focused && !ui.ctx().egui_wants_keyboard_input() && st.edit.is_none() {
         let keys: Vec<(Key, egui::Modifiers)> = ui.input(|i| {
             i.events
                 .iter()
@@ -1114,6 +1096,21 @@ mod tests {
             Some("Showing 4,000 of 10,000 items")
         );
         assert_eq!(thousands(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn os_drops_upload_into_the_current_folder_without_a_pointer() {
+        // During an OS drag winit reports no cursor position, so the drop must
+        // not depend on it.
+        let paths = vec![std::path::PathBuf::from("/tmp/a.cfg")];
+        assert_eq!(
+            dropped_upload(&paths, "/etc"),
+            Some(Action::UploadPaths {
+                dir: "/etc".into(),
+                paths: paths.clone()
+            })
+        );
+        assert_eq!(dropped_upload(&[], "/etc"), None);
     }
 
     #[test]

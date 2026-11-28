@@ -26,6 +26,8 @@ pub struct ServerOpts {
     pub kbd: Vec<(String, bool, String)>,
     /// Drop the connection when a password arrives.
     pub drop_on_auth: bool,
+    /// Never answer a password attempt.
+    pub stall_on_auth: bool,
     /// Serve the SFTP subsystem from this folder.
     pub sftp_root: Option<PathBuf>,
 }
@@ -38,6 +40,7 @@ impl ServerOpts {
             client_key: None,
             kbd: Vec::new(),
             drop_on_auth: false,
+            stall_on_auth: false,
             sftp_root: None,
         }
     }
@@ -108,6 +111,9 @@ impl russh::server::Handler for Srv {
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
         if self.opts.drop_on_auth {
             return Err(russh::Error::Disconnect);
+        }
+        if self.opts.stall_on_auth {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
         }
         Ok(match &self.opts.password {
             Some(p) if p == password => Auth::Accept,
@@ -343,6 +349,7 @@ pub fn config(target: SshTarget) -> SshConfig {
         connect_timeout: Duration::from_secs(10),
         home: None,
         agent_override: None,
+        auth_timeout: Duration::from_secs(30),
     }
 }
 
@@ -415,6 +422,18 @@ impl Running {
                 panic!("exited ({e:?}) before {needle:?}; output: {}", self.text())
             }
             Waited::Timeout => panic!("timed out waiting for {needle:?}; output: {}", self.text()),
+        }
+    }
+
+    /// Wait until `needle` has appeared `n` times.
+    pub async fn found_times(&mut self, needle: &str, n: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while self.text().matches(needle).count() < n {
+            match tokio::time::timeout_at(deadline, self.ev.recv()).await {
+                Ok(Some(Event::Output(b))) => self.seen.extend_from_slice(&b),
+                Ok(Some(_)) => {}
+                _ => panic!("waiting for {n}× {needle:?}; output: {}", self.text()),
+            }
         }
     }
 

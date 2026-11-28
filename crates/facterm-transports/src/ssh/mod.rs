@@ -66,6 +66,9 @@ pub struct SshConfig {
     pub home: Option<PathBuf>,
     /// Agent to use (`None`: the platform default).
     pub agent_override: Option<AgentSource>,
+    /// Longest wait for any single server reply once connected (auth steps,
+    /// opening the shell). Time spent typing at a prompt does not count.
+    pub auth_timeout: Duration,
 }
 
 impl SshConfig {
@@ -77,6 +80,7 @@ impl SshConfig {
             connect_timeout: Duration::from_secs(20),
             home: None,
             agent_override: None,
+            auth_timeout: Duration::from_secs(30),
         }
     }
 }
@@ -125,6 +129,9 @@ struct Io {
     /// Keys typed while no prompt was waiting; fed to the next prompt,
     /// or to the shell once it opens.
     typed_ahead: std::collections::VecDeque<Vec<u8>>,
+    /// Limit for one server reply in `race`, and who is waited on.
+    step_limit: Duration,
+    step_label: String,
 }
 
 impl Io {
@@ -140,6 +147,9 @@ impl Io {
 
     /// Ask a question in the terminal and read the answer.
     async fn prompt(&mut self, text: &str, echo: bool) -> Result<String, Fail> {
+        // Like OpenSSH's readpassphrase: keys typed before the question was
+        // shown (an impatient Enter) must not become the answer.
+        self.typed_ahead.clear();
         self.out(crlf(text)).await;
         let mut line = PromptLine::new(echo);
         loop {
@@ -177,10 +187,15 @@ impl Io {
 
     /// Run `fut` while still honouring Close, Ctrl+C and resizes.
     async fn race<F: Future>(&mut self, fut: F) -> Result<F::Output, Fail> {
+        let fut = tokio::time::timeout(self.step_limit, fut);
         tokio::pin!(fut);
         loop {
             tokio::select! {
-                out = &mut fut => return Ok(out),
+                out = &mut fut => {
+                    return out.map_err(|_| {
+                        Fail::Msg(format!("{} stopped answering.", self.step_label))
+                    });
+                }
                 msg = self.ctl.recv() => match msg {
                     Some(Control::Resize(s)) => self.size = s,
                     Some(Control::Input(b)) => {
@@ -644,7 +659,14 @@ impl SshTransport {
             } else {
                 (String::new(), String::new())
             };
+            io.step_label = if is_jump {
+                format!("jump host {} ({})", t.name, hostport(&t.host, t.port))
+            } else {
+                hostport(&t.host, t.port)
+            };
+            io.step_limit = self.cfg.connect_timeout + Duration::from_secs(1);
             let (mut hop, state) = self.connect_hop(io, t, hops.last(), &err_prefix).await?;
+            io.step_limit = self.cfg.auth_timeout;
             // Prompts and notes carry "[jump host …] "; a failure is reported
             // once, with the "jump host …: " prefix.
             self.authenticate(io, t, &mut hop.handle, &prompt_prefix)
@@ -807,6 +829,8 @@ impl Transport for SshTransport {
             ev: ev.clone(),
             size,
             typed_ahead: Default::default(),
+            step_limit: self.cfg.auth_timeout.max(self.cfg.connect_timeout),
+            step_label: String::new(),
         };
         let error = match self.session(&mut io).await {
             Ok(()) | Err(Fail::Closed) => None,

@@ -53,6 +53,8 @@ pub struct Form {
     pub color: Option<TagColor>,
     pub shell: String,
     pub error: Option<&'static str>,
+    /// Kept as is for simulated sessions (not editable until they arrive).
+    pub sim: Option<SessionKind>,
 }
 
 impl Form {
@@ -75,6 +77,7 @@ impl Form {
             color: None,
             shell: String::new(),
             error: None,
+            sim: None,
         }
     }
 
@@ -102,6 +105,7 @@ impl Form {
             SessionKind::Sim { host, username, .. } => {
                 f.host = host.clone();
                 f.username = username.clone();
+                f.sim = Some(p.kind.clone());
             }
         }
         f.password.stored = has_password;
@@ -113,7 +117,7 @@ impl Form {
         if self.name.trim().is_empty() {
             return Err("Name is required.");
         }
-        if self.kind == FormKind::Ssh {
+        if self.kind == FormKind::Ssh && self.sim.is_none() {
             if self.host.trim().is_empty() {
                 return Err("Host is required.");
             }
@@ -140,19 +144,22 @@ impl Form {
 
     /// The profile to save. Call [`Form::validate`] first.
     pub fn to_profile(&self, id: String) -> SessionProfile {
-        let kind = match self.kind {
-            FormKind::Ssh => SessionKind::Ssh(SshProfile {
-                host: self.host.trim().to_string(),
-                port: self.port.trim().parse().unwrap_or(22),
-                username: self.username.trim().to_string(),
-                auth: self.auth,
-                key_path: Some(self.key_path.trim().to_string()).filter(|k| !k.is_empty()),
-                jumps: self.jumps.clone(),
-                keepalive_secs: self.keepalive.trim().parse().unwrap_or(15),
-                legacy_algorithms: self.legacy,
-            }),
-            FormKind::Local => SessionKind::Local {
-                shell: Some(self.shell.trim().to_string()).filter(|s| !s.is_empty()),
+        let kind = match (&self.sim, self.kind) {
+            (Some(sim), _) => sim.clone(),
+            (None, kind) => match kind {
+                FormKind::Ssh => SessionKind::Ssh(SshProfile {
+                    host: self.host.trim().to_string(),
+                    port: self.port.trim().parse().unwrap_or(22),
+                    username: self.username.trim().to_string(),
+                    auth: self.auth,
+                    key_path: Some(self.key_path.trim().to_string()).filter(|k| !k.is_empty()),
+                    jumps: self.jumps.clone(),
+                    keepalive_secs: self.keepalive.trim().parse().unwrap_or(15),
+                    legacy_algorithms: self.legacy,
+                }),
+                FormKind::Local => SessionKind::Local {
+                    shell: Some(self.shell.trim().to_string()).filter(|s| !s.is_empty()),
+                },
             },
         };
         SessionProfile {
@@ -242,6 +249,16 @@ pub fn show(
             ui.set_width(460.0);
             ui.heading(title);
             ui.add_space(6.0);
+            if form.sim.is_some() {
+                ui.label(
+                    egui::RichText::new(
+                        "SIMULATED · This imported device runs inside facterm in a later version. You can rename it, move it or change its colour now.",
+                    )
+                    .color(t.warning)
+                    .size(11.0),
+                );
+            }
+            ui.add_enabled_ui(form.sim.is_none(), |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut form.kind, FormKind::Ssh, "SSH");
                 ui.selectable_value(&mut form.kind, FormKind::Local, "Local shell");
@@ -256,6 +273,7 @@ pub fn show(
                 .color(t.muted_fg)
                 .size(11.0),
             );
+            });
             ui.add_space(6.0);
             egui::Grid::new("session-form")
                 .num_columns(2)
@@ -279,6 +297,7 @@ pub fn show(
                     );
                     ui.end_row();
                     match form.kind {
+                        _ if form.sim.is_some() => {}
                         FormKind::Ssh => {
                             ui.label("Host");
                             ui.horizontal(|ui| {
@@ -321,7 +340,7 @@ pub fn show(
                         }
                     }
                 });
-            if form.kind == FormKind::Ssh {
+            if form.kind == FormKind::Ssh && form.sim.is_none() {
                 ui.add_space(4.0);
                 match form.auth {
                     SshAuth::Password => secret_row(
@@ -571,6 +590,27 @@ mod tests {
         assert_eq!(s.edit(), SecretEdit::Set("new".into()));
         s.clear = true;
         assert_eq!(s.edit(), SecretEdit::Clear);
+    }
+
+    #[test]
+    fn editing_a_simulated_session_keeps_it_simulated() {
+        let sim = SessionProfile {
+            id: "s".into(),
+            name: "edge".into(),
+            folder: "Lab".into(),
+            color: None,
+            kind: SessionKind::Sim {
+                flavor: facterm_core::profile::SimFlavor::Cisco,
+                host: "10.20.0.1".into(),
+                username: "netops".into(),
+            },
+        };
+        let mut f = Form::from_profile(&sim, false, false);
+        f.name = "edge-renamed".into();
+        assert_eq!(f.validate(), Ok(()));
+        let back = f.to_profile("s".into());
+        assert_eq!(back.kind, sim.kind);
+        assert_eq!(back.name, "edge-renamed");
     }
 
     #[test]
