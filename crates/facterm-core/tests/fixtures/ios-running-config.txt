@@ -1,0 +1,49 @@
+Building configuration...
+!
+hostname core-rtr-1
+!
+enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0
+enable password 7 0822455D0A16
+!
+username admin privilege 15 secret 9 $9$nhEmQVczB7dqsO$X.HsgL6x1il0RxkOSSvyQYwucySCt7qFm4v7pqCxkKM
+username backup password 7 104D000A0618
+!
+aaa new-model
+tacacs-server host 203.0.113.10 key 7 1511021F0725
+radius-server key MyRadiusKey123
+!
+snmp-server community Publ1cR3ad RO
+snmp-server community s3cretRW RW
+!
+crypto isakmp key Psk-Secret-99 address 198.51.100.7
+crypto ikev2 keyring KR
+ peer SITE2
+  pre-shared-key local LocalPsk2024
+!
+interface GigabitEthernet0/0
+ description Uplink to ISP
+ ip address 203.0.113.2 255.255.255.252
+ ipv6 address 2001:db8:1::2/64
+ ipv6 address FE80::1 link-local
+!
+interface GigabitEthernet0/1
+ ip address 10.1.1.1 255.255.255.0
+ standby 1 authentication md5 key-string Hsrp-Key-1
+!
+router ospf 1
+ area 0 authentication message-digest
+!
+interface Vlan10
+ ip ospf message-digest-key 1 md5 OspfMd5Key
+!
+line vty 0 4
+ password 7 060506324F41
+ login
+!
+ntp authentication-key 1 md5 NtpKey42 7
+wifi_psk=SuperSecretWifi
+api_token: ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD
+mysql -u root -pDbPass!23 -h db1
+ssh -p 2222 admin@10.0.0.5
+mkdir -p /var/log/very/long/path/that/is/not/a/secret/at/all/really
+end
