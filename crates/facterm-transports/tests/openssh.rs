@@ -75,9 +75,10 @@ fn start_sshd(extra: &str) -> Option<Sshd> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    // Wait for the port to open.
+    // Wait until sshd answers with its "SSH-" greeting (an open port alone
+    // is not enough on Linux CI: early connections can be reset).
     for _ in 0..50 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        if greets(port) {
             return Some(Sshd {
                 child,
                 port,
@@ -88,6 +89,16 @@ fn start_sshd(extra: &str) -> Option<Sshd> {
         std::thread::sleep(Duration::from_millis(100));
     }
     None
+}
+
+fn greets(port: u16) -> bool {
+    use std::io::Read;
+    let Ok(mut c) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
+        return false;
+    };
+    let _ = c.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut buf = [0u8; 4];
+    c.read_exact(&mut buf).is_ok() && &buf == b"SSH-"
 }
 
 fn me() -> String {
