@@ -7,6 +7,7 @@ pub mod input;
 pub mod known_hosts;
 pub mod layout;
 pub mod library;
+pub mod logging;
 pub mod profile;
 pub mod secrets;
 pub mod store;
