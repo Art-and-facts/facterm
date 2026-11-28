@@ -77,6 +77,8 @@ pub struct Form {
     pub proxy_user: String,
     pub proxy_password: SecretField,
     pub proxy_command: String,
+    /// Log to file: `None` follows the global setting.
+    pub log: Option<bool>,
 }
 
 impl Form {
@@ -112,6 +114,7 @@ impl Form {
             proxy_user: String::new(),
             proxy_password: SecretField::default(),
             proxy_command: String::new(),
+            log: None,
         }
     }
 
@@ -739,6 +742,13 @@ pub fn show(
                     }
                 });
             }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("Log to file");
+                ui.selectable_value(&mut form.log, None, "As in Settings");
+                ui.selectable_value(&mut form.log, Some(true), "Always");
+                ui.selectable_value(&mut form.log, Some(false), "Never");
+            });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label("Colour");

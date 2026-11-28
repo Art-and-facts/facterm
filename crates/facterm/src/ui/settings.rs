@@ -9,6 +9,7 @@ use facterm_core::secrets::StoreKind;
 pub enum Action {
     RemoveHost(String, u16),
     Import,
+    OpenLogFolder,
 }
 
 pub fn show(
@@ -43,6 +44,39 @@ pub fn show(
                 .on_hover_text(
                     "Off by default: a remote host could otherwise replace what you paste next.",
                 );
+            ui.add_space(8.0);
+            ui.heading("Session logs");
+            ui.checkbox(&mut s.log.enabled, "Log every session to a file")
+                .on_hover_text("Each session can override this in its settings (Always / Never).");
+            ui.horizontal(|ui| {
+                ui.label("Folder");
+                let mut folder = s.log.folder.clone().unwrap_or_default();
+                let hint = s.log.folder_path().to_string_lossy().into_owned();
+                if ui
+                    .add_sized([300.0, 22.0], egui::TextEdit::singleline(&mut folder).hint_text(hint))
+                    .changed()
+                {
+                    s.log.folder = Some(folder).filter(|f| !f.trim().is_empty());
+                }
+                if ui.button("Browse…").clicked()
+                    && let Some(d) = rfd::FileDialog::new().set_title("Folder for session logs").pick_folder()
+                {
+                    s.log.folder = Some(d.to_string_lossy().into_owned());
+                }
+                if ui.button("Open").clicked() {
+                    out.push(Action::OpenLogFolder);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("File name");
+                ui.add_sized([300.0, 22.0], egui::TextEdit::singleline(&mut s.log.template));
+            });
+            ui.label(
+                egui::RichText::new("{session}, {host}, {date} and {time} are replaced.")
+                    .color(t.muted_fg)
+                    .size(11.0),
+            );
+            ui.checkbox(&mut s.log.timestamps, "Start each line with the time (UTC)");
             ui.add_space(8.0);
             ui.heading("Saved passwords");
             let (text, color) = match store {

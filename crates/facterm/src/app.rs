@@ -234,6 +234,18 @@ pub fn input_targets(
     facterm_core::input::route(src, from, &panes, live, &ws.multiexec)
 }
 
+/// Show a folder in Finder / Explorer / the desktop's file manager.
+fn open_in_file_manager(dir: &std::path::Path) {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(program).arg(dir).spawn();
+}
+
 /// The local account name, used when quick connect has no `user@`.
 fn local_user() -> String {
     std::env::var("USER")
@@ -482,7 +494,32 @@ impl FactermApp {
             host_keys: self.known_hosts.clone(),
         };
         let transport = transport_for(&profile, &deps).unwrap_or_else(crate::session::failed);
-        self.sessions.start(pane, transport, size);
+        let log = self.settings.log.wants(&profile.id).then(|| {
+            let host = match &profile.kind {
+                facterm_core::profile::SessionKind::Ssh(s) => s.host.clone(),
+                facterm_core::profile::SessionKind::Telnet(t) => t.host.clone(),
+                facterm_core::profile::SessionKind::Serial(s) => s.port.clone().unwrap_or_default(),
+                _ => "local".into(),
+            };
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            crate::session::LogTarget {
+                path: self
+                    .settings
+                    .log
+                    .folder_path()
+                    .join(facterm_core::logging::file_name(
+                        &self.settings.log.template,
+                        &profile.name,
+                        &host,
+                        now,
+                    )),
+                timestamps: self.settings.log.timestamps,
+            }
+        });
+        self.sessions.start_logged(pane, transport, size, log);
     }
 
     pub fn new_tab(&mut self, profile: SessionProfile) {
@@ -918,6 +955,7 @@ impl FactermApp {
                         let pw = self.library.secret(&id, Secret::Password).is_some();
                         let pp = self.library.secret(&id, Secret::Passphrase).is_some();
                         let mut f = Form::from_profile(p, pw, pp);
+                        f.log = self.settings.log.sessions.get(&id).copied();
                         f.proxy_password.stored =
                             self.library.secret(&id, Secret::ProxyPassword).is_some();
                         if matches!(f.kind, crate::ui::session_dialog::FormKind::Serial) {
@@ -1142,6 +1180,14 @@ impl FactermApp {
                         form.passphrase.edit(),
                     ) {
                         self.note(e);
+                    }
+                    match form.log {
+                        Some(v) => {
+                            self.settings.log.sessions.insert(profile.id.clone(), v);
+                        }
+                        None => {
+                            self.settings.log.sessions.remove(&profile.id);
+                        }
                     }
                     let proxy_edit = if form.proxy_kind.is_some() {
                         form.proxy_password.edit()
@@ -2046,6 +2092,9 @@ impl eframe::App for FactermApp {
         }
 
         self.poll_transfers();
+        for n in self.sessions.take_notices() {
+            self.note(n);
+        }
         let mut frame_out = None;
         let mut explorer_actions: Option<(PaneId, Vec<explorer::Action>)> = None;
         let mut central = egui::Rect::NOTHING;
@@ -2215,6 +2264,11 @@ impl eframe::App for FactermApp {
                 match a {
                     crate::ui::settings::Action::RemoveHost(h, p) => self.known_hosts.remove(&h, p),
                     crate::ui::settings::Action::Import => self.import_from_electron(),
+                    crate::ui::settings::Action::OpenLogFolder => {
+                        let dir = self.settings.log.folder_path();
+                        let _ = std::fs::create_dir_all(&dir);
+                        open_in_file_manager(&dir);
+                    }
                 }
             }
         }
