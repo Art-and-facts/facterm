@@ -223,6 +223,17 @@ fn lan_ip() -> Option<std::net::IpAddr> {
         .filter(|ip| !ip.is_unspecified())
 }
 
+/// Which panes receive input typed (or pasted) in `from`, per MultiExec.
+pub fn input_targets(
+    ws: &Workspace,
+    src: facterm_core::input::Source,
+    from: PaneId,
+    live: &dyn Fn(PaneId) -> bool,
+) -> Vec<PaneId> {
+    let panes: Vec<PaneId> = ws.tabs.iter().flat_map(|t| t.root.leaves()).collect();
+    facterm_core::input::route(src, from, &panes, live, &ws.multiexec)
+}
+
 /// The local account name, used when quick connect has no `user@`.
 fn local_user() -> String {
     std::env::var("USER")
@@ -631,15 +642,32 @@ impl FactermApp {
         let Some(text) = self.read_clipboard() else {
             return;
         };
-        let Some(model) = self.sessions.model(pane) else {
-            return;
-        };
-        if !matches!(self.sessions.status(pane), PaneStatus::Connected) {
-            return;
+        let sessions = &self.sessions;
+        let live = |p: PaneId| matches!(sessions.status(p), PaneStatus::Connected);
+        let targets = input_targets(self.ws(), facterm_core::input::Source::Paste, pane, &live);
+        for p in targets {
+            // Each pane gets the paste encoded for its own mode (bracketed or not).
+            if let Some(model) = self.sessions.model(p) {
+                let mode = model.lock().mode();
+                self.sessions
+                    .input(p, facterm_term::keys::encode_paste(&text, mode));
+            }
         }
-        let mode = model.lock().mode();
-        self.sessions
-            .input(pane, facterm_term::keys::encode_paste(&text, mode));
+    }
+
+    /// Typed bytes from `from`, fanned out by MultiExec.
+    fn type_input(&mut self, from: PaneId, bytes: Vec<u8>) {
+        let sessions = &self.sessions;
+        let live = |p: PaneId| p == from || matches!(sessions.status(p), PaneStatus::Connected);
+        let targets = input_targets(
+            self.ws(),
+            facterm_core::input::Source::Keyboard,
+            from,
+            &live,
+        );
+        for p in targets {
+            self.sessions.input(p, bytes.clone());
+        }
     }
 
     fn open_find(&mut self, pane: PaneId) {
@@ -810,6 +838,10 @@ impl FactermApp {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.explorer = !tab.explorer;
                 }
+            }
+            ToggleMultiExec => {
+                let mx = &mut self.ws_mut().multiexec;
+                mx.on = !mx.on;
             }
         }
     }
@@ -1561,7 +1593,13 @@ impl FactermApp {
             }
             PaneEvent::Close(p) => self.close_pane(p),
             PaneEvent::Connect(p) => self.connect(p),
-            PaneEvent::Input(p, bytes) => self.sessions.input(p, bytes),
+            PaneEvent::Input(p, bytes) => self.type_input(p, bytes),
+            PaneEvent::ToggleMultiExclude(p) => {
+                let mx = &mut self.ws_mut().multiexec;
+                if !mx.excluded.remove(&p) {
+                    mx.excluded.insert(p);
+                }
+            }
             PaneEvent::Resize(p, s) => {
                 self.sizes.insert(p, s);
                 self.sessions.resize(p, s);
@@ -1870,6 +1908,7 @@ impl eframe::App for FactermApp {
             find_on: self.find.is_some(),
             sidebar_on: self.settings.sidebar,
             tftp_on: self.tftp.is_some(),
+            multiexec_on: self.ws().multiexec.on,
         };
         let mut tb_action = None;
         egui::Panel::top("toolbar")
@@ -1889,6 +1928,7 @@ impl eframe::App for FactermApp {
                 T::ToggleSidebar => self.run(&ctx, AppCommand::ToggleSidebar),
                 T::Quick(q) => self.quick_connect(q),
                 T::Tftp => self.tftp_open = !self.tftp_open,
+                T::MultiExec => self.run(&ctx, AppCommand::ToggleMultiExec),
                 T::Settings => self.settings_open = !self.settings_open,
             }
         }
@@ -1914,6 +1954,20 @@ impl eframe::App for FactermApp {
             font: self.settings.font_size,
             tabs: self.ws().tabs.len(),
             tftp_port: self.tftp.as_ref().map(|h| h.local_addr().port()),
+            multiexec: {
+                let sessions = &self.sessions;
+                let w = self.ws();
+                w.multiexec.on.then(|| {
+                    w.tabs
+                        .iter()
+                        .flat_map(|t| t.root.leaves())
+                        .filter(|p| {
+                            !w.multiexec.excluded.contains(p)
+                                && matches!(sessions.status(*p), PaneStatus::Connected)
+                        })
+                        .count()
+                })
+            },
         };
         egui::Panel::bottom("statusbar")
             .exact_size(statusbar::HEIGHT)
@@ -2080,6 +2134,7 @@ impl eframe::App for FactermApp {
                         self.settings.explorer_w = w;
                     }
                 }
+                let mx = Some(self.state.workspaces[ws_i].multiexec.clone()).filter(|m| m.on);
                 let list_owns_keys = self.sidebar_ui.has_focus()
                     || self.explorers.get(&focused_pane).is_some_and(|e| e.focused);
                 let opts = PaneOpts {
@@ -2087,6 +2142,7 @@ impl eframe::App for FactermApp {
                     grab_focus: grab,
                     find: find.as_ref().map(|(p, m, a)| (*p, m.as_slice(), *a)),
                     terminal_autofocus: !list_owns_keys,
+                    multiexec: mx.as_ref(),
                 };
                 let tab = &mut self.state.workspaces[ws_i].tabs[ti];
                 frame_out = Some(panes::show(ui, tab, &self.sessions, &opts, &t));
@@ -2200,5 +2256,59 @@ mod tests {
         assert_eq!(drop_zone(r, egui::pos2(50.0, 50.0)), DropZone::Center);
         assert_eq!(zone_preview(r, DropZone::Right).min.x, 50.0);
         assert_eq!(zone_preview(r, DropZone::Center), r);
+    }
+}
+
+#[cfg(test)]
+mod multiexec_tests {
+    use super::*;
+    use facterm_core::input::MultiExec;
+
+    fn ws(panes: &[u64], tabs: usize) -> Workspace {
+        let mut w = WorkspaceState::default().workspaces.remove(0);
+        for chunk in panes.chunks(panes.len().div_ceil(tabs)) {
+            let mut root = PaneNode::Leaf {
+                pane: PaneId(chunk[0]),
+                profile: SessionProfile::local_default(),
+            };
+            for p in &chunk[1..] {
+                let first = root.leaves()[0];
+                root.split(
+                    first,
+                    SplitDir::Row,
+                    PaneId(*p),
+                    SessionProfile::local_default(),
+                    false,
+                );
+            }
+            w.tabs.push(Tab {
+                id: chunk[0] + 100,
+                title: None,
+                root,
+                focused: PaneId(chunk[0]),
+                zoomed: None,
+                explorer: false,
+            });
+        }
+        w
+    }
+
+    #[test]
+    fn multiexec_spans_the_workspace_and_skips_dead_panes() {
+        let mut w = ws(&[1, 2, 3, 4], 2);
+        w.multiexec = MultiExec {
+            on: true,
+            excluded: [PaneId(4)].into_iter().collect(),
+        };
+        let live = |p: PaneId| p != PaneId(3);
+        assert_eq!(
+            input_targets(&w, facterm_core::input::Source::Paste, PaneId(1), &live),
+            vec![PaneId(1), PaneId(2)]
+        );
+        w.multiexec.on = false;
+        assert_eq!(
+            input_targets(&w, facterm_core::input::Source::Keyboard, PaneId(2), &live),
+            vec![PaneId(2)]
+        );
     }
 }

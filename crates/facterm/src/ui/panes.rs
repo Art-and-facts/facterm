@@ -31,6 +31,8 @@ pub enum PaneEvent {
     Bell(PaneId),
     RemoteClipboard(String),
     SendBreak(PaneId),
+    /// Click on a pane's MULTI chip.
+    ToggleMultiExclude(PaneId),
 }
 
 pub struct PaneOpts<'a> {
@@ -41,6 +43,8 @@ pub struct PaneOpts<'a> {
     pub find: Option<(PaneId, &'a [Match], Option<usize>)>,
     /// False while the sidebar or explorer list owns the keyboard.
     pub terminal_autofocus: bool,
+    /// MultiExec state while it is on.
+    pub multiexec: Option<&'a facterm_core::input::MultiExec>,
 }
 
 pub struct PaneFrame {
@@ -90,7 +94,7 @@ pub fn show(
         Some(z) => vec![(z, Rect01::FULL)],
         None => tab.root.rects(Rect01::FULL),
     };
-    let multi = layout.len() > 1;
+    let multi = layout.len() > 1 || opts.multiexec.is_some();
     let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
     let nothing_focused = ui.memory(|m| m.focused().is_none());
 
@@ -142,6 +146,42 @@ pub fn show(
                 FontId::new(9.5, FontFamily::Proportional),
                 theme::PANE_HEADER_INACTIVE_FG,
             );
+            if let Some(mx) = opts.multiexec {
+                let included = !mx.excluded.contains(&pane);
+                let (text, col) = if included {
+                    ("MULTI", theme::MULTIEXEC)
+                } else {
+                    ("excluded", theme::PANE_HEADER_INACTIVE_FG)
+                };
+                let chip = Rect::from_center_size(
+                    header.right_center() - vec2(56.0, 0.0),
+                    vec2(58.0, 14.0),
+                );
+                let cr = ui.interact(chip, pane_egui_id(pane).with("multi"), Sense::click());
+                ui.painter().rect_stroke(
+                    chip,
+                    3.0,
+                    egui::Stroke::new(1.0, col),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    chip.center(),
+                    Align2::CENTER_CENTER,
+                    text,
+                    FontId::new(9.5, FontFamily::Proportional),
+                    col,
+                );
+                if cr
+                    .on_hover_text(if included {
+                        "Typing here goes to every MULTI pane. Click to exclude this pane."
+                    } else {
+                        "Click to include this pane in MultiExec"
+                    })
+                    .clicked()
+                {
+                    events.push(PaneEvent::ToggleMultiExclude(pane));
+                }
+            }
             let x =
                 Rect::from_center_size(header.right_center() - vec2(10.0, 0.0), vec2(14.0, 14.0));
             let xr = ui.interact(x, pane_egui_id(pane).with("close"), Sense::click());
@@ -160,6 +200,17 @@ pub fn show(
 
         let term_rect = rect.shrink2(vec2(4.0, 2.0));
         rects.push((pane, term_rect));
+        if let Some(mx) = opts.multiexec
+            && !mx.excluded.contains(&pane)
+        {
+            let frame = to_px(area, *r01).shrink(1.0);
+            ui.painter().rect_stroke(
+                frame,
+                0.0,
+                egui::Stroke::new(2.0, theme::MULTIEXEC),
+                egui::StrokeKind::Inside,
+            );
+        }
 
         match sessions.model(pane) {
             Some(model) => {

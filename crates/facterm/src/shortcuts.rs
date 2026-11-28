@@ -31,6 +31,7 @@ pub enum AppCommand {
     Reconnect,
     ToggleSidebar,
     ToggleExplorer,
+    ToggleMultiExec,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +105,7 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
                 (Key::R, true) => Reconnect,
                 (Key::B, false) => ToggleSidebar,
                 (Key::E, false) => ToggleExplorer,
+                (Key::M, true) => ToggleMultiExec,
                 _ => return None,
             })
         }
@@ -139,6 +141,7 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
                 Key::R => Reconnect,
                 Key::S => ToggleSidebar,
                 Key::B => ToggleExplorer,
+                Key::M => ToggleMultiExec,
                 _ => return None,
             })
         }
@@ -171,6 +174,7 @@ pub fn label(cmd: AppCommand, os: Os) -> String {
         Reconnect => ("Cmd+Shift+R", "Ctrl+Shift+R"),
         ToggleSidebar => ("Cmd+B", "Ctrl+Shift+S"),
         ToggleExplorer => ("Cmd+E", "Ctrl+Shift+B"),
+        ToggleMultiExec => ("Cmd+Shift+M", "Ctrl+Shift+M"),
     };
     match os {
         Os::Mac => mac.to_string(),
@@ -317,6 +321,23 @@ mod tests {
         // Split down keeps Ctrl+Shift+E.
         assert_eq!(oth(Key::E, cs), Some(SplitDown));
         assert_eq!(label(ToggleSidebar, Os::Other), "Ctrl+Shift+S");
+    }
+
+    #[test]
+    fn toggle_multiexec_shortcut_per_os() {
+        assert_eq!(
+            mac(Key::M, plus(cmd(), Modifiers::SHIFT)),
+            Some(AppCommand::ToggleMultiExec)
+        );
+        assert_eq!(
+            mac(Key::M, cmd()),
+            None,
+            "Cmd+M stays the macOS minimise key"
+        );
+        assert_eq!(
+            oth(Key::M, plus(ctrl(), Modifiers::SHIFT)),
+            Some(AppCommand::ToggleMultiExec)
+        );
     }
 
     #[test]

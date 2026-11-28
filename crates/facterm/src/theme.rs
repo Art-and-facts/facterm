@@ -69,6 +69,9 @@ pub enum ThemePref {
 }
 
 /// Whether the effective theme is dark. `os_dark = None` (unknown) counts as dark.
+/// Frame and chip colour of panes included in MultiExec.
+pub const MULTIEXEC: egui::Color32 = egui::Color32::from_rgb(0xe0, 0x8a, 0x2e);
+
 pub fn resolve(pref: ThemePref, os_dark: Option<bool>) -> bool {
     match pref {
         ThemePref::System => os_dark.unwrap_or(true),

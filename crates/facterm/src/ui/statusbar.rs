@@ -14,6 +14,8 @@ pub struct Info<'a> {
     pub font: f32,
     pub tabs: usize,
     pub tftp_port: Option<u16>,
+    /// Live panes receiving MultiExec input, while it is on.
+    pub multiexec: Option<usize>,
 }
 
 /// `[user@]host:port` for SSH, `localhost` for local shells.
@@ -127,6 +129,12 @@ pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) {
     right(format!("{}px", info.font as u32), t.muted_fg);
     if let Some((c, r)) = info.size {
         right(format!("{c}×{r}"), t.muted_fg);
+    }
+    if let Some(n) = info.multiexec {
+        right(
+            format!("MultiExec · {n} pane{}", if n == 1 { "" } else { "s" }),
+            crate::theme::MULTIEXEC,
+        );
     }
     if let Some(port) = info.tftp_port {
         right(format!("TFTP :{port}"), t.success);
