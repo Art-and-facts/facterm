@@ -183,6 +183,11 @@ impl Transport for LocalTransport {
         }
 
         let _ = ev.send(Event::State(ConnState::Connected)).await;
+        let _ = ev
+            .send(Event::Files(facterm_core::files::Files(
+                std::sync::Arc::new(crate::localfs::LocalFs::new()),
+            )))
+            .await;
 
         let mut child_exited = false;
         loop {

@@ -17,6 +17,7 @@ fn sample_state() -> WorkspaceState {
             },
             focused: pane,
             zoomed: None,
+            explorer: false,
         });
     }
     s
@@ -120,6 +121,7 @@ fn tab_with(pane: u64, tab_id: u64) -> Tab {
         },
         focused: PaneId(pane),
         zoomed: None,
+        explorer: false,
     }
 }
 

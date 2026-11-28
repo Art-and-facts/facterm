@@ -25,6 +25,9 @@ pub struct Tab {
     pub focused: PaneId,
     #[serde(default)]
     pub zoomed: Option<PaneId>,
+    /// File explorer column shown for this tab.
+    #[serde(default)]
+    pub explorer: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -29,6 +29,7 @@ pub enum PaneEvent {
     Clear(PaneId),
     Find(PaneId),
     Bell(PaneId),
+    RemoteClipboard(String),
 }
 
 pub struct PaneOpts<'a> {
@@ -181,6 +182,9 @@ pub fn show(
                 }
                 if let Some(s) = out.resized {
                     events.push(PaneEvent::Resize(pane, s));
+                }
+                if let Some(text) = out.clipboard {
+                    events.push(PaneEvent::RemoteClipboard(text));
                 }
                 if out.bell {
                     events.push(PaneEvent::Bell(pane));

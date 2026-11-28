@@ -1,5 +1,7 @@
 //! Top-level application state and frame layout.
 
+use crate::connect::{ConnectDeps, KnownHostsFile, transport_for};
+use crate::library::{LibraryState, import_summary};
 use crate::persist::Debounce;
 use crate::session::{PaneStatus, SessionRuntime};
 use crate::settings::{FONT_DEFAULT, FONT_MAX, FONT_MIN, Settings};
@@ -16,6 +18,7 @@ use facterm_core::workspace::{Tab, Workspace, WorkspaceState};
 use facterm_term::model::Match;
 use facterm_term::view;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// File name (without .json) of the saved workspaces and layout.
 const WORKSPACES_FILE: &str = "workspaces";
@@ -32,6 +35,8 @@ struct FindState {
 pub struct FactermApp {
     _rt: tokio::runtime::Runtime,
     sessions: SessionRuntime,
+    pub(crate) library: LibraryState,
+    known_hosts: Arc<KnownHostsFile>,
     pub(crate) state: WorkspaceState,
     store: Store,
     pub(crate) settings: Settings,
@@ -97,6 +102,49 @@ impl FactermApp {
         };
         state.repair();
         notices.extend(notice);
+
+        // Secrets: the OS keychain, except for throwaway data folders (tests,
+        // smoke runs), which use an encrypted file there.
+        let (secrets, secret_notice) = if std::env::var_os("FACTERM_DATA_DIR").is_some() {
+            facterm_core::secrets::open_store(store.dir(), false)
+        } else {
+            facterm_core::secrets::open_store(
+                store.dir(),
+                facterm_core::secrets::keychain_available(),
+            )
+        };
+        notices.extend(secret_notice);
+        let (mut library, lib_notice) =
+            LibraryState::load(Store::new(store.dir().to_path_buf()), secrets);
+        notices.extend(lib_notice);
+        let (known_hosts, kh_notice) = KnownHostsFile::load(Store::new(store.dir().to_path_buf()));
+        notices.extend(kh_notice);
+        let mut settings = settings;
+        if library.first_run {
+            if let Some(dir) = facterm_core::import::netpet::netpet_dir()
+                .filter(|d| d.join(facterm_core::import::netpet::FILE_NAME).is_file())
+            {
+                let mut kh = known_hosts.hosts.lock();
+                match library.import_netpet(&dir, &mut kh) {
+                    Ok(r) => {
+                        if let Some(ai) = r.ai.clone() {
+                            settings.ai = Some(crate::settings::AiPrefs {
+                                provider: ai.provider,
+                                model: ai.model,
+                                base_url: ai.base_url,
+                            });
+                        }
+                        notices.push(import_summary(&r));
+                    }
+                    Err(e) => notices.push(format!(
+                        "Your sessions from the previous facterm (Electron) app could not be imported: {e}"
+                    )),
+                }
+            } else {
+                let _ = library.save();
+            }
+            known_hosts.save();
+        }
         let notice = (!notices.is_empty()).then(|| notices.join(" "));
         let layout_json = serde_json::to_string(&state).unwrap_or_default();
         let tokens = theme::tokens(theme::resolve(settings.theme, theme::os_dark(&cc.egui_ctx)));
@@ -111,6 +159,8 @@ impl FactermApp {
         let mut app = FactermApp {
             _rt: rt,
             sessions,
+            library,
+            known_hosts: Arc::new(known_hosts),
             state,
             store,
             saved_settings: settings.clone(),
@@ -179,13 +229,22 @@ impl FactermApp {
             .get(&pane)
             .copied()
             .unwrap_or_else(|| self.size_hint());
-        self.sessions.start(pane, profile, size);
+        // Connect with the saved session as it is now, not the pane's snapshot.
+        let profile = self.library.resolve(profile);
+        let deps = ConnectDeps {
+            library: &self.library.lib,
+            secrets: self.library.secrets.as_ref(),
+            host_keys: self.known_hosts.clone(),
+        };
+        let transport = transport_for(&profile, &deps).unwrap_or_else(crate::session::failed);
+        self.sessions.start(pane, transport, size);
     }
 
     pub fn new_tab(&mut self, profile: SessionProfile) {
         let pane = PaneId(self.state.alloc_id());
         let id = self.state.alloc_id();
         self.start(pane, &profile);
+        let explorer = matches!(profile.kind, facterm_core::profile::SessionKind::Ssh(_));
         let ws = self.ws_mut();
         ws.tabs.push(Tab {
             id,
@@ -193,6 +252,7 @@ impl FactermApp {
             root: PaneNode::Leaf { pane, profile },
             focused: pane,
             zoomed: None,
+            explorer,
         });
         ws.active_tab = ws.tabs.len() - 1;
         self.grab_focus = Some(pane);
@@ -530,6 +590,14 @@ impl FactermApp {
             }
             PaneEvent::Find(p) => self.open_find(p),
             PaneEvent::Bell(_) => {}
+            PaneEvent::RemoteClipboard(text) => {
+                if let Some(t) = crate::settings::clipboard_from_remote(
+                    self.settings.osc52_clipboard,
+                    Some(text),
+                ) {
+                    ctx.copy_text(t);
+                }
+            }
         }
     }
 

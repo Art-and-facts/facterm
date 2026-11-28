@@ -54,6 +54,8 @@ fn garbage_is_error() {
 fn import_maps_profiles_and_folders() {
     let (lib, _, _, r) = imported();
     assert_eq!(r.added, 5);
+    // Local profiles carry port 0 in the Electron app: not a problem.
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert_eq!(lib.folders, vec!["Lab", "Lab/Core", "Simulated Lab"]);
 
     let core = lib.get("a1").unwrap();

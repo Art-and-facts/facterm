@@ -94,7 +94,10 @@ pub fn import(
             continue;
         }
 
+        let ty = s("type");
         let port = match obj.get("port") {
+            // Only SSH sessions use the port (local ones carry 0).
+            _ if ty == "local" || ty == "sim" => 22,
             None | Some(Value::Null) => 22,
             Some(n) => match n.as_u64().filter(|&n| (1..=65535).contains(&n)) {
                 Some(n) => n as u16,
@@ -105,7 +108,7 @@ pub fn import(
                 }
             },
         };
-        let kind = match s("type").as_str() {
+        let kind = match ty.as_str() {
             "local" => SessionKind::Local { shell: None },
             "sim" => SessionKind::Sim {
                 flavor: if s("flavor") == "cisco" {
