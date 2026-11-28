@@ -29,6 +29,28 @@ pub struct Settings {
     pub highlight: bool,
     pub highlight_scheme: facterm_core::highlight::Scheme,
     pub highlight_rules: Vec<facterm_core::highlight::Rule>,
+    pub agent: AgentPrefs,
+}
+
+/// The MCP agent connector.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentPrefs {
+    /// Off until the user turns it on.
+    pub enabled: bool,
+    /// `None` = 39127 (or any free port when taken).
+    pub port: Option<u16>,
+    pub approval_timeout_secs: u32,
+}
+
+impl Default for AgentPrefs {
+    fn default() -> Self {
+        AgentPrefs {
+            enabled: false,
+            port: None,
+            approval_timeout_secs: 300,
+        }
+    }
 }
 
 /// Session logging. Per-session choices override `enabled`.
@@ -149,6 +171,7 @@ impl Default for Settings {
             highlight: true,
             highlight_scheme: facterm_core::highlight::Scheme::Network,
             highlight_rules: Vec::new(),
+            agent: AgentPrefs::default(),
         }
     }
 }

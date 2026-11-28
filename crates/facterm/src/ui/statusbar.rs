@@ -16,6 +16,14 @@ pub struct Info<'a> {
     pub tftp_port: Option<u16>,
     /// Live panes receiving MultiExec input, while it is on.
     pub multiexec: Option<usize>,
+    /// Agent connector running: (connected agents unknown) pending requests.
+    pub agents: Option<usize>,
+}
+
+pub enum StatusAction {
+    AgentQueue,
+    AgentActivity,
+    DisconnectAgents,
 }
 
 /// `[user@]host:port` for SSH, `localhost` for local shells.
@@ -70,7 +78,8 @@ pub fn status_word(s: &PaneStatus) -> &'static str {
     }
 }
 
-pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) {
+pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) -> Option<StatusAction> {
+    let mut action = None;
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
     let p = ui.painter();
     p.rect_filled(bar, 0.0, t.chrome);
@@ -130,6 +139,57 @@ pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) {
     if let Some((c, r)) = info.size {
         right(format!("{c}×{r}"), t.muted_fg);
     }
+    let mut hits: Vec<(egui::Rect, StatusAction, &str)> = Vec::new();
+    if let Some(pending) = info.agents {
+        let r = p.text(
+            egui::pos2(rx, y),
+            Align2::RIGHT_CENTER,
+            "Disconnect agents",
+            mono.clone(),
+            t.destructive,
+        );
+        hits.push((
+            r,
+            StatusAction::DisconnectAgents,
+            "Stop the agent connector and deny waiting requests",
+        ));
+        rx = r.left() - 10.0;
+        let (text, color) = if pending > 0 {
+            (
+                format!(
+                    "● {pending} agent request{}",
+                    if pending == 1 { "" } else { "s" }
+                ),
+                t.warning,
+            )
+        } else {
+            ("Agents on".to_string(), t.success)
+        };
+        let r = p.text(
+            egui::pos2(rx, y),
+            Align2::RIGHT_CENTER,
+            text,
+            mono.clone(),
+            color,
+        );
+        let what = if pending > 0 {
+            StatusAction::AgentQueue
+        } else {
+            StatusAction::AgentActivity
+        };
+        hits.push((r, what, "Agent requests and activity"));
+        rx = r.left() - 14.0;
+    }
+    let mut right = |text: String, color: egui::Color32| {
+        let r = p.text(
+            egui::pos2(rx, y),
+            Align2::RIGHT_CENTER,
+            text,
+            mono.clone(),
+            color,
+        );
+        rx = r.left() - 14.0;
+    };
     if let Some(n) = info.multiexec {
         right(
             format!("MultiExec · {n} pane{}", if n == 1 { "" } else { "s" }),
@@ -149,6 +209,17 @@ pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) {
             t.primary,
         );
     }
+    for (r, what, tip) in hits {
+        let resp = ui.interact(
+            r.expand(3.0),
+            ui.scope_id().with(("status-agent", tip)),
+            Sense::click(),
+        );
+        if resp.on_hover_text(tip).clicked() {
+            action = Some(what);
+        }
+    }
+    action
 }
 
 #[cfg(test)]

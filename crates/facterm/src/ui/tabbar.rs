@@ -10,6 +10,8 @@ pub enum TabBarAction {
     /// A sidebar session dropped on the strip.
     DropSession(String),
     SwitchWorkspace(usize),
+    AgentAccess(facterm_core::workspace::AgentAccess),
+    ToggleAgentRaw,
     Duplicate(usize),
     Reconnect(usize),
     CloseOthers(usize),
@@ -41,12 +43,14 @@ pub struct TabInfo {
 pub const HEIGHT: f32 = 32.0;
 const MAX_TAB_W: f32 = 260.0;
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     tabs: &[TabInfo],
     active: usize,
     workspaces: &[String],
     active_ws: usize,
+    agent: (facterm_core::workspace::AgentAccess, bool),
     t: &Tokens,
     _os: crate::shortcuts::Os,
 ) -> Option<TabBarAction> {
@@ -111,6 +115,45 @@ pub fn show(
         if ui.button("Rename…").clicked() {
             action = Some(TabBarAction::RenameWorkspace);
         }
+        ui.menu_button("Agent access", |ui| {
+            use facterm_core::workspace::AgentAccess as A;
+            for (l, label, tip) in [
+                (A::Off, "Off", "Agents cannot see this workspace"),
+                (
+                    A::ReadOnly,
+                    "Read-only",
+                    "Agents can list panes and read output",
+                ),
+                (
+                    A::Approve,
+                    "Approve each command",
+                    "Agents ask; you Allow or Deny in the pane",
+                ),
+                (
+                    A::Full,
+                    "Full control",
+                    "Agents type without asking (logged)",
+                ),
+            ] {
+                if ui
+                    .selectable_label(agent.0 == l, label)
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    action = Some(TabBarAction::AgentAccess(l));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            let mut raw = agent.1;
+            if ui
+                .checkbox(&mut raw, "Send raw output to agents")
+                .on_hover_text("Off: agents read output redacted like the AI panel (IPs, secrets)")
+                .clicked()
+            {
+                action = Some(TabBarAction::ToggleAgentRaw);
+            }
+        });
         if ui
             .button(egui::RichText::new("Close workspace…").color(t.destructive))
             .clicked()

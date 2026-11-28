@@ -18,6 +18,7 @@ egui.workspace = true
 facterm-core.workspace = true
 facterm-transports.workspace = true
 facterm-mcp.workspace = true
+rand.workspace = true
 facterm-tftp.workspace = true
 facterm-term.workspace = true
 tokio.workspace = true

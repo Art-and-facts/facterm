@@ -9,15 +9,19 @@ use facterm_core::secrets::StoreKind;
 pub enum Action {
     RemoveHost(String, u16),
     Import,
+    Agent(crate::ui::agent::SettingsAction),
     OpenLogFolder,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ctx: &egui::Context,
     open: &mut bool,
     s: &mut Settings,
     store: StoreKind,
     hosts: &[HostEntry],
+    agent: &crate::ui::agent::SettingsView,
+    show_token: &mut bool,
     t: &Tokens,
 ) -> Vec<Action> {
     let mut out = Vec::new();
@@ -171,6 +175,10 @@ pub fn show(
                         }
                     });
                 });
+            }
+            ui.add_space(8.0);
+            for a in crate::ui::agent::settings_section(ui, &mut s.agent, agent, show_token, t) {
+                out.push(Action::Agent(a));
             }
             ui.add_space(8.0);
             ui.heading("Import");
