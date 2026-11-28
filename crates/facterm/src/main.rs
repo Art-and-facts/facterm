@@ -14,7 +14,20 @@ mod smoke;
 mod theme;
 mod ui;
 
+/// The app's data folder (`FACTERM_DATA_DIR` overrides it).
+pub fn data_dir() -> std::path::PathBuf {
+    std::env::var_os("FACTERM_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(facterm_core::store::Store::default_dir)
+}
+
 fn main() -> eframe::Result<()> {
+    // `facterm mcp`: the stdio MCP server that forwards to the running app.
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        let ep = facterm_mcp::shim::Endpoint::load(&data_dir());
+        let code = facterm_mcp::shim::run(std::io::stdin().lock(), std::io::stdout(), ep);
+        std::process::exit(code);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("facterm")
