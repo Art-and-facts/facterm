@@ -636,18 +636,29 @@ impl SshTransport {
             .chain(std::iter::once((&self.cfg.target, false)))
             .collect();
         for (t, is_jump) in chain {
-            let prefix = if is_jump {
-                format!("jump host {} ({}): ", t.name, hostport(&t.host, t.port))
+            let (err_prefix, prompt_prefix) = if is_jump {
+                let who = format!("jump host {} ({})", t.name, hostport(&t.host, t.port));
+                (format!("{who}: "), format!("[{who}] "))
             } else {
-                String::new()
+                (String::new(), String::new())
             };
-            let (mut hop, state) = self.connect_hop(io, t, hops.last(), &prefix).await?;
-            self.authenticate(io, t, &mut hop.handle, &prefix).await?;
+            let (mut hop, state) = self.connect_hop(io, t, hops.last(), &err_prefix).await?;
+            // Prompts and notes carry "[jump host …] "; a failure is reported
+            // once, with the "jump host …: " prefix.
+            self.authenticate(io, t, &mut hop.handle, &prompt_prefix)
+                .await
+                .map_err(|f| match f {
+                    Fail::Msg(m) => Fail::Msg(format!(
+                        "{err_prefix}{}",
+                        m.strip_prefix(prompt_prefix.as_str()).unwrap_or(&m)
+                    )),
+                    other => other,
+                })?;
             let pending = state.lock().pending.take();
             if let Some((alg, fp)) = pending {
                 self.host_keys.trust(&t.host, t.port, &alg, &fp);
                 io.out(format!(
-                    "\x1b[33m{prefix}New host key trusted on first use: {fp}\x1b[0m\r\n"
+                    "\x1b[33m{prompt_prefix}New host key trusted on first use: {fp}\x1b[0m\r\n"
                 ))
                 .await;
             }
