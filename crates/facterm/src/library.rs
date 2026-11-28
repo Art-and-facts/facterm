@@ -119,6 +119,43 @@ impl LibraryState {
         saved.and(secrets)
     }
 
+    /// On a fresh install with nothing imported, add the sample simulated
+    /// devices (baseline §1.5) to a "Simulated Lab" folder and save.
+    /// Returns whether it did.
+    pub fn seed_if_fresh(&mut self) -> bool {
+        if !self.first_run || !self.lib.profiles.is_empty() {
+            return false;
+        }
+        use facterm_core::profile::{SessionKind, SimFlavor, TagColor};
+        const FOLDER: &str = "Simulated Lab";
+        self.lib.create_folder(FOLDER);
+        for (name, host, flavor) in [
+            ("web-01", "10.20.0.11", SimFlavor::Linux),
+            ("db-01", "10.20.0.21", SimFlavor::Linux),
+            ("core-sw-01", "10.20.0.2", SimFlavor::Cisco),
+            ("edge-rtr-01", "10.20.0.1", SimFlavor::Cisco),
+        ] {
+            self.lib.upsert(SessionProfile {
+                id: facterm_core::library::new_id(),
+                name: name.into(),
+                folder: FOLDER.into(),
+                color: Some(TagColor::Amber),
+                kind: SessionKind::Sim {
+                    flavor,
+                    host: host.into(),
+                    username: if flavor == SimFlavor::Linux {
+                        "admin"
+                    } else {
+                        "netops"
+                    }
+                    .into(),
+                },
+            });
+        }
+        let _ = self.save();
+        true
+    }
+
     /// Names of saved sessions that hop through `id`.
     pub fn jump_dependents(&self, id: &str) -> Vec<String> {
         let mut v: Vec<String> = self
@@ -386,6 +423,24 @@ mod tests {
             "sessions.json now exists, so no second import"
         );
         assert_eq!(s2.lib.profiles.len(), 5);
+    }
+
+    #[test]
+    fn seed_only_on_fresh_install() {
+        let data = tempfile::tempdir().unwrap();
+        let mut s = state(data.path(), Arc::new(MemoryStore::default()));
+        assert!(s.seed_if_fresh());
+        assert_eq!(s.lib.profiles.len(), 4);
+        assert!(s.lib.profiles.iter().all(|p| p.folder == "Simulated Lab"));
+        assert!(s.lib.folders.contains(&"Simulated Lab".to_string()));
+        let mut again = state(data.path(), Arc::new(MemoryStore::default()));
+        assert!(!again.seed_if_fresh(), "sessions.json exists now");
+        assert_eq!(again.lib.profiles.len(), 4);
+        // Fresh but something was imported: no samples.
+        let other = tempfile::tempdir().unwrap();
+        let mut imported = state(other.path(), Arc::new(MemoryStore::default()));
+        imported.lib.upsert(ssh("a", &[]));
+        assert!(!imported.seed_if_fresh());
     }
 
     #[test]

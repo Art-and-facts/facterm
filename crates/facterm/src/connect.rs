@@ -8,8 +8,10 @@ use facterm_core::secrets::{Secret, SecretStore, secret_key};
 use facterm_core::store::{LoadOutcome, Store};
 use facterm_core::transport::Transport;
 use facterm_transports::local::LocalTransport;
+use facterm_transports::sim::{SharedVfs, SimTransport, cisco::CiscoCli, linux::LinuxShell};
 use facterm_transports::ssh::{HostKeys, SshConfig, SshTarget, SshTransport};
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -78,6 +80,22 @@ pub struct ConnectDeps<'a> {
     pub library: &'a Library,
     pub secrets: &'a dyn SecretStore,
     pub host_keys: Arc<dyn HostKeys>,
+    pub sims: &'a SimStore,
+}
+
+/// One simulated filesystem per profile id, kept for the app's lifetime so
+/// a reconnect finds the files where they were left (§10.16).
+#[derive(Clone, Default)]
+pub struct SimStore(Arc<Mutex<HashMap<String, SharedVfs>>>);
+
+impl SimStore {
+    pub fn vfs_for(&self, profile_id: &str, name: &str, host: &str, user: &str) -> SharedVfs {
+        self.0
+            .lock()
+            .entry(profile_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(LinuxShell::seed(name, host, user))))
+            .clone()
+    }
 }
 
 fn target(p: &SessionProfile, s: &SshProfile, secrets: &dyn SecretStore) -> SshTarget {
@@ -117,8 +135,19 @@ pub fn proxy_target(
 pub fn transport_for(p: &SessionProfile, d: &ConnectDeps) -> Result<Box<dyn Transport>, String> {
     match &p.kind {
         SessionKind::Local { shell } => Ok(Box::new(LocalTransport::new(shell.clone()))),
-        SessionKind::Sim { .. } => {
-            Err("Simulated sessions are not available in this version yet.".into())
+        SessionKind::Sim {
+            flavor,
+            host,
+            username,
+        } => {
+            let interp: Box<dyn facterm_transports::sim::Interpreter> = match flavor {
+                facterm_core::profile::SimFlavor::Linux => {
+                    let vfs = d.sims.vfs_for(&p.id, &p.name, host, username);
+                    Box::new(LinuxShell::new(&p.name, host, username, vfs))
+                }
+                facterm_core::profile::SimFlavor::Cisco => Box::new(CiscoCli::new(&p.name, host)),
+            };
+            Ok(Box::new(SimTransport::new(interp, username)))
         }
         SessionKind::Telnet(t) => {
             if t.host.trim().is_empty() {
@@ -192,10 +221,12 @@ mod tests {
 
     fn deps<'a>(lib: &'a Library, secrets: &'a MemoryStore) -> ConnectDeps<'a> {
         let dir = std::env::temp_dir();
+        static SIMS: std::sync::OnceLock<SimStore> = std::sync::OnceLock::new();
         ConnectDeps {
             library: lib,
             secrets,
             host_keys: Arc::new(KnownHostsFile::load(Store::new(dir)).0),
+            sims: SIMS.get_or_init(SimStore::default),
         }
     }
 
@@ -241,21 +272,37 @@ mod tests {
     }
 
     #[test]
-    fn transport_for_sim_is_clear_error() {
+    fn transport_for_sims() {
         let lib = Library::default();
         let m = MemoryStore::default();
-        let p = SessionProfile {
-            id: "s".into(),
-            name: "s".into(),
-            folder: String::new(),
-            color: None,
-            kind: SessionKind::Sim {
-                flavor: SimFlavor::Cisco,
-                host: String::new(),
-                username: String::new(),
-            },
-        };
-        assert!(err(transport_for(&p, &deps(&lib, &m))).contains("not available"));
+        for flavor in [SimFlavor::Cisco, SimFlavor::Linux] {
+            let p = SessionProfile {
+                id: "s".into(),
+                name: "s".into(),
+                folder: String::new(),
+                color: None,
+                kind: SessionKind::Sim {
+                    flavor,
+                    host: String::new(),
+                    username: String::new(),
+                },
+            };
+            assert!(transport_for(&p, &deps(&lib, &m)).is_ok());
+        }
+    }
+
+    #[test]
+    fn vfs_survives_reconnect() {
+        let sims = SimStore::default();
+        let a = sims.vfs_for("p1", "web-01", "10.20.0.11", "admin");
+        a.lock()
+            .write("/tmp/left-here", b"x", "admin", 0o644, false)
+            .unwrap();
+        let b = sims.vfs_for("p1", "web-01", "10.20.0.11", "admin");
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(b.lock().read("/tmp/left-here").unwrap(), b"x");
+        let other = sims.vfs_for("p2", "web-01", "10.20.0.11", "admin");
+        assert!(other.lock().read("/tmp/left-here").is_err(), "per profile");
     }
 
     #[test]

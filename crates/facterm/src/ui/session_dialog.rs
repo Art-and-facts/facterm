@@ -6,7 +6,7 @@ use crate::theme::Tokens;
 use facterm_core::library::{Library, normalize_folder};
 use facterm_core::profile::{
     Flow, Newline, Parity, ProxyConfig, ProxyKind, SerialProfile, SessionKind, SessionProfile,
-    SshAuth, SshProfile, TagColor, TelnetProfile,
+    SimFlavor, SshAuth, SshProfile, TagColor, TelnetProfile,
 };
 use facterm_core::secrets::StoreKind;
 
@@ -16,6 +16,7 @@ pub enum FormKind {
     Telnet,
     Serial,
     Local,
+    Sim,
 }
 
 pub const BAUDS: [u32; 11] = [
@@ -62,8 +63,7 @@ pub struct Form {
     pub color: Option<TagColor>,
     pub shell: String,
     pub error: Option<&'static str>,
-    /// Kept as is for simulated sessions (not editable until they arrive).
-    pub sim: Option<SessionKind>,
+    pub sim_flavor: SimFlavor,
     pub telnet_port: String,
     pub newline: Newline,
     pub telnet_keepalive: String,
@@ -101,7 +101,7 @@ impl Form {
             color: None,
             shell: String::new(),
             error: None,
-            sim: None,
+            sim_flavor: SimFlavor::Linux,
             telnet_port: "23".into(),
             newline: Newline::CrLf,
             telnet_keepalive: "60".into(),
@@ -153,10 +153,15 @@ impl Form {
                 f.kind = FormKind::Local;
                 f.shell = shell.clone().unwrap_or_default();
             }
-            SessionKind::Sim { host, username, .. } => {
+            SessionKind::Sim {
+                flavor,
+                host,
+                username,
+            } => {
+                f.kind = FormKind::Sim;
+                f.sim_flavor = *flavor;
                 f.host = host.clone();
                 f.username = username.clone();
-                f.sim = Some(p.kind.clone());
             }
         }
         f.password.stored = has_password;
@@ -203,7 +208,7 @@ impl Form {
         if self.name.trim().is_empty() {
             return Err("Name is required.");
         }
-        if self.kind == FormKind::Ssh && self.sim.is_none() {
+        if self.kind == FormKind::Ssh {
             if self.host.trim().is_empty() {
                 return Err("Host is required.");
             }
@@ -226,7 +231,7 @@ impl Form {
             }
             self.validate_proxy()?;
         }
-        if self.kind == FormKind::Telnet && self.sim.is_none() {
+        if self.kind == FormKind::Telnet {
             if self.host.trim().is_empty() {
                 return Err("Host is required.");
             }
@@ -238,7 +243,7 @@ impl Form {
             }
             self.validate_proxy()?;
         }
-        if self.kind == FormKind::Serial && self.sim.is_none() {
+        if self.kind == FormKind::Serial {
             if !matches!(self.serial_baud.trim().parse::<u32>(), Ok(b) if b > 0) {
                 return Err("Speed must be a number of bits per second.");
             }
@@ -256,9 +261,13 @@ impl Form {
 
     /// The profile to save. Call [`Form::validate`] first.
     pub fn to_profile(&self, id: String) -> SessionProfile {
-        let kind = match (&self.sim, self.kind) {
-            (Some(sim), _) => sim.clone(),
-            (None, kind) => match kind {
+        let kind = {
+            match self.kind {
+                FormKind::Sim => SessionKind::Sim {
+                    flavor: self.sim_flavor,
+                    host: self.host.trim().to_string(),
+                    username: self.username.trim().to_string(),
+                },
                 FormKind::Ssh => SessionKind::Ssh(SshProfile {
                     host: self.host.trim().to_string(),
                     port: self.port.trim().parse().unwrap_or(22),
@@ -285,7 +294,7 @@ impl Form {
                 FormKind::Local => SessionKind::Local {
                     shell: Some(self.shell.trim().to_string()).filter(|s| !s.is_empty()),
                 },
-            },
+            }
         };
         SessionProfile {
             id,
@@ -374,16 +383,7 @@ pub fn show(
             ui.set_width(460.0);
             ui.heading(title);
             ui.add_space(6.0);
-            if form.sim.is_some() {
-                ui.label(
-                    egui::RichText::new(
-                        "SIMULATED · This imported device runs inside facterm in a later version. You can rename it, move it or change its colour now.",
-                    )
-                    .color(t.warning)
-                    .size(11.0),
-                );
-            }
-            ui.add_enabled_ui(form.sim.is_none(), |ui| {
+            ui.scope(|ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut form.kind, FormKind::Ssh, "SSH");
                 ui.selectable_value(&mut form.kind, FormKind::Telnet, "Telnet");
@@ -398,8 +398,7 @@ pub fn show(
                         .collect();
                 }
                 ui.selectable_value(&mut form.kind, FormKind::Local, "Local shell");
-                ui.add_enabled(false, egui::Button::selectable(false, "Simulated"))
-                    .on_disabled_hover_text("Arrives in a later version");
+                ui.selectable_value(&mut form.kind, FormKind::Sim, "Simulated");
             });
             ui.label(
                 egui::RichText::new(match form.kind {
@@ -407,8 +406,9 @@ pub fn show(
                     FormKind::Telnet => "REAL · A Telnet connection (unencrypted).",
                     FormKind::Serial => "REAL · A serial console (USB or built-in port).",
                     FormKind::Local => "REAL · A shell on this computer.",
+                    FormKind::Sim => "SIMULATED · A practice device inside facterm. Nothing is sent over the network.",
                 })
-                .color(t.muted_fg)
+                .color(if form.kind == FormKind::Sim { t.warning } else { t.muted_fg })
                 .size(11.0),
             );
             });
@@ -435,7 +435,30 @@ pub fn show(
                     );
                     ui.end_row();
                     match form.kind {
-                        _ if form.sim.is_some() => {}
+                        FormKind::Sim => {
+                            ui.label("Device");
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut form.sim_flavor, SimFlavor::Linux, "Linux server");
+                                ui.selectable_value(&mut form.sim_flavor, SimFlavor::Cisco, "Cisco IOS");
+                            });
+                            ui.end_row();
+                            ui.label("Address");
+                            ui.add_sized(
+                                [320.0, 24.0],
+                                egui::TextEdit::singleline(&mut form.host)
+                                    .hint_text("10.20.0.11 (shown inside the device)")
+                                    .font(egui::TextStyle::Monospace),
+                            );
+                            ui.end_row();
+                            if form.sim_flavor == SimFlavor::Linux {
+                                ui.label("Username");
+                                ui.add_sized(
+                                    [320.0, 24.0],
+                                    egui::TextEdit::singleline(&mut form.username).hint_text("admin"),
+                                );
+                                ui.end_row();
+                            }
+                        }
                         FormKind::Ssh => {
                             ui.label("Host");
                             ui.horizontal(|ui| {
@@ -590,7 +613,7 @@ pub fn show(
                         }
                     }
                 });
-            if form.kind == FormKind::Ssh && form.sim.is_none() {
+            if form.kind == FormKind::Ssh {
                 ui.add_space(4.0);
                 match form.auth {
                     SshAuth::Password => secret_row(
@@ -699,7 +722,7 @@ pub fn show(
                         .on_hover_text("Only for old devices. Weaker security.");
                 });
             }
-            if matches!(form.kind, FormKind::Ssh | FormKind::Telnet) && form.sim.is_none() {
+            if matches!(form.kind, FormKind::Ssh | FormKind::Telnet) {
                 ui.collapsing("Proxy", |ui| {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut form.proxy_kind, None, "None");
@@ -911,6 +934,29 @@ mod tests {
         let back = f.to_profile("s".into());
         assert_eq!(back.kind, sim.kind);
         assert_eq!(back.name, "edge-renamed");
+    }
+
+    #[test]
+    fn new_simulated_session_roundtrip() {
+        let mut f = Form::new("Lab");
+        f.kind = FormKind::Sim;
+        f.sim_flavor = SimFlavor::Cisco;
+        f.name = "lab-sw".into();
+        f.host = " 10.20.0.9 ".into();
+        assert_eq!(f.validate(), Ok(()), "address and user are optional");
+        let p = f.to_profile("x".into());
+        assert_eq!(
+            p.kind,
+            SessionKind::Sim {
+                flavor: SimFlavor::Cisco,
+                host: "10.20.0.9".into(),
+                username: String::new()
+            }
+        );
+        assert_eq!(
+            Form::from_profile(&p, false, false).to_profile("x".into()),
+            p
+        );
     }
 
     #[test]

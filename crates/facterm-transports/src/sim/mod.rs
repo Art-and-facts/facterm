@@ -5,7 +5,10 @@ pub mod cisco;
 pub mod clock;
 pub mod editor;
 pub mod linux;
+pub mod transport;
 pub mod vfs;
+
+pub use transport::{SimFs, SimTransport};
 
 use std::sync::Arc;
 use std::time::Duration;
