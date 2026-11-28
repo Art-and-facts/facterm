@@ -121,6 +121,19 @@ impl Vfs {
         Some(node)
     }
 
+    /// Mutable node at `path`, following symlinks.
+    pub fn get_mut(&mut self, path: &str) -> Option<&mut Node> {
+        let real = self.real_path(path)?;
+        let mut node = &mut self.root;
+        for part in real.split('/').filter(|p| !p.is_empty()) {
+            let Kind::Dir(children) = &mut node.kind else {
+                return None;
+            };
+            node = children.get_mut(part)?;
+        }
+        Some(node)
+    }
+
     /// Mutable access to a directory's children (`path` must be a real dir).
     fn dir_mut(&mut self, path: &str) -> Option<&mut BTreeMap<String, Node>> {
         // Resolve symlinks first to a real path.
@@ -391,13 +404,20 @@ pub fn seed_linux(host: &str, user: &str, ip: &str) -> Vfs {
         let _ = fs.write(p, s.as_bytes(), "root", 0o644, false);
     };
     w(&mut fs, "/etc/hostname", &format!("{host}\n"));
-    w(
-        &mut fs,
-        "/etc/hosts",
-        &format!(
-            "127.0.0.1\tlocalhost\n{ip}\t{host}\n10.20.0.11\tweb-01\n10.20.0.21\tdb-01\n10.20.0.2\tcore-sw-01\n10.20.0.1\tedge-rtr-01\n"
-        ),
-    );
+    w(&mut fs, "/etc/hosts", &{
+        let mut h = format!("127.0.0.1\tlocalhost\n{ip}\t{host}\n");
+        for (a, n) in [
+            ("10.20.0.11", "web-01"),
+            ("10.20.0.21", "db-01"),
+            ("10.20.0.2", "core-sw-01"),
+            ("10.20.0.1", "edge-rtr-01"),
+        ] {
+            if n != host {
+                h.push_str(&format!("{a}\t{n}\n"));
+            }
+        }
+        h
+    });
     w(
         &mut fs,
         "/etc/os-release",
