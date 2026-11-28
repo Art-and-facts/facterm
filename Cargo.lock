@@ -1547,6 +1547,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.23.1",
  "directories",
  "facterm-core",
  "parking_lot 0.13.0",
@@ -4622,6 +4623,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
