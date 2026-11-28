@@ -25,6 +25,9 @@ pub enum Direction {
 pub const MIN_RATIO: f32 = 0.08;
 pub const MAX_RATIO: f32 = 0.92;
 
+// Leaves carry the profile snapshot inline; trees are small, so boxing it
+// would only add indirection.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "node", rename_all = "lowercase")]
 pub enum PaneNode {

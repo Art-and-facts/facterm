@@ -324,7 +324,7 @@ mod tests {
                     Control::Input(b) if b == b"END" => break,
                     Control::Input(_) => n += 1,
                     Control::Close => return,
-                    Control::Resize(_) => {}
+                    Control::Resize(_) | Control::Break => {}
                 }
             }
             let _ = ev.send(Event::Output(format!("n={n}").into_bytes())).await;
