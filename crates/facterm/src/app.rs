@@ -226,6 +226,11 @@ fn lan_ip() -> Option<std::net::IpAddr> {
         .filter(|ip| !ip.is_unspecified())
 }
 
+/// Every pane of a workspace (all tabs).
+pub fn workspace_panes(ws: &Workspace) -> Vec<PaneId> {
+    ws.tabs.iter().flat_map(|t| t.root.leaves()).collect()
+}
+
 /// Which panes receive input typed (or pasted) in `from`, per MultiExec.
 pub fn input_targets(
     ws: &Workspace,
@@ -233,8 +238,7 @@ pub fn input_targets(
     from: PaneId,
     live: &dyn Fn(PaneId) -> bool,
 ) -> Vec<PaneId> {
-    let panes: Vec<PaneId> = ws.tabs.iter().flat_map(|t| t.root.leaves()).collect();
-    facterm_core::input::route(src, from, &panes, live, &ws.multiexec)
+    facterm_core::input::route(src, from, &workspace_panes(ws), live, &ws.multiexec)
 }
 
 /// Show a folder in Finder / Explorer / the desktop's file manager.
@@ -881,6 +885,12 @@ impl FactermApp {
                     tab.explorer = !tab.explorer;
                 }
             }
+            GotoWorkspace(i) => {
+                if i < self.state.workspaces.len() {
+                    self.state.switch(i);
+                    self.grab_focus = self.focused_pane();
+                }
+            }
             OpenPalette => {
                 self.palette = Some(crate::ui::palette::Palette::new(self.palette_items()));
             }
@@ -1085,6 +1095,19 @@ impl FactermApp {
                 }
                 Ok(())
             }
+            (Pending::NewWorkspace, Some(name)) => {
+                let i = self.state.add(&name);
+                self.state.switch(i);
+                Ok(())
+            }
+            (Pending::RenameWorkspace(i), Some(name)) => {
+                self.state.rename(i, &name);
+                Ok(())
+            }
+            (Pending::CloseWorkspace(i), _) => {
+                self.close_workspace(i);
+                Ok(())
+            }
             (Pending::Overwrite, _) => {
                 for j in std::mem::take(&mut self.pending_jobs) {
                     self.start_job(j);
@@ -1096,6 +1119,47 @@ impl FactermApp {
         if let Err(e) = r {
             self.note(e);
         }
+    }
+
+    fn ask_close_workspace(&mut self, i: usize) {
+        let Some(w) = self.state.workspaces.get(i) else {
+            return;
+        };
+        let live = workspace_panes(w)
+            .into_iter()
+            .filter(|p| {
+                matches!(
+                    self.sessions.status(*p),
+                    PaneStatus::Connected | PaneStatus::Connecting
+                )
+            })
+            .count();
+        if live == 0 {
+            self.close_workspace(i);
+        } else {
+            self.modal = Some(Modal::confirm(
+                &format!("Close workspace “{}”?", w.name),
+                &format!(
+                    "{live} session{} in it will be disconnected.",
+                    if live == 1 { "" } else { "s" }
+                ),
+                "Close workspace",
+                true,
+                Pending::CloseWorkspace(i),
+            ));
+        }
+    }
+
+    fn close_workspace(&mut self, i: usize) {
+        if let Some(w) = self.state.remove(i) {
+            for p in workspace_panes(&w) {
+                self.sessions.close(p);
+                self.sizes.remove(&p);
+                self.explorers.remove(&p);
+            }
+        }
+        self.find = None;
+        self.grab_focus = self.focused_pane();
     }
 
     fn palette_items(&self) -> Vec<crate::ui::palette::Item> {
@@ -2179,11 +2243,42 @@ impl eframe::App for FactermApp {
 
         let infos = self.tab_infos();
         let active = self.ws().active_tab;
+        let ws_names: Vec<String> = self
+            .state
+            .workspaces
+            .iter()
+            .map(|w| w.name.clone())
+            .collect();
+        let active_ws = self.state.active;
         egui::Panel::top("tabbar")
             .exact_size(tabbar::HEIGHT)
             .frame(egui::Frame::new())
             .show(ui, |ui| {
-                match tabbar::show(ui, &infos, active, &t, self.os) {
+                match tabbar::show(ui, &infos, active, &ws_names, active_ws, &t, self.os) {
+                    Some(TabBarAction::SwitchWorkspace(i)) => {
+                        self.run(&ctx, AppCommand::GotoWorkspace(i))
+                    }
+                    Some(TabBarAction::NewWorkspace) => {
+                        self.modal = Some(Modal::prompt(
+                            "New workspace",
+                            "Name",
+                            "",
+                            Pending::NewWorkspace,
+                        ));
+                    }
+                    Some(TabBarAction::RenameWorkspace) => {
+                        let i = self.state.active;
+                        let name = self.state.workspaces[i].name.clone();
+                        self.modal = Some(Modal::prompt(
+                            "Rename workspace",
+                            "Name",
+                            &name,
+                            Pending::RenameWorkspace(i),
+                        ));
+                    }
+                    Some(TabBarAction::CloseWorkspace) => {
+                        self.ask_close_workspace(self.state.active)
+                    }
                     Some(TabBarAction::Select(i)) => self.select_tab(i),
                     Some(TabBarAction::Close(i)) => self.remove_tab(i),
                     Some(TabBarAction::New) => self.new_local_tab(),
@@ -2474,6 +2569,12 @@ mod multiexec_tests {
             });
         }
         w
+    }
+
+    #[test]
+    fn workspace_panes_lists_every_tab() {
+        let w = ws(&[1, 2, 3], 3);
+        assert_eq!(workspace_panes(&w), vec![PaneId(1), PaneId(2), PaneId(3)]);
     }
 
     #[test]

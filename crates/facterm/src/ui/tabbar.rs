@@ -9,6 +9,10 @@ pub enum TabBarAction {
     New,
     /// A sidebar session dropped on the strip.
     DropSession(String),
+    SwitchWorkspace(usize),
+    NewWorkspace,
+    RenameWorkspace,
+    CloseWorkspace,
 }
 
 pub struct TabInfo {
@@ -27,23 +31,88 @@ pub fn show(
     ui: &mut egui::Ui,
     tabs: &[TabInfo],
     active: usize,
+    workspaces: &[String],
+    active_ws: usize,
     t: &Tokens,
     _os: crate::shortcuts::Os,
 ) -> Option<TabBarAction> {
     let mut action = None;
     let (bar, bar_resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
-    if let Some(d) = bar_resp.dnd_release_payload::<crate::ui::sidebar::SessionDrag>() {
-        action = Some(TabBarAction::DropSession(d.0.clone()));
-    }
     ui.painter().rect_filled(bar, 0.0, t.chrome);
     ui.painter().line_segment(
         [bar.left_bottom(), bar.right_bottom()],
         egui::Stroke::new(1.0, t.border),
     );
+    // Workspace switcher at the left end.
+    let ws_name = workspaces.get(active_ws).cloned().unwrap_or_default();
+    let ws_font = FontId::new(
+        12.0,
+        FontFamily::Name(crate::fonts::FAMILY_UI_MEDIUM.into()),
+    );
+    let ws_w = ui.fonts_mut(|f| {
+        f.layout_no_wrap(ws_name.clone(), ws_font.clone(), t.foreground)
+            .size()
+            .x
+    }) + 30.0;
+    let ws_rect = egui::Rect::from_min_size(bar.left_top(), vec2(ws_w.min(200.0), HEIGHT));
+    let ws_resp = ui.interact(ws_rect, ui.scope_id().with("ws-switch"), Sense::click());
+    ui.painter().rect_filled(
+        ws_rect,
+        0.0,
+        if ws_resp.hovered() {
+            t.accent
+        } else {
+            t.chrome
+        },
+    );
+    ui.painter().text(
+        ws_rect.left_center() + vec2(10.0, 0.0),
+        Align2::LEFT_CENTER,
+        crate::ui::sidebar::elide(ui, &ws_name, &ws_font, ws_rect.width() - 28.0),
+        ws_font,
+        t.foreground,
+    );
+    crate::ui::icons::chevron(
+        ui.painter(),
+        ws_rect.right_center() - vec2(10.0, 0.0),
+        true,
+        t.muted_fg,
+    );
+    ui.painter().line_segment(
+        [ws_rect.right_top(), ws_rect.right_bottom()],
+        egui::Stroke::new(1.0, t.border),
+    );
+    egui::Popup::menu(&ws_resp).show(|ui| {
+        ui.set_min_width(200.0);
+        for (i, name) in workspaces.iter().enumerate() {
+            if ui.selectable_label(i == active_ws, name).clicked() {
+                action = Some(TabBarAction::SwitchWorkspace(i));
+            }
+        }
+        ui.separator();
+        if ui.button("New workspace…").clicked() {
+            action = Some(TabBarAction::NewWorkspace);
+        }
+        if ui.button("Rename…").clicked() {
+            action = Some(TabBarAction::RenameWorkspace);
+        }
+        if ui
+            .button(egui::RichText::new("Close workspace…").color(t.destructive))
+            .clicked()
+        {
+            action = Some(TabBarAction::CloseWorkspace);
+        }
+    });
+    let ws_resp = ws_resp
+        .on_hover_text("Workspace: a named set of tabs. Sessions keep running when you switch.");
+    let _ = ws_resp;
+    if let Some(d) = bar_resp.dnd_release_payload::<crate::ui::sidebar::SessionDrag>() {
+        action = Some(TabBarAction::DropSession(d.0.clone()));
+    }
     let font = FontId::new(12.5, FontFamily::Proportional);
     let small = FontId::new(10.0, FontFamily::Proportional);
-    let mut x = bar.left();
+    let mut x = ws_rect.right();
     for (i, tab) in tabs.iter().enumerate() {
         // [10 title 8 LABEL 6 (x) 8]; titles are elided to keep tabs <= MAX_TAB_W.
         let measure = |s: &str, f: &FontId| {

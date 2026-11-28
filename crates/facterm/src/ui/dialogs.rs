@@ -15,6 +15,9 @@ pub enum Pending {
     DeleteFiles(facterm_core::layout::PaneId, Vec<String>),
     /// Start the transfers waiting for an overwrite confirmation.
     Overwrite,
+    NewWorkspace,
+    RenameWorkspace(usize),
+    CloseWorkspace(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
