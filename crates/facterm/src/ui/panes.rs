@@ -30,6 +30,7 @@ pub enum PaneEvent {
     Find(PaneId),
     Bell(PaneId),
     RemoteClipboard(String),
+    SendBreak(PaneId),
 }
 
 pub struct PaneOpts<'a> {
@@ -201,6 +202,13 @@ pub fn show(
                     }
                 }
                 let has_selection = facterm_term::view::selection_text(&model.lock()).is_some();
+                let breakable = profile.as_ref().is_some_and(|p| {
+                    matches!(
+                        p.kind,
+                        facterm_core::profile::SessionKind::Telnet(_)
+                            | facterm_core::profile::SessionKind::Serial(_)
+                    )
+                });
                 out.response.context_menu(|ui| {
                     ui.set_min_width(180.0);
                     if ui
@@ -225,6 +233,15 @@ pub fn show(
                     }
                     if ui.button("Find…").clicked() {
                         events.push(PaneEvent::Find(pane));
+                        ui.close();
+                    }
+                    if breakable
+                        && ui
+                            .button("Send BREAK")
+                            .on_hover_text("Serial break / Telnet BRK (e.g. password recovery)")
+                            .clicked()
+                    {
+                        events.push(PaneEvent::SendBreak(pane));
                         ui.close();
                     }
                     ui.separator();

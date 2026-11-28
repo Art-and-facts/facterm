@@ -71,6 +71,7 @@ pub struct FactermApp {
     /// The open confirm / prompt dialog, if any.
     modal: Option<Modal>,
     settings_open: bool,
+    serial_pick: Option<SerialPick>,
     egui_ctx: egui::Context,
     /// File explorer state per pane (survives reconnects).
     explorers: HashMap<PaneId, ExplorerState>,
@@ -82,6 +83,14 @@ pub struct FactermApp {
     pending_jobs: Vec<Job>,
     /// Uploads whose remote conflicts are being checked.
     upload_checks: Arc<parking_lot::Mutex<Vec<UploadCheck>>>,
+}
+
+/// "Which serial port?" for a session set to choose at connect time.
+pub struct SerialPick {
+    pane: PaneId,
+    profile: SessionProfile,
+    ports: Vec<facterm_transports::serial::PortInfo>,
+    choice: Option<String>,
 }
 
 /// One queued copy, ready for the transfer engine.
@@ -343,6 +352,7 @@ impl FactermApp {
             dialog: None,
             modal: None,
             settings_open: false,
+            serial_pick: None,
             egui_ctx: cc.egui_ctx.clone(),
             explorers: HashMap::new(),
             transfers,
@@ -408,13 +418,32 @@ impl FactermApp {
     }
 
     fn start(&mut self, pane: PaneId, profile: &SessionProfile) {
+        // Connect with the saved session as it is now, not the pane's snapshot.
+        let profile = self.library.resolve(profile);
+        if let facterm_core::profile::SessionKind::Serial(sp) = &profile.kind
+            && sp.port.is_none()
+        {
+            // Ask which port first; the pane stays idle until then.
+            self.sessions.close(pane);
+            let ports = facterm_transports::serial::list_ports();
+            self.serial_pick = Some(SerialPick {
+                pane,
+                choice: ports.first().map(|p| p.name.clone()),
+                ports,
+                profile,
+            });
+            return;
+        }
+        self.start_resolved(pane, &profile);
+    }
+
+    fn start_resolved(&mut self, pane: PaneId, profile: &SessionProfile) {
         let size = self
             .sizes
             .get(&pane)
             .copied()
             .unwrap_or_else(|| self.size_hint());
-        // Connect with the saved session as it is now, not the pane's snapshot.
-        let profile = self.library.resolve(profile);
+        let profile = profile.clone();
         let deps = ConnectDeps {
             library: &self.library.lib,
             secrets: self.library.secrets.as_ref(),
@@ -835,7 +864,16 @@ impl FactermApp {
                         use facterm_core::secrets::Secret;
                         let pw = self.library.secret(&id, Secret::Password).is_some();
                         let pp = self.library.secret(&id, Secret::Passphrase).is_some();
-                        self.dialog = Some(Form::from_profile(p, pw, pp));
+                        let mut f = Form::from_profile(p, pw, pp);
+                        f.proxy_password.stored =
+                            self.library.secret(&id, Secret::ProxyPassword).is_some();
+                        if matches!(f.kind, crate::ui::session_dialog::FormKind::Serial) {
+                            f.ports = facterm_transports::serial::list_ports()
+                                .into_iter()
+                                .map(|p| p.name)
+                                .collect();
+                        }
+                        self.dialog = Some(f);
                     }
                     Ok(())
                 }
@@ -964,6 +1002,71 @@ impl FactermApp {
     /// Session dialog and confirm/prompt dialogs, drawn over everything.
     fn dialogs(&mut self, ctx: &egui::Context) {
         let t = self.tokens;
+        if let Some(pick) = &mut self.serial_pick {
+            let mut outcome: Option<bool> = None;
+            let resp = egui::Modal::new(egui::Id::unique("serial-pick"))
+                .backdrop_color(egui::Color32::from_black_alpha(128))
+                .show(ctx, |ui| {
+                    ui.set_width(380.0);
+                    ui.heading(format!("Connect “{}”", pick.profile.name));
+                    ui.label("Which serial port?");
+                    ui.add_space(4.0);
+                    if pick.ports.is_empty() {
+                        ui.colored_label(
+                            t.warning,
+                            "No serial ports found. Plug the adapter in and press Refresh.",
+                        );
+                    }
+                    for p in &pick.ports {
+                        let label = if p.description.is_empty() {
+                            p.name.clone()
+                        } else {
+                            format!("{}   {}", p.name, p.description)
+                        };
+                        ui.radio_value(&mut pick.choice, Some(p.name.clone()), label);
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Refresh").clicked() {
+                            pick.ports = facterm_transports::serial::list_ports();
+                            if pick
+                                .choice
+                                .as_ref()
+                                .is_none_or(|c| !pick.ports.iter().any(|p| &p.name == c))
+                            {
+                                pick.choice = pick.ports.first().map(|p| p.name.clone());
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(pick.choice.is_some(), egui::Button::new("Connect"))
+                                .clicked()
+                            {
+                                outcome = Some(true);
+                            }
+                            if ui.button("Cancel").clicked() {
+                                outcome = Some(false);
+                            }
+                        });
+                    });
+                });
+            if outcome.is_none() && resp.should_close() {
+                outcome = Some(false);
+            }
+            match outcome {
+                Some(true) => {
+                    let pick = self.serial_pick.take().expect("open");
+                    let mut profile = pick.profile;
+                    if let facterm_core::profile::SessionKind::Serial(sp) = &mut profile.kind {
+                        sp.port = pick.choice;
+                    }
+                    self.start_resolved(pick.pane, &profile);
+                    self.grab_focus = Some(pick.pane);
+                }
+                Some(false) => self.serial_pick = None,
+                None => {}
+            }
+        }
         if let Some(form) = &mut self.dialog {
             match session_dialog::show(
                 ctx,
@@ -984,6 +1087,18 @@ impl FactermApp {
                         profile.clone(),
                         form.password.edit(),
                         form.passphrase.edit(),
+                    ) {
+                        self.note(e);
+                    }
+                    let proxy_edit = if form.proxy_kind.is_some() {
+                        form.proxy_password.edit()
+                    } else {
+                        crate::library::SecretEdit::Clear
+                    };
+                    if let Err(e) = self.library.apply_secret(
+                        &profile.id,
+                        facterm_core::secrets::Secret::ProxyPassword,
+                        proxy_edit,
                     ) {
                         self.note(e);
                     }
@@ -1386,6 +1501,7 @@ impl FactermApp {
             }
             PaneEvent::Find(p) => self.open_find(p),
             PaneEvent::Bell(_) => {}
+            PaneEvent::SendBreak(p) => self.sessions.send_break(p),
             PaneEvent::RemoteClipboard(text) => {
                 if let Some(t) = crate::settings::clipboard_from_remote(
                     self.settings.osc52_clipboard,

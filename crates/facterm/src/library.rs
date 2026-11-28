@@ -82,7 +82,7 @@ impl LibraryState {
         self.secrets.get(&secret_key(id, which)).ok().flatten()
     }
 
-    fn apply_secret(&self, id: &str, which: Secret, edit: SecretEdit) -> Result<(), String> {
+    pub fn apply_secret(&self, id: &str, which: Secret, edit: SecretEdit) -> Result<(), String> {
         let key = secret_key(id, which);
         let r = match edit {
             SecretEdit::Keep => Ok(()),

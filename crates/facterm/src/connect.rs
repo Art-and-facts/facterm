@@ -120,8 +120,37 @@ pub fn transport_for(p: &SessionProfile, d: &ConnectDeps) -> Result<Box<dyn Tran
         SessionKind::Sim { .. } => {
             Err("Simulated sessions are not available in this version yet.".into())
         }
-        SessionKind::Telnet(_) | SessionKind::Serial(_) => {
-            Err(format!("{} sessions are being wired up.", p.type_label()))
+        SessionKind::Telnet(t) => {
+            if t.host.trim().is_empty() {
+                return Err(format!("“{}” has no host address.", p.name));
+            }
+            let mut cfg = facterm_transports::telnet::TelnetConfig::new(t.host.trim(), t.port);
+            cfg.newline = t.newline;
+            cfg.keepalive = Duration::from_secs(u64::from(t.keepalive_secs));
+            cfg.proxy = t
+                .proxy
+                .as_ref()
+                .map(|pc| proxy_target(&p.id, pc, d.secrets));
+            Ok(Box::new(facterm_transports::telnet::TelnetTransport::new(
+                cfg,
+            )))
+        }
+        SessionKind::Serial(sp) => {
+            let port = sp
+                .port
+                .clone()
+                .filter(|p| !p.trim().is_empty())
+                .ok_or_else(|| "Choose a serial port first.".to_string())?;
+            Ok(Box::new(facterm_transports::serial::SerialTransport::new(
+                facterm_transports::serial::SerialConfig {
+                    port,
+                    baud: sp.baud,
+                    data_bits: sp.data_bits,
+                    stop_bits: sp.stop_bits,
+                    parity: sp.parity,
+                    flow: sp.flow,
+                },
+            )))
         }
         SessionKind::Ssh(s) => {
             if s.host.trim().is_empty() {
@@ -241,6 +270,54 @@ mod tests {
             s.host = "  ".into();
         }
         assert!(err(transport_for(&empty, &deps(&lib, &m))).contains("no host"));
+    }
+
+    #[test]
+    fn transport_for_telnet_and_serial() {
+        use facterm_core::profile::{SerialProfile, TelnetProfile};
+        let lib = Library::default();
+        let m = MemoryStore::default();
+        let mk = |kind| SessionProfile {
+            id: "x".into(),
+            name: "x".into(),
+            folder: String::new(),
+            color: None,
+            kind,
+        };
+        assert!(
+            transport_for(
+                &mk(SessionKind::Telnet(TelnetProfile {
+                    host: "h".into(),
+                    ..TelnetProfile::default()
+                })),
+                &deps(&lib, &m)
+            )
+            .is_ok()
+        );
+        assert!(
+            err(transport_for(
+                &mk(SessionKind::Telnet(TelnetProfile::default())),
+                &deps(&lib, &m)
+            ))
+            .contains("no host")
+        );
+        assert!(
+            err(transport_for(
+                &mk(SessionKind::Serial(SerialProfile::default())),
+                &deps(&lib, &m)
+            ))
+            .contains("Choose a serial port")
+        );
+        assert!(
+            transport_for(
+                &mk(SessionKind::Serial(SerialProfile {
+                    port: Some("COM3".into()),
+                    ..SerialProfile::default()
+                })),
+                &deps(&lib, &m)
+            )
+            .is_ok()
+        );
     }
 
     #[test]
