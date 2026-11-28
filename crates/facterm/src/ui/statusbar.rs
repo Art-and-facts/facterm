@@ -13,6 +13,7 @@ pub struct Info<'a> {
     pub size: Option<(u16, u16)>,
     pub font: f32,
     pub tabs: usize,
+    pub tftp_port: Option<u16>,
 }
 
 /// `[user@]host:port` for SSH, `localhost` for local shells.
@@ -126,6 +127,9 @@ pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) {
     right(format!("{}px", info.font as u32), t.muted_fg);
     if let Some((c, r)) = info.size {
         right(format!("{c}×{r}"), t.muted_fg);
+    }
+    if let Some(port) = info.tftp_port {
+        right(format!("TFTP :{port}"), t.success);
     }
     if info.transfers > 0 {
         right(

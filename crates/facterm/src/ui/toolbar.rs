@@ -18,6 +18,7 @@ pub enum Action {
     Find,
     ToggleSidebar,
     Quick(QuickTarget),
+    Tftp,
     Settings,
 }
 
@@ -36,6 +37,7 @@ pub struct ToolbarView {
     pub explorer_ok: bool,
     pub find_on: bool,
     pub sidebar_on: bool,
+    pub tftp_on: bool,
 }
 
 impl ToolbarState {
@@ -170,6 +172,17 @@ impl ToolbarState {
             v.find_on,
         ) {
             action = Some(Action::Find);
+        }
+        sep(ui, &mut x);
+        if button(
+            ui,
+            &mut x,
+            "TFTP",
+            "TFTP server (push configs and firmware)",
+            true,
+            v.tftp_on,
+        ) {
+            action = Some(Action::Tftp);
         }
         let left_end = x + 8.0;
 
