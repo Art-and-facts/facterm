@@ -249,3 +249,13 @@ fn remove_active_and_last_keeps_valid_state() {
     assert_eq!(s.active, 0);
     assert!(s.remove(5).is_none());
 }
+
+#[test]
+fn agent_raw_defaults_off_and_old_files_load() {
+    let s = WorkspaceState::default();
+    assert!(!s.workspaces[0].agent_raw, "agents get redacted output by default");
+    let old = r#"{"version":1,"workspaces":[{"id":1,"name":"W","agent_access":"full"}],"active":0,"next_id":2}"#;
+    let s: WorkspaceState = serde_json::from_str(old).unwrap();
+    assert!(!s.workspaces[0].agent_raw);
+    assert_eq!(s.workspaces[0].agent_access, facterm_core::workspace::AgentAccess::Full);
+}
