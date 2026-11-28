@@ -7,12 +7,17 @@ pub enum TabBarAction {
     Select(usize),
     Close(usize),
     New,
-    ToggleTheme,
+    /// A sidebar session dropped on the strip.
+    DropSession(String),
 }
 
 pub struct TabInfo {
     pub title: String,
     pub type_label: &'static str,
+    pub status: crate::session::PaneStatus,
+    /// Panes beyond the first.
+    pub extra: usize,
+    pub color: Option<facterm_core::profile::TagColor>,
 }
 
 pub const HEIGHT: f32 = 32.0;
@@ -26,7 +31,11 @@ pub fn show(
     _os: crate::shortcuts::Os,
 ) -> Option<TabBarAction> {
     let mut action = None;
-    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
+    let (bar, bar_resp) =
+        ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
+    if let Some(d) = bar_resp.dnd_release_payload::<crate::ui::sidebar::SessionDrag>() {
+        action = Some(TabBarAction::DropSession(d.0.clone()));
+    }
     ui.painter().rect_filled(bar, 0.0, t.chrome);
     ui.painter().line_segment(
         [bar.left_bottom(), bar.right_bottom()],
@@ -45,7 +54,17 @@ pub fn show(
             })
         };
         let label_w = measure(tab.type_label, &small);
-        let fixed = 10.0 + 8.0 + label_w + 6.0 + 16.0 + 8.0;
+        let extra = if tab.extra > 0 {
+            format!("+{}", tab.extra)
+        } else {
+            String::new()
+        };
+        let extra_w = if extra.is_empty() {
+            0.0
+        } else {
+            measure(&extra, &small) + 6.0
+        };
+        let fixed = 22.0 + 8.0 + label_w + extra_w + 6.0 + 16.0 + 8.0;
         let mut title: String = tab.title.clone();
         while measure(&title, &font) > MAX_TAB_W - fixed && title.chars().count() > 2 {
             title.pop();
@@ -79,8 +98,40 @@ pub fn show(
             egui::Stroke::new(1.0, t.border),
         );
         let fg = if selected { t.foreground } else { t.muted_fg };
+        let dot = rect.left_center() + vec2(12.0, 0.0);
+        match &tab.status {
+            crate::session::PaneStatus::Connected => {
+                ui.painter().circle_filled(dot, 3.0, t.success)
+            }
+            crate::session::PaneStatus::Connecting => {
+                ui.painter().circle_filled(dot, 3.0, t.warning)
+            }
+            crate::session::PaneStatus::Error(_) => {
+                ui.painter().circle_filled(dot, 3.0, t.destructive)
+            }
+            _ => ui
+                .painter()
+                .circle_stroke(dot, 2.5, egui::Stroke::new(1.0, t.muted_fg)),
+        };
+        if let Some(c) = tab.color {
+            let [r, g, b] = c.rgb();
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(rect.left_bottom() - vec2(0.0, 2.0), vec2(w, 2.0)),
+                0.0,
+                egui::Color32::from_rgb(r, g, b),
+            );
+        }
+        if !extra.is_empty() {
+            ui.painter().text(
+                rect.right_center() - vec2(30.0 + label_w + 6.0, 0.0),
+                Align2::RIGHT_CENTER,
+                &extra,
+                small.clone(),
+                t.muted_fg,
+            );
+        }
         ui.painter().text(
-            rect.left_center() + vec2(10.0, 0.0),
+            rect.left_center() + vec2(22.0, 0.0),
             Align2::LEFT_CENTER,
             &title,
             font.clone(),
@@ -127,30 +178,6 @@ pub fn show(
     );
     if plus_resp.on_hover_text("New local terminal").clicked() {
         action = Some(TabBarAction::New);
-    }
-    // Theme toggle at the right end.
-    let label = if t.dark { "Light" } else { "Dark" };
-    let tw = 56.0;
-    let theme_rect = egui::Rect::from_min_size(
-        egui::pos2(bar.right() - tw - 6.0, bar.top() + 5.0),
-        vec2(tw, HEIGHT - 10.0),
-    );
-    let theme_resp = ui.interact(theme_rect, ui.scope_id().with("theme"), Sense::click());
-    if theme_resp.hovered() {
-        ui.painter().rect_filled(theme_rect, 4.0, t.accent);
-    }
-    ui.painter().text(
-        theme_rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        small,
-        t.muted_fg,
-    );
-    if theme_resp
-        .on_hover_text(format!("Switch to the {} theme", label.to_lowercase()))
-        .clicked()
-    {
-        action = Some(TabBarAction::ToggleTheme);
     }
     action
 }

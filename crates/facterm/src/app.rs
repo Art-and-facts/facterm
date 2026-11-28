@@ -7,8 +7,13 @@ use crate::session::{PaneStatus, SessionRuntime};
 use crate::settings::{FONT_DEFAULT, FONT_MAX, FONT_MIN, Settings};
 use crate::shortcuts::{AppCommand, Os, take_commands};
 use crate::theme::{self, Tokens};
+use crate::ui::dialogs::{self, Answer, Modal, Pending};
 use crate::ui::panes::{self, PaneEvent, PaneOpts};
+use crate::ui::session_dialog::{self, Form, Outcome};
+use crate::ui::sidebar::{self, SessionDrag, SidebarState, SidebarView};
+use crate::ui::statusbar;
 use crate::ui::tabbar::{self, TabBarAction, TabInfo};
+use crate::ui::toolbar::{self, ToolbarState, ToolbarView};
 use egui::{Align2, FontFamily, FontId, vec2};
 use facterm_core::layout::{PaneId, PaneNode, Rect01, SplitDir, neighbour};
 use facterm_core::profile::SessionProfile;
@@ -56,6 +61,61 @@ pub struct FactermApp {
     terminal_focused: bool,
     find: Option<FindState>,
     clipboard: Option<arboard::Clipboard>,
+    sidebar_ui: SidebarState,
+    toolbar_ui: ToolbarState,
+    /// The open session dialog, if any.
+    dialog: Option<Form>,
+    /// The open confirm / prompt dialog, if any.
+    modal: Option<Modal>,
+}
+
+/// Where a session dropped on a pane goes (baseline §9.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropZone {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Center,
+}
+
+pub fn drop_zone(rect: egui::Rect, pos: egui::Pos2) -> DropZone {
+    let fx = (pos.x - rect.left()) / rect.width().max(1.0);
+    let fy = (pos.y - rect.top()) / rect.height().max(1.0);
+    if fx < 0.25 {
+        DropZone::Left
+    } else if fx > 0.75 {
+        DropZone::Right
+    } else if fy < 0.25 {
+        DropZone::Top
+    } else if fy > 0.75 {
+        DropZone::Bottom
+    } else {
+        DropZone::Center
+    }
+}
+
+/// The part of `rect` a drop into `zone` would cover.
+pub fn zone_preview(rect: egui::Rect, zone: DropZone) -> egui::Rect {
+    let (w, h) = (rect.width() / 2.0, rect.height() / 2.0);
+    match zone {
+        DropZone::Left => egui::Rect::from_min_size(rect.min, vec2(w, rect.height())),
+        DropZone::Right => {
+            egui::Rect::from_min_size(rect.min + vec2(w, 0.0), vec2(w, rect.height()))
+        }
+        DropZone::Top => egui::Rect::from_min_size(rect.min, vec2(rect.width(), h)),
+        DropZone::Bottom => {
+            egui::Rect::from_min_size(rect.min + vec2(0.0, h), vec2(rect.width(), h))
+        }
+        DropZone::Center => rect,
+    }
+}
+
+/// The local account name, used when quick connect has no `user@`.
+fn local_user() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_default()
 }
 
 impl FactermApp {
@@ -177,8 +237,23 @@ impl FactermApp {
             terminal_focused: false,
             find: None,
             clipboard: arboard::Clipboard::new().ok(),
+            sidebar_ui: SidebarState::default(),
+            toolbar_ui: ToolbarState::default(),
+            dialog: None,
+            modal: None,
         };
-        if app.smoke.input.is_some() || app.smoke.layout.is_some() {
+        if let Some(name) = app.smoke.open.take() {
+            let id = app
+                .library
+                .lib
+                .profiles
+                .iter()
+                .find(|p| p.name == name)
+                .map(|p| p.id.clone());
+            if let Some(id) = id {
+                app.open_profile(&id);
+            }
+        } else if app.smoke.input.is_some() || app.smoke.layout.is_some() {
             app.new_local_tab();
             if let Some(n) = app.smoke.layout {
                 for i in 0..n {
@@ -557,7 +632,297 @@ impl FactermApp {
                     view::clear(&mut m.lock());
                 }
             }
+            NewSession => self.dialog = Some(Form::new("")),
+            QuickConnect => self.toolbar_ui.focus_quick = true,
+            Reconnect => {
+                if let Some(p) = focused {
+                    self.connect(p);
+                }
+            }
+            ToggleSidebar => {
+                self.settings.sidebar = !self.settings.sidebar;
+                if self.settings.sidebar {
+                    self.sidebar_ui.focus_search = true;
+                }
+            }
+            ToggleExplorer => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.explorer = !tab.explorer;
+                }
+            }
         }
+    }
+
+    /// Open a saved session in a new tab.
+    fn open_profile(&mut self, id: &str) {
+        if let Some(p) = self.library.lib.get(id).cloned() {
+            self.new_tab(p);
+        }
+    }
+
+    /// Split `target` and open the saved session `id` in the new pane.
+    fn open_split(&mut self, target: Option<PaneId>, id: &str, dir: SplitDir, fresh_first: bool) {
+        let Some(profile) = self.library.lib.get(id).cloned() else {
+            return;
+        };
+        let Some(target) = target.or_else(|| self.focused_pane()) else {
+            self.new_tab(profile);
+            return;
+        };
+        let new = PaneId(self.state.alloc_id());
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        if tab
+            .root
+            .split(target, dir, new, profile.clone(), fresh_first)
+        {
+            tab.focused = new;
+            tab.zoomed = None;
+            self.start(new, &profile);
+            self.grab_focus = Some(new);
+        }
+    }
+
+    fn quick_connect(&mut self, q: facterm_core::library::QuickTarget) {
+        let profile = SessionProfile {
+            id: format!("quick-{}", facterm_core::library::new_id()),
+            name: q.host.clone(),
+            folder: String::new(),
+            color: None,
+            kind: facterm_core::profile::SessionKind::Ssh(facterm_core::profile::SshProfile {
+                host: q.host,
+                port: q.port,
+                username: q.user.unwrap_or_else(local_user),
+                ..Default::default()
+            }),
+        };
+        self.new_tab(profile);
+    }
+
+    fn note(&mut self, msg: String) {
+        self.notice = Some(match self.notice.take() {
+            Some(old) if !old.contains(&msg) => format!("{old} {msg}"),
+            _ => msg,
+        });
+    }
+
+    fn handle_sidebar(&mut self, actions: Vec<sidebar::Action>) {
+        use sidebar::Action as A;
+        for a in actions {
+            let r = match a {
+                A::Open(id) => {
+                    self.open_profile(&id);
+                    Ok(())
+                }
+                A::OpenSplit(id, dir) => {
+                    self.open_split(None, &id, dir, false);
+                    Ok(())
+                }
+                A::Edit(id) => {
+                    if let Some(p) = self.library.lib.get(&id) {
+                        use facterm_core::secrets::Secret;
+                        let pw = self.library.secret(&id, Secret::Password).is_some();
+                        let pp = self.library.secret(&id, Secret::Passphrase).is_some();
+                        self.dialog = Some(Form::from_profile(p, pw, pp));
+                    }
+                    Ok(())
+                }
+                A::Duplicate(id) => self.library.duplicate(&id).map(|_| ()),
+                A::Delete(id) => {
+                    if let Some(p) = self.library.lib.get(&id) {
+                        self.modal = Some(Modal::confirm(
+                            &format!("Delete “{}”?", p.name),
+                            "The saved session is removed. Open tabs stay open.",
+                            "Delete",
+                            true,
+                            Pending::DeleteSession(id),
+                        ));
+                    }
+                    Ok(())
+                }
+                A::NewSession { folder } => {
+                    self.dialog = Some(Form::new(&folder));
+                    Ok(())
+                }
+                A::NewFolder { parent } => {
+                    self.modal = Some(Modal::prompt(
+                        if parent.is_empty() {
+                            "New folder"
+                        } else {
+                            "New subfolder"
+                        },
+                        "Folder name",
+                        "",
+                        Pending::NewFolder { parent },
+                    ));
+                    Ok(())
+                }
+                A::RenameFolder(path) => {
+                    let leaf = path.rsplit('/').next().unwrap_or(&path).to_string();
+                    self.modal = Some(Modal::prompt(
+                        "Rename folder",
+                        "Folder name",
+                        &leaf,
+                        Pending::RenameFolder(path),
+                    ));
+                    Ok(())
+                }
+                A::DeleteFolder(path) => {
+                    let leaf = path.rsplit('/').next().unwrap_or(&path).to_string();
+                    self.modal = Some(Modal::confirm(
+                        &format!("Delete folder “{leaf}”?"),
+                        "Sessions inside are kept and moved up one level.",
+                        "Delete folder",
+                        true,
+                        Pending::DeleteFolder(path),
+                    ));
+                    Ok(())
+                }
+                A::Move { id, folder } => self.library.move_profile(&id, &folder),
+                A::ExpandedChanged => Ok(()),
+            };
+            if let Err(e) = r {
+                self.note(e);
+            }
+        }
+    }
+
+    fn handle_answer(&mut self, then: Pending, value: Option<String>) {
+        let join = |parent: &str, name: &str| {
+            if parent.is_empty() {
+                name.to_string()
+            } else {
+                format!("{parent}/{name}")
+            }
+        };
+        let r = match (then, value) {
+            (Pending::DeleteSession(id), _) => self.library.delete_profile(&id),
+            (Pending::DeleteFolder(path), _) => self.library.delete_folder(&path),
+            (Pending::NewFolder { parent }, Some(name)) => {
+                self.library.create_folder(&join(&parent, &name))
+            }
+            (Pending::RenameFolder(path), Some(name)) => {
+                let parent = path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+                self.library.rename_folder(&path, &join(parent, &name))
+            }
+            _ => Ok(()),
+        };
+        if let Err(e) = r {
+            self.note(e);
+        }
+    }
+
+    /// Session dialog and confirm/prompt dialogs, drawn over everything.
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        let t = self.tokens;
+        if let Some(form) = &mut self.dialog {
+            match session_dialog::show(
+                ctx,
+                form,
+                &self.library.lib,
+                self.library.secrets.kind(),
+                &t,
+            ) {
+                Some(Outcome::Cancel) => self.dialog = None,
+                Some(Outcome::Save { connect }) => {
+                    let form = self.dialog.take().expect("dialog open");
+                    let id = form
+                        .id
+                        .clone()
+                        .unwrap_or_else(facterm_core::library::new_id);
+                    let profile = form.to_profile(id);
+                    if let Err(e) = self.library.save_profile(
+                        profile.clone(),
+                        form.password.edit(),
+                        form.passphrase.edit(),
+                    ) {
+                        self.note(e);
+                    }
+                    if connect {
+                        self.new_tab(profile);
+                    }
+                }
+                None => {}
+            }
+        }
+        if let Some(m) = &mut self.modal {
+            match dialogs::show(ctx, m, &t) {
+                Some(Answer::Cancel) => self.modal = None,
+                Some(Answer::Ok(then, value)) => {
+                    self.modal = None;
+                    self.handle_answer(then, value);
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// A sidebar session dragged over the panes: preview, then open on release.
+    fn session_drop(&mut self, ctx: &egui::Context, rects: &[(PaneId, egui::Rect)]) {
+        if !egui::DragAndDrop::has_payload_of_type::<SessionDrag>(ctx) {
+            return;
+        }
+        let Some(pos) = ctx.pointer_latest_pos() else {
+            return;
+        };
+        let zoomed = self.active_tab().is_some_and(|t| t.zoomed.is_some());
+        let hit = rects.iter().find(|(_, r)| r.contains(pos)).copied();
+        let Some((pane, rect)) = hit else { return };
+        let zone = if zoomed {
+            DropZone::Center
+        } else {
+            drop_zone(rect, pos)
+        };
+        let t = self.tokens;
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("drop-preview"),
+        ));
+        let preview = zone_preview(rect, zone);
+        painter.rect_filled(preview, 4.0, t.primary.gamma_multiply(0.25));
+        painter.rect_stroke(
+            preview,
+            4.0,
+            egui::Stroke::new(1.5, t.primary),
+            egui::StrokeKind::Inside,
+        );
+        if ctx.input(|i| i.pointer.any_released())
+            && let Some(d) = egui::DragAndDrop::take_payload::<SessionDrag>(ctx)
+        {
+            match zone {
+                DropZone::Center => self.open_profile(&d.0),
+                DropZone::Left => self.open_split(Some(pane), &d.0, SplitDir::Row, true),
+                DropZone::Right => self.open_split(Some(pane), &d.0, SplitDir::Row, false),
+                DropZone::Top => self.open_split(Some(pane), &d.0, SplitDir::Col, true),
+                DropZone::Bottom => self.open_split(Some(pane), &d.0, SplitDir::Col, false),
+            }
+        }
+    }
+
+    /// Best status of every saved profile across all open panes.
+    fn profile_statuses(&self) -> HashMap<String, PaneStatus> {
+        let mut out: HashMap<String, PaneStatus> = HashMap::new();
+        for t in self.state.workspaces.iter().flat_map(|w| w.tabs.iter()) {
+            for pane in t.root.leaves() {
+                if let Some(p) = t.root.profile(pane) {
+                    let s = self.sessions.status(pane);
+                    let best = sidebar::best_status(out.get(&p.id), &s);
+                    out.insert(p.id.clone(), best);
+                }
+            }
+        }
+        out
+    }
+
+    fn all_pane_statuses(&self) -> Vec<PaneStatus> {
+        self.state
+            .workspaces
+            .iter()
+            .flat_map(|w| w.tabs.iter())
+            .flat_map(|t| t.root.leaves())
+            .map(|p| self.sessions.status(p))
+            .collect()
     }
 
     fn handle_pane_event(&mut self, ctx: &egui::Context, ev: PaneEvent) {
@@ -662,6 +1027,9 @@ impl FactermApp {
                         .or_else(|| profile.map(|p| p.name.clone()))
                         .unwrap_or_else(|| "Terminal".into()),
                     type_label: profile.map(|p| p.type_label()).unwrap_or(""),
+                    status: self.sessions.status(t.focused),
+                    extra: t.root.leaves().len().saturating_sub(1),
+                    color: profile.and_then(|p| p.color),
                 }
             })
             .collect()
@@ -689,7 +1057,7 @@ impl FactermApp {
             FontId::new(13.0, FontFamily::Proportional),
             t.muted_fg,
         );
-        let btn = egui::Rect::from_center_size(c - vec2(0.0, 30.0), vec2(180.0, 30.0));
+        let btn = egui::Rect::from_center_size(c - vec2(95.0, 30.0), vec2(180.0, 30.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(btn));
         if child
             .add_sized(btn.size(), egui::Button::new("Local terminal"))
@@ -697,7 +1065,18 @@ impl FactermApp {
         {
             self.new_local_tab();
         }
+        let btn2 = egui::Rect::from_center_size(c + vec2(95.0, -30.0), vec2(180.0, 30.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(btn2));
+        if child
+            .add_sized(btn2.size(), egui::Button::new("New session…"))
+            .clicked()
+        {
+            self.dialog = Some(Form::new(""));
+        }
         let rows = [
+            (AppCommand::NewSession, "New saved session"),
+            (AppCommand::QuickConnect, "Quick connect"),
+            (AppCommand::ToggleSidebar, "Show / hide sessions"),
             (AppCommand::NewLocalTab, "New local terminal"),
             (AppCommand::SplitRight, "Split right"),
             (AppCommand::SplitDown, "Split down"),
@@ -705,7 +1084,7 @@ impl FactermApp {
             (AppCommand::ToggleZoom, "Maximize pane"),
         ];
         for (i, (cmd, what)) in rows.iter().enumerate() {
-            let y = c.y + 20.0 + i as f32 * 22.0;
+            let y = c.y + 14.0 + i as f32 * 22.0;
             let f = FontId::new(12.0, FontFamily::Proportional);
             ui.painter().text(
                 egui::pos2(c.x - 10.0, y),
@@ -846,6 +1225,101 @@ impl eframe::App for FactermApp {
         self.update_theme(&ctx);
         let t = self.tokens;
 
+        // Toolbar (full width).
+        let tab_view = self.active_tab().map(|tab| {
+            let panes = tab.root.leaves().len();
+            (panes, tab.zoomed.is_some(), tab.explorer)
+        });
+        let tv = ToolbarView {
+            has_pane: tab_view.is_some(),
+            panes: tab_view.map_or(0, |v| v.0),
+            zoomed: tab_view.is_some_and(|v| v.1),
+            explorer_on: tab_view.is_some_and(|v| v.2),
+            explorer_ok: tab_view.is_some(),
+            find_on: self.find.is_some(),
+            sidebar_on: self.settings.sidebar,
+            dark: t.dark,
+        };
+        let mut tb_action = None;
+        egui::Panel::top("toolbar")
+            .exact_size(toolbar::HEIGHT)
+            .frame(egui::Frame::new())
+            .show(ui, |ui| tb_action = self.toolbar_ui.show(ui, &tv, &t));
+        if let Some(a) = tb_action {
+            use toolbar::Action as T;
+            match a {
+                T::NewSession => self.run(&ctx, AppCommand::NewSession),
+                T::NewLocal => self.new_local_tab(),
+                T::SplitRight => self.split(SplitDir::Row),
+                T::SplitDown => self.split(SplitDir::Col),
+                T::ToggleZoom => self.run(&ctx, AppCommand::ToggleZoom),
+                T::ToggleExplorer => self.run(&ctx, AppCommand::ToggleExplorer),
+                T::Find => self.run(&ctx, AppCommand::Find),
+                T::ToggleSidebar => self.run(&ctx, AppCommand::ToggleSidebar),
+                T::Quick(q) => self.quick_connect(q),
+                T::ToggleTheme => {
+                    self.settings.theme = theme::toggle(self.settings.theme, theme::os_dark(&ctx));
+                }
+                T::Settings => {}
+            }
+        }
+
+        // Status bar (full width).
+        let focused = self.focused_pane();
+        let focused_profile = self
+            .active_tab()
+            .and_then(|tab| tab.root.profile(tab.focused).cloned());
+        let status_info = statusbar::Info {
+            pane: focused_profile
+                .as_ref()
+                .zip(focused)
+                .map(|(p, pane)| (p, self.sessions.status(pane))),
+            transfers: 0,
+            size: focused
+                .and_then(|p| self.sizes.get(&p))
+                .map(|s| (s.cols, s.rows)),
+            font: self.settings.font_size,
+            tabs: self.ws().tabs.len(),
+        };
+        egui::Panel::bottom("statusbar")
+            .exact_size(statusbar::HEIGHT)
+            .frame(egui::Frame::new())
+            .show(ui, |ui| statusbar::show(ui, &status_info, &t));
+
+        // Sessions sidebar.
+        if self.settings.sidebar {
+            let statuses = self.profile_statuses();
+            let active = focused_profile.as_ref().and_then(|p| {
+                matches!(
+                    statuses.get(&p.id),
+                    Some(PaneStatus::Connected | PaneStatus::Connecting)
+                )
+                .then_some(p.id.clone())
+            });
+            let open = sidebar::open_count(self.all_pane_statuses());
+            let mut actions = Vec::new();
+            let resp = egui::Panel::left("sidebar")
+                .resizable(true)
+                .default_size(self.settings.sidebar_w)
+                .size_range(crate::settings::SIDEBAR_W.0..=crate::settings::SIDEBAR_W.2)
+                .frame(egui::Frame::new().fill(t.sidebar))
+                .show(ui, |ui| {
+                    let view = SidebarView {
+                        lib: &self.library.lib,
+                        statuses: &statuses,
+                        active: active.as_deref(),
+                        open_panes: open,
+                        t: &t,
+                    };
+                    actions = self.sidebar_ui.show(ui, &view, &mut self.settings.expanded);
+                });
+            let w = resp.response.rect.width().round();
+            if (w - self.settings.sidebar_w).abs() >= 1.0 {
+                self.settings.sidebar_w = w;
+            }
+            self.handle_sidebar(actions);
+        }
+
         let infos = self.tab_infos();
         let active = self.ws().active_tab;
         egui::Panel::top("tabbar")
@@ -856,10 +1330,7 @@ impl eframe::App for FactermApp {
                     Some(TabBarAction::Select(i)) => self.select_tab(i),
                     Some(TabBarAction::Close(i)) => self.remove_tab(i),
                     Some(TabBarAction::New) => self.new_local_tab(),
-                    Some(TabBarAction::ToggleTheme) => {
-                        self.settings.theme =
-                            theme::toggle(self.settings.theme, theme::os_dark(&ctx));
-                    }
+                    Some(TabBarAction::DropSession(id)) => self.open_profile(&id),
                     None => {}
                 }
             });
@@ -887,9 +1358,11 @@ impl eframe::App for FactermApp {
         }
 
         let mut frame_out = None;
+        let mut central = egui::Rect::NOTHING;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.background))
             .show(ui, |ui| {
+                central = ui.max_rect();
                 if self.active_tab().is_none() {
                     self.welcome(ui);
                     return;
@@ -910,6 +1383,18 @@ impl eframe::App for FactermApp {
                 frame_out = Some(panes::show(ui, tab, &self.sessions, &opts, &t));
             });
 
+        if let Some(out) = &frame_out {
+            self.session_drop(&ctx, &out.rects);
+        } else if egui::DragAndDrop::has_payload_of_type::<SessionDrag>(&ctx)
+            && ctx.input(|i| i.pointer.any_released())
+            && let Some(d) = egui::DragAndDrop::take_payload::<SessionDrag>(&ctx)
+            && ctx
+                .pointer_latest_pos()
+                .is_some_and(|p| central.contains(p))
+        {
+            // Dropped on the welcome screen.
+            self.open_profile(&d.0);
+        }
         if let Some(out) = frame_out {
             self.find_bar(ui, &out.rects);
             for ev in out.events {
@@ -924,6 +1409,7 @@ impl eframe::App for FactermApp {
             }
         }
 
+        self.dialogs(&ctx);
         self.persist(&ctx);
 
         let all_panes: Vec<egui::Id> = self
@@ -944,5 +1430,22 @@ impl eframe::App for FactermApp {
             self.write_layout();
         }
         self.sessions.close_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drop_zones_follow_quarters() {
+        let r = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(100.0, 100.0));
+        assert_eq!(drop_zone(r, egui::pos2(10.0, 50.0)), DropZone::Left);
+        assert_eq!(drop_zone(r, egui::pos2(90.0, 50.0)), DropZone::Right);
+        assert_eq!(drop_zone(r, egui::pos2(50.0, 10.0)), DropZone::Top);
+        assert_eq!(drop_zone(r, egui::pos2(50.0, 90.0)), DropZone::Bottom);
+        assert_eq!(drop_zone(r, egui::pos2(50.0, 50.0)), DropZone::Center);
+        assert_eq!(zone_preview(r, DropZone::Right).min.x, 50.0);
+        assert_eq!(zone_preview(r, DropZone::Center), r);
     }
 }
