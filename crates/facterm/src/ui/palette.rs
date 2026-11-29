@@ -98,7 +98,7 @@ pub fn show(ctx: &egui::Context, p: &mut Palette, t: &Tokens) -> Option<Outcome>
                 .max_height(420.0)
                 .show(ui, |ui| {
                     if vis.is_empty() {
-                        ui.label(egui::RichText::new("Nothing matches.").color(t.muted_fg));
+                        ui.label(egui::RichText::new("Nothing matches.").color(t.text_dim));
                     }
                     for (row, &i) in vis.iter().enumerate() {
                         let item = &p.items[i];
@@ -109,10 +109,10 @@ pub fn show(ctx: &egui::Context, p: &mut Palette, t: &Tokens) -> Option<Outcome>
                         );
                         if sel {
                             ui.painter()
-                                .rect_filled(rect, 3.0, t.primary.gamma_multiply(0.25));
+                                .rect_filled(rect, 3.0, t.accent.gamma_multiply(0.25));
                             resp.scroll_to_me(None);
                         } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, 3.0, t.accent);
+                            ui.painter().rect_filled(rect, 3.0, t.hover);
                         }
                         let f = egui::FontId::new(12.5, egui::FontFamily::Proportional);
                         let small = egui::FontId::new(11.0, egui::FontFamily::Proportional);
@@ -121,21 +121,21 @@ pub fn show(ctx: &egui::Context, p: &mut Palette, t: &Tokens) -> Option<Outcome>
                             egui::Align2::LEFT_CENTER,
                             &item.label,
                             f,
-                            t.foreground,
+                            t.text,
                         );
                         ui.painter().text(
                             lr.right_center() + egui::vec2(10.0, 0.0),
                             egui::Align2::LEFT_CENTER,
                             &item.detail,
                             small.clone(),
-                            t.muted_fg,
+                            t.text_dim,
                         );
                         ui.painter().text(
                             rect.right_center() - egui::vec2(8.0, 0.0),
                             egui::Align2::RIGHT_CENTER,
                             &item.hint,
                             egui::FontId::new(11.0, egui::FontFamily::Monospace),
-                            t.muted_fg,
+                            t.text_dim,
                         );
                         if resp.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
                             p.selected = row;

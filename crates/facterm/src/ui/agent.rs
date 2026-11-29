@@ -124,7 +124,7 @@ pub fn queue_window(
         .default_width(480.0)
         .show(ctx, |ui| {
             if reqs.is_empty() {
-                ui.label(egui::RichText::new("Nothing is waiting.").color(t.muted_fg));
+                ui.label(egui::RichText::new("Nothing is waiting.").color(t.text_dim));
             }
             egui::ScrollArea::vertical()
                 .max_height(480.0)
@@ -162,7 +162,7 @@ pub fn activity_window(ctx: &egui::Context, open: &mut bool, log: &AuditLog, t: 
         .default_height(360.0)
         .show(ctx, |ui| {
             if log.entries().is_empty() {
-                ui.label(egui::RichText::new("No agent activity yet.").color(t.muted_fg));
+                ui.label(egui::RichText::new("No agent activity yet.").color(t.text_dim));
                 return;
             }
             egui::ScrollArea::vertical()
@@ -174,7 +174,7 @@ pub fn activity_window(ctx: &egui::Context, open: &mut bool, log: &AuditLog, t: 
                         .spacing([10.0, 3.0])
                         .show(ui, |ui| {
                             for h in ["Time (UTC)", "Tool", "Pane", "Text", "Decision"] {
-                                ui.label(egui::RichText::new(h).color(t.muted_fg).size(11.0));
+                                ui.label(egui::RichText::new(h).color(t.text_dim).size(11.0));
                             }
                             ui.end_row();
                             for e in log.entries() {
@@ -196,9 +196,9 @@ pub fn activity_window(ctx: &egui::Context, open: &mut bool, log: &AuditLog, t: 
                                 let color = if e.decision.starts_with("denied")
                                     || e.decision == "timed out"
                                 {
-                                    t.destructive
+                                    t.danger
                                 } else {
-                                    t.foreground
+                                    t.text
                                 };
                                 ui.label(egui::RichText::new(&e.decision).color(color));
                                 ui.end_row();
@@ -241,9 +241,9 @@ pub fn settings_section(
         (None, _) if prefs.enabled => "Not running.".into(),
         _ => "Off.".into(),
     };
-    ui.label(egui::RichText::new(status).color(t.muted_fg).size(11.0));
+    ui.label(egui::RichText::new(status).color(t.text_dim).size(11.0));
     if let Some(e) = v.error {
-        ui.colored_label(t.destructive, e);
+        ui.colored_label(t.danger, e);
     }
     ui.horizontal(|ui| {
         ui.label("Token");
@@ -283,7 +283,7 @@ pub fn settings_section(
     ui.label(
         egui::RichText::new("Setup for your agent:")
             .size(11.0)
-            .color(t.muted_fg),
+            .color(t.text_dim),
     );
     let url = v.url.clone().unwrap_or_else(|| {
         format!(

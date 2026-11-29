@@ -84,7 +84,7 @@ pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) -> Option<StatusAction> 
     let mut action = None;
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(bar, 0.0, t.chrome);
+    p.rect_filled(bar, 0.0, t.rail);
     p.line_segment(
         [bar.left_top(), bar.right_top()],
         egui::Stroke::new(1.0, t.border),
@@ -107,20 +107,20 @@ pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) -> Option<StatusAction> 
             let dot = match status {
                 PaneStatus::Connected => t.success,
                 PaneStatus::Connecting => t.warning,
-                PaneStatus::Error(_) => t.destructive,
-                _ => t.muted_fg,
+                PaneStatus::Error(_) => t.danger,
+                _ => t.text_dim,
             };
             p.circle_filled(egui::pos2(x + 3.0, y), 3.0, dot);
             x += 12.0;
-            put(status_word(status), t.foreground, &mut x);
-            put(&endpoint(profile), t.muted_fg, &mut x);
-            put(kind_label(profile), t.muted_fg, &mut x);
+            put(status_word(status), t.text, &mut x);
+            put(&endpoint(profile), t.text_dim, &mut x);
+            put(kind_label(profile), t.text_dim, &mut x);
             if let PaneStatus::Error(e) = status {
                 let first = e.lines().next().unwrap_or(e);
-                put(first, t.destructive, &mut x);
+                put(first, t.danger, &mut x);
             }
         }
-        None => put("No session", t.muted_fg, &mut x),
+        None => put("No session", t.text_dim, &mut x),
     }
     let mut rx = bar.right() - 10.0;
     let mut right = |text: String, color: egui::Color32| {
@@ -135,11 +135,11 @@ pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) -> Option<StatusAction> 
     };
     right(
         format!("{} tab{}", info.tabs, if info.tabs == 1 { "" } else { "s" }),
-        t.muted_fg,
+        t.text_dim,
     );
-    right(format!("{}px", info.font as u32), t.muted_fg);
+    right(format!("{}px", info.font as u32), t.text_dim);
     if let Some((c, r)) = info.size {
-        right(format!("{c}×{r}"), t.muted_fg);
+        right(format!("{c}×{r}"), t.text_dim);
     }
     let mut hits: Vec<(egui::Rect, StatusAction, &str)> = Vec::new();
     if let Some(pending) = info.agents {
@@ -148,7 +148,7 @@ pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) -> Option<StatusAction> 
             Align2::RIGHT_CENTER,
             "Disconnect agents",
             mono.clone(),
-            t.destructive,
+            t.danger,
         );
         hits.push((
             r,
@@ -195,7 +195,7 @@ pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) -> Option<StatusAction> 
     if let Some(n) = info.multiexec {
         right(
             format!("MultiExec · {n} pane{}", if n == 1 { "" } else { "s" }),
-            crate::theme::MULTIEXEC,
+            t.multiexec,
         );
     }
     if let Some(port) = info.tftp_port {
@@ -208,7 +208,7 @@ pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) -> Option<StatusAction> 
                 info.transfers,
                 if info.transfers == 1 { "" } else { "s" }
             ),
-            t.primary,
+            t.accent,
         );
     }
     for (r, what, tip) in hits {

@@ -2,7 +2,7 @@
 //! and connection overlays (baseline spec §9.6).
 
 use crate::session::{PaneStatus, SessionRuntime};
-use crate::theme::{self, Tokens};
+use crate::theme::Tokens;
 use egui::{Align2, CursorIcon, FontFamily, FontId, Rect, Sense, Stroke, pos2, vec2};
 use facterm_core::layout::{PaneId, Rect01, SplitDir};
 use facterm_core::transport::TermSize;
@@ -76,8 +76,8 @@ fn status_color(s: &PaneStatus, t: &Tokens) -> egui::Color32 {
     match s {
         PaneStatus::Connected => t.success,
         PaneStatus::Connecting => t.warning,
-        PaneStatus::Error(_) => t.destructive,
-        PaneStatus::Idle | PaneStatus::Closed => t.muted_fg,
+        PaneStatus::Error(_) => t.danger,
+        PaneStatus::Idle | PaneStatus::Closed => t.text_dim,
     }
 }
 
@@ -135,12 +135,9 @@ pub fn show(
         if multi {
             let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER_H));
             let (bg, fg) = if active {
-                (theme::PANE_HEADER_ACTIVE_BG, theme::PANE_HEADER_ACTIVE_FG)
+                (t.surface, t.text)
             } else {
-                (
-                    theme::PANE_HEADER_INACTIVE_BG,
-                    theme::PANE_HEADER_INACTIVE_FG,
-                )
+                (t.window, t.text_dim)
             };
             let hresp = ui.interact(header, pane_egui_id(pane).with("hdr"), Sense::click());
             if hresp.clicked() {
@@ -167,7 +164,7 @@ pub fn show(
                 Align2::LEFT_CENTER,
                 label,
                 FontId::new(9.5, FontFamily::Proportional),
-                theme::PANE_HEADER_INACTIVE_FG,
+                t.text_dim,
             );
             if let Some(mx) = opts.multiexec {
                 let hidden = hidden_multi_targets(tab, mx);
@@ -180,14 +177,14 @@ pub fn show(
                             if hidden == 1 { "" } else { "s" }
                         ),
                         FontId::new(9.5, FontFamily::Proportional),
-                        theme::MULTIEXEC,
+                        t.multiexec,
                     );
                 }
                 let included = !mx.excluded.contains(&pane);
                 let (text, col) = if included {
-                    ("MULTI", theme::MULTIEXEC)
+                    ("MULTI", t.multiexec)
                 } else {
-                    ("excluded", theme::PANE_HEADER_INACTIVE_FG)
+                    ("excluded", t.text_dim)
                 };
                 let chip = Rect::from_center_size(
                     header.right_center() - vec2(56.0, 0.0),
@@ -226,7 +223,7 @@ pub fn show(
                 Align2::CENTER_CENTER,
                 "×",
                 font,
-                if xr.hovered() { t.destructive } else { fg },
+                if xr.hovered() { t.danger } else { fg },
             );
             if xr.on_hover_text("Close pane").clicked() {
                 events.push(PaneEvent::Close(pane));
@@ -243,7 +240,7 @@ pub fn show(
             ui.painter().rect_stroke(
                 frame,
                 0.0,
-                egui::Stroke::new(2.0, theme::MULTIEXEC),
+                egui::Stroke::new(2.0, t.multiexec),
                 egui::StrokeKind::Inside,
             );
         }
@@ -367,7 +364,7 @@ pub fn show(
                     }
                     ui.separator();
                     if ui
-                        .button(egui::RichText::new("Close pane").color(t.destructive))
+                        .button(egui::RichText::new("Close pane").color(t.danger))
                         .clicked()
                     {
                         events.push(PaneEvent::Close(pane));
@@ -388,7 +385,7 @@ pub fn show(
                     Align2::CENTER_CENTER,
                     "Not connected",
                     FontId::new(13.0, FontFamily::Proportional),
-                    theme::PANE_HEADER_ACTIVE_FG,
+                    t.text,
                 );
                 let btn = Rect::from_center_size(c + vec2(0.0, 30.0), vec2(110.0, 26.0));
                 let mut child = ui.new_child(
@@ -410,7 +407,7 @@ pub fn show(
             ui.painter().rect_stroke(
                 to_px(area, *r01).shrink(1.0),
                 0.0,
-                Stroke::new(1.0, t.primary.gamma_multiply(0.7)),
+                Stroke::new(1.0, t.accent.gamma_multiply(0.7)),
                 egui::StrokeKind::Inside,
             );
         }
@@ -452,7 +449,7 @@ pub fn show(
                 )
                 .on_hover_cursor(cursor);
             let color = if resp.hovered() || resp.dragged() {
-                t.primary
+                t.accent
             } else {
                 egui::Color32::from_white_alpha(26)
             };
@@ -490,13 +487,13 @@ fn overlay(
                 Align2::RIGHT_TOP,
                 "↻ connecting",
                 small,
-                theme::PANE_HEADER_INACTIVE_FG,
+                t.text_dim,
             );
         }
         PaneStatus::Closed | PaneStatus::Error(_) => {
             let (dot, msg) = match status {
-                PaneStatus::Error(e) => (t.destructive, format!("Connection failed: {e}")),
-                _ => (theme::PANE_HEADER_INACTIVE_FG, "Session closed".to_string()),
+                PaneStatus::Error(e) => (t.danger, format!("Connection failed: {e}")),
+                _ => (t.text_dim, "Session closed".to_string()),
             };
             let msg: String = msg.chars().take(90).collect();
             let text_w = ui.fonts_mut(|f| {
@@ -510,7 +507,7 @@ fn overlay(
             ui.painter().rect(
                 chip,
                 4.0,
-                theme::PANE_HEADER_ACTIVE_BG,
+                t.surface,
                 Stroke::new(1.0, egui::Color32::from_white_alpha(26)),
                 egui::StrokeKind::Inside,
             );
@@ -529,9 +526,9 @@ fn overlay(
                 btn,
                 3.0,
                 if r.hovered() {
-                    t.primary
+                    t.accent
                 } else {
-                    t.primary.gamma_multiply(0.8)
+                    t.accent.gamma_multiply(0.8)
                 },
             );
             ui.painter().text(

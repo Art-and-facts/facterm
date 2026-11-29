@@ -68,7 +68,7 @@ pub fn show(
     let mut action = None;
     let (bar, bar_resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
-    ui.painter().rect_filled(bar, 0.0, t.chrome);
+    ui.painter().rect_filled(bar, 0.0, t.rail);
     ui.painter().line_segment(
         [bar.left_bottom(), bar.right_bottom()],
         egui::Stroke::new(1.0, t.border),
@@ -83,7 +83,7 @@ pub fn show(
         FontFamily::Name(crate::fonts::FAMILY_UI_MEDIUM.into()),
     );
     let ws_w = ui.fonts_mut(|f| {
-        f.layout_no_wrap(ws_name.clone(), ws_font.clone(), t.foreground)
+        f.layout_no_wrap(ws_name.clone(), ws_font.clone(), t.text)
             .size()
             .x
     }) + 30.0;
@@ -92,24 +92,21 @@ pub fn show(
     ui.painter().rect_filled(
         ws_rect,
         0.0,
-        if ws_resp.hovered() {
-            t.accent
-        } else {
-            t.chrome
-        },
+        if ws_resp.hovered() { t.hover } else { t.rail },
     );
     ui.painter().text(
         ws_rect.left_center() + vec2(10.0, 0.0),
         Align2::LEFT_CENTER,
         crate::ui::sidebar::elide(ui, &ws_name, &ws_font, ws_rect.width() - 28.0),
         ws_font,
-        t.foreground,
+        t.text,
     );
-    crate::ui::icons::chevron(
+    crate::ui::icons::paint(
         ui.painter(),
         ws_rect.right_center() - vec2(10.0, 0.0),
-        true,
-        t.muted_fg,
+        crate::ui::icons::CARET_DOWN,
+        11.0,
+        t.text_dim,
     );
     ui.painter().line_segment(
         [ws_rect.right_top(), ws_rect.right_bottom()],
@@ -170,7 +167,7 @@ pub fn show(
             }
         });
         if ui
-            .button(egui::RichText::new("Close workspace…").color(t.destructive))
+            .button(egui::RichText::new("Close workspace…").color(t.danger))
             .clicked()
         {
             action = Some(TabBarAction::CloseWorkspace);
@@ -188,11 +185,7 @@ pub fn show(
     for (i, tab) in tabs.iter().enumerate() {
         // [10 title 8 LABEL 6 (x) 8]; titles are elided to keep tabs <= MAX_TAB_W.
         let measure = |s: &str, f: &FontId| {
-            ui.fonts_mut(|fo| {
-                fo.layout_no_wrap(s.to_string(), f.clone(), t.foreground)
-                    .size()
-                    .x
-            })
+            ui.fonts_mut(|fo| fo.layout_no_wrap(s.to_string(), f.clone(), t.text).size().x)
         };
         let label_w = measure(tab.type_label, &small);
         let extra = if tab.extra > 0 {
@@ -230,7 +223,7 @@ pub fn show(
             ui.painter().rect_filled(
                 egui::Rect::from_min_size(rect.left_top(), vec2(2.0, HEIGHT)),
                 0.0,
-                t.primary,
+                t.accent,
             );
         }
         if let Some(d) = resp.dnd_release_payload::<TabDrag>()
@@ -270,31 +263,31 @@ pub fn show(
         });
         let selected = i == active;
         let bg = if selected {
-            t.background
+            t.window
         } else if resp.hovered() {
-            t.accent
+            t.hover
         } else {
-            t.chrome
+            t.rail
         };
         ui.painter().rect_filled(rect, 0.0, bg);
         if tab.multi {
             ui.painter().rect_filled(
                 egui::Rect::from_min_size(rect.left_top(), vec2(w, 3.0)),
                 0.0,
-                crate::theme::MULTIEXEC,
+                t.multiexec,
             );
         } else if selected {
             ui.painter().rect_filled(
                 egui::Rect::from_min_size(rect.left_top(), vec2(w, 2.0)),
                 0.0,
-                t.primary,
+                t.accent,
             );
         }
         ui.painter().line_segment(
             [rect.right_top(), rect.right_bottom()],
             egui::Stroke::new(1.0, t.border),
         );
-        let fg = if selected { t.foreground } else { t.muted_fg };
+        let fg = if selected { t.text } else { t.text_dim };
         let dot = rect.left_center() + vec2(12.0, 0.0);
         match &tab.status {
             crate::session::PaneStatus::Connected => {
@@ -303,12 +296,10 @@ pub fn show(
             crate::session::PaneStatus::Connecting => {
                 ui.painter().circle_filled(dot, 3.0, t.warning)
             }
-            crate::session::PaneStatus::Error(_) => {
-                ui.painter().circle_filled(dot, 3.0, t.destructive)
-            }
+            crate::session::PaneStatus::Error(_) => ui.painter().circle_filled(dot, 3.0, t.danger),
             _ => ui
                 .painter()
-                .circle_stroke(dot, 2.5, egui::Stroke::new(1.0, t.muted_fg)),
+                .circle_stroke(dot, 2.5, egui::Stroke::new(1.0, t.text_dim)),
         };
         if let Some(c) = tab.color {
             let [r, g, b] = c.rgb();
@@ -324,7 +315,7 @@ pub fn show(
                 Align2::RIGHT_CENTER,
                 &extra,
                 small.clone(),
-                t.muted_fg,
+                t.text_dim,
             );
         }
         ui.painter().text(
@@ -339,13 +330,13 @@ pub fn show(
             Align2::RIGHT_CENTER,
             tab.type_label,
             small.clone(),
-            t.muted_fg,
+            t.text_dim,
         );
         let close =
             egui::Rect::from_center_size(rect.right_center() - vec2(14.0, 0.0), vec2(16.0, 16.0));
         let close_resp = ui.interact(close, id.with("x"), Sense::click());
         if close_resp.hovered() {
-            ui.painter().rect_filled(close, 3.0, t.muted);
+            ui.painter().rect_filled(close, 3.0, t.field);
         }
         ui.painter().text(
             close.center(),
@@ -364,14 +355,14 @@ pub fn show(
     let plus = egui::Rect::from_min_size(egui::pos2(x, bar.top()), vec2(32.0, HEIGHT));
     let plus_resp = ui.interact(plus, ui.scope_id().with("tab-new"), Sense::click());
     if plus_resp.hovered() {
-        ui.painter().rect_filled(plus, 0.0, t.accent);
+        ui.painter().rect_filled(plus, 0.0, t.hover);
     }
     ui.painter().text(
         plus.center(),
         Align2::CENTER_CENTER,
         "+",
         FontId::new(16.0, FontFamily::Proportional),
-        t.muted_fg,
+        t.text_dim,
     );
     if plus_resp.on_hover_text("New local terminal").clicked() {
         action = Some(TabBarAction::New);
