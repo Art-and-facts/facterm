@@ -1,7 +1,7 @@
 #![allow(dead_code)] // an icon palette: not every entry is used everywhere
-//! Phosphor icons (MIT, v2.1.1), embedded as fonts: Regular is a fallback of
-//! the proportional family, so a glyph renders inline in any UI text; Fill is
-//! its own family (`fonts::FAMILY_ICON_FILL`) for selected states.
+//! Phosphor icons (MIT, v2.1.1), embedded as fonts in icons-only families
+//! (`fonts::FAMILY_ICON`, `fonts::FAMILY_ICON_FILL`). Draw them with `paint`,
+//! or with `font(size)` / `rich(icon, size)` inside text.
 
 use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2};
 use facterm_core::profile::SessionKind;
@@ -123,15 +123,19 @@ pub fn for_kind(kind: &SessionKind) -> char {
     }
 }
 
+/// The Regular icon font at `size`.
+pub fn font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(crate::fonts::FAMILY_ICON.into()))
+}
+
+/// An icon as rich text (for buttons and labels).
+pub fn rich(icon: char, size: f32) -> egui::RichText {
+    egui::RichText::new(icon.to_string()).font(font(size))
+}
+
 /// Paints `icon` (Regular weight) centred on `c`.
 pub fn paint(p: &Painter, c: Pos2, icon: char, size: f32, color: Color32) {
-    p.text(
-        c,
-        Align2::CENTER_CENTER,
-        icon,
-        FontId::proportional(size),
-        color,
-    );
+    p.text(c, Align2::CENTER_CENTER, icon, font(size), color);
 }
 
 /// Paints `icon` in the Fill weight centred on `c`.
@@ -146,6 +150,15 @@ pub fn paint_fill(p: &Painter, c: Pos2, icon: char, size: f32, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icons_draw_from_the_icon_families() {
+        let fam = |f: egui::FontId| f.family;
+        assert_eq!(
+            fam(font(14.0)),
+            FontFamily::Name(crate::fonts::FAMILY_ICON.into())
+        );
+    }
 
     #[test]
     fn names_and_codepoints_are_unique() {

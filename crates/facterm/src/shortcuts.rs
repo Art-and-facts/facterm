@@ -40,10 +40,15 @@ pub enum AppCommand {
     ToggleAi,
     QuickScan,
     AnalyzeDevice,
+    ShowHome,
+    ToggleHighlight,
+    ToggleTftp,
+    OpenSettings,
 }
 
 /// Commands offered in the palette, with their labels (baseline §8 order).
 pub const COMMANDS: &[(AppCommand, &str)] = &[
+    (AppCommand::ShowHome, "Go to Hosts"),
     (AppCommand::NewSession, "New session…"),
     (AppCommand::NewLocalTab, "New local terminal"),
     (AppCommand::QuickConnect, "Quick connect…"),
@@ -69,6 +74,9 @@ pub const COMMANDS: &[(AppCommand, &str)] = &[
     (AppCommand::FontBigger, "Increase font size"),
     (AppCommand::FontSmaller, "Decrease font size"),
     (AppCommand::FontReset, "Reset font size"),
+    (AppCommand::ToggleHighlight, "Toggle highlighting"),
+    (AppCommand::ToggleTftp, "TFTP server…"),
+    (AppCommand::OpenSettings, "Settings…"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,7 +243,8 @@ pub fn label(cmd: AppCommand, os: Os) -> String {
         GotoWorkspace(_) => ("Cmd+Ctrl+1…9", "Ctrl+Alt+Shift+1…9"),
         MoveTabLeft => ("Cmd+Alt+Shift+[", "Ctrl+Shift+PageUp"),
         MoveTabRight => ("Cmd+Alt+Shift+]", "Ctrl+Shift+PageDown"),
-        ExportOutput | QuickScan | AnalyzeDevice => ("", ""),
+        ExportOutput | QuickScan | AnalyzeDevice | ShowHome | ToggleHighlight | ToggleTftp
+        | OpenSettings => ("", ""),
         ToggleAi => ("Cmd+I", "Ctrl+Shift+I"),
     };
     match os {
@@ -284,6 +293,43 @@ pub fn take_commands(ctx: &egui::Context, os: Os) -> Vec<AppCommand> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn new_commands_in_palette() {
+        for (c, l) in [
+            (AppCommand::ShowHome, "Go to Hosts"),
+            (AppCommand::ToggleHighlight, "Toggle highlighting"),
+            (AppCommand::ToggleTftp, "TFTP server…"),
+            (AppCommand::OpenSettings, "Settings…"),
+        ] {
+            assert!(COMMANDS.contains(&(c, l)), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn new_commands_unbound() {
+        let new = [
+            AppCommand::ShowHome,
+            AppCommand::ToggleHighlight,
+            AppCommand::ToggleTftp,
+            AppCommand::OpenSettings,
+        ];
+        for os in [Os::Mac, Os::Other] {
+            for key in Key::ALL {
+                for bits in 0u8..32 {
+                    let m = Modifiers {
+                        alt: bits & 1 != 0,
+                        ctrl: bits & 2 != 0,
+                        shift: bits & 4 != 0,
+                        mac_cmd: bits & 8 != 0,
+                        command: bits & 16 != 0,
+                    };
+                    let got = match_shortcut(*key, m, os);
+                    assert!(!got.is_some_and(|c| new.contains(&c)), "{key:?} {m:?}");
+                }
+            }
+        }
+    }
+
     use super::*;
     use egui::{Key, Modifiers};
 
@@ -429,7 +475,13 @@ mod tests {
                 label(*c, Os::Mac).is_empty(),
                 matches!(
                     *c,
-                    AppCommand::ExportOutput | AppCommand::QuickScan | AppCommand::AnalyzeDevice
+                    AppCommand::ExportOutput
+                        | AppCommand::QuickScan
+                        | AppCommand::AnalyzeDevice
+                        | AppCommand::ShowHome
+                        | AppCommand::ToggleHighlight
+                        | AppCommand::ToggleTftp
+                        | AppCommand::OpenSettings
                 ),
                 "{l}"
             );

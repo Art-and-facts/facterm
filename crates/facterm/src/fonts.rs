@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 pub const FAMILY_UI_MEDIUM: &str = "ui-medium";
 pub const FAMILY_UI_SEMIBOLD: &str = "ui-semibold";
-/// Phosphor icons, Fill weight (Regular is a fallback of every UI family).
+/// Phosphor icons, Regular and Fill weights (icons-only families: never a
+/// fallback of the UI font, which has its own private-use glyphs).
+pub const FAMILY_ICON: &str = "icon";
 pub const FAMILY_ICON_FILL: &str = "icon-fill";
 
 macro_rules! font {
@@ -55,12 +57,7 @@ pub fn definitions() -> FontDefinitions {
         v.extend(fallbacks.iter().cloned());
         v
     };
-    // UI faces: the icon font right after the face, so icons render inline.
-    let ui_family = |primary: &str| {
-        let mut v = vec![primary.to_string(), "phosphor".to_string()];
-        v.extend(fallbacks.iter().cloned());
-        v
-    };
+    let ui_family = family;
     defs.families
         .insert(FontFamily::Name(FAMILY_MONO.into()), family("jbm-regular"));
     defs.families.insert(
@@ -82,6 +79,10 @@ pub fn definitions() -> FontDefinitions {
     defs.families.insert(
         FontFamily::Name(FAMILY_UI_SEMIBOLD.into()),
         ui_family("inter-semibold"),
+    );
+    defs.families.insert(
+        FontFamily::Name(FAMILY_ICON.into()),
+        vec!["phosphor".to_string()],
     );
     defs.families.insert(
         FontFamily::Name(FAMILY_ICON_FILL.into()),
@@ -178,7 +179,16 @@ mod tests {
         ctx.run_ui(Default::default(), |_| {})
             .textures_delta
             .clear();
-        let regular = egui::FontId::proportional(14.0);
+        // Icons come from an icons-only family: Inter has its own glyphs at
+        // some private-use codepoints, so a fallback chain would show those.
+        let regular = egui::FontId::new(14.0, FontFamily::Name(FAMILY_ICON.into()));
+        assert_eq!(
+            definitions().families[&FontFamily::Name(FAMILY_ICON.into())],
+            vec!["phosphor".to_string()]
+        );
+        assert!(
+            !definitions().families[&FontFamily::Proportional].contains(&"phosphor".to_string())
+        );
         let fill = egui::FontId::new(14.0, FontFamily::Name(FAMILY_ICON_FILL.into()));
         let missing: Vec<&str> = ctx.fonts_mut(|f| {
             crate::ui::icons::ALL
@@ -188,6 +198,42 @@ mod tests {
                 .collect()
         });
         assert!(missing.is_empty(), "missing glyphs: {missing:?}");
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+    }
+
+    #[test]
+    fn icons_render_from_phosphor_at_one_em() {
+        // Phosphor glyphs are one em wide; a glyph from another font is not.
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+        for fam in [FAMILY_ICON, FAMILY_ICON_FILL] {
+            let font = egui::FontId::new(40.0, FontFamily::Name(fam.into()));
+            let bad: Vec<(&str, f32)> = ctx.fonts_mut(|f| {
+                crate::ui::icons::ALL
+                    .iter()
+                    .map(|(n, c)| (*n, f.glyph_width(&font, *c)))
+                    .filter(|(_, w)| (w - 40.0).abs() > 0.5)
+                    .collect()
+            });
+            assert!(bad.is_empty(), "{fam}: {bad:?}");
+            // The layout path (shaping) must agree with the per-glyph path.
+            let bad_layout: Vec<(&str, f32)> = ctx.fonts_mut(|f| {
+                crate::ui::icons::ALL
+                    .iter()
+                    .map(|(n, c)| {
+                        let g = f.layout_no_wrap(c.to_string(), font.clone(), egui::Color32::WHITE);
+                        (*n, g.size().x)
+                    })
+                    .filter(|(_, w)| (w - 40.0).abs() > 0.5)
+                    .collect()
+            });
+            assert!(bad_layout.is_empty(), "{fam} layout: {bad_layout:?}");
+        }
         ctx.run_ui(Default::default(), |_| {})
             .textures_delta
             .clear();
