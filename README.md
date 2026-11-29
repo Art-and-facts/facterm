@@ -165,6 +165,8 @@ crates/
 docs/superpowers/     design spec, baseline spec of the Electron app, stage plans
 ```
 
+The app icon's source is `crates/facterm/assets/icon.svg`. After changing it, run `python3 crates/facterm/assets/make_icons.py` on macOS 14 or later. It regenerates the PNG, `.ico` and `.icns` files the packages and the window use.
+
 ## License
 
 MIT. facterm contains no MobaXterm code or artwork.

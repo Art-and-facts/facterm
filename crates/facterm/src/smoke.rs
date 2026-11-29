@@ -4,7 +4,7 @@
 //!   (a literal `\r` in the value becomes Enter).
 //! - `FACTERM_SMOKE_SHOT=<file.png>`: after `FACTERM_SMOKE_DELAY` seconds
 //!   (default 3), save a screenshot of the window and exit.
-//! - `FACTERM_SMOKE_VIEW=home|home-list|settings[:<section>]|session:<kind>|tftp|palette|ai`:
+//! - `FACTERM_SMOKE_VIEW=home|home-list|settings[:<section>]|session:<kind>|tftp|palette|ai|about-panel`:
 //!   open that screen first.
 //! - `FACTERM_SMOKE_THEME=light|dark`: force the theme.
 
@@ -22,6 +22,8 @@ pub enum View {
     Tftp,
     Palette,
     Ai,
+    /// The native About panel, opened through facterm → About facterm.
+    AboutPanel,
 }
 
 pub fn parse_view(s: &str) -> Option<View> {
@@ -37,6 +39,7 @@ pub fn parse_view(s: &str) -> Option<View> {
         ("tftp", None) => View::Tftp,
         ("palette", None) => View::Palette,
         ("ai", None) => View::Ai,
+        ("about-panel", None) => View::AboutPanel,
         ("settings", None) => View::Settings(S::General),
         ("settings", Some(a)) => View::Settings(match a {
             "general" => S::General,
@@ -210,6 +213,7 @@ mod tests {
         assert_eq!(parse_view("tftp"), Some(View::Tftp));
         assert_eq!(parse_view("palette"), Some(View::Palette));
         assert_eq!(parse_view("ai"), Some(View::Ai));
+        assert_eq!(parse_view("about-panel"), Some(View::AboutPanel));
         assert_eq!(parse_view("settings:nope"), None);
         assert_eq!(parse_view("garbage"), None);
         assert_eq!(parse_view(""), None);
