@@ -53,12 +53,13 @@ jobs:
       - name: release build (native)
         if: matrix.cross == null
         run: cargo build --release -p facterm
-      - name: facterm mcp answers over piped stdio (Windows GUI exe)
+      - name: facterm-mcp answers over piped stdio (Windows console shim)
         if: matrix.cross == null && runner.os == 'Windows'
         shell: pwsh
         run: |
+          cargo build --release -p facterm-mcp
           $env:FACTERM_DATA_DIR = "$env:RUNNER_TEMP\fdata"
-          $out = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | & target\release\facterm.exe mcp
+          $out = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | & target\release\facterm-mcp.exe
           Write-Output $out
           if ("$out" -notmatch 'not running') { Write-Error "unexpected answer"; exit 1 }
       - name: facterm mcp answers over piped stdio
