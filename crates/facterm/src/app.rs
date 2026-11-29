@@ -1531,7 +1531,7 @@ impl FactermApp {
                 .size_range(300.0..=640.0)
                 .frame(
                     egui::Frame::new()
-                        .fill(t.sidebar)
+                        .fill(t.surface)
                         .inner_margin(egui::Margin::same(8)),
                 )
                 .show(ui, |ui| {
@@ -1977,11 +1977,11 @@ impl FactermApp {
             egui::Id::unique("drop-preview"),
         ));
         let preview = zone_preview(rect, zone);
-        painter.rect_filled(preview, 4.0, t.primary.gamma_multiply(0.25));
+        painter.rect_filled(preview, 4.0, t.accent.gamma_multiply(0.25));
         painter.rect_stroke(
             preview,
             4.0,
-            egui::Stroke::new(1.5, t.primary),
+            egui::Stroke::new(1.5, t.accent),
             egui::StrokeKind::Inside,
         );
         if ctx.input(|i| i.pointer.any_released())
@@ -2554,7 +2554,7 @@ impl FactermApp {
     fn welcome(&mut self, ui: &mut egui::Ui) {
         let t = self.tokens;
         let rect = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(rect, 0.0, t.background);
+        ui.painter().rect_filled(rect, 0.0, t.window);
         let c = rect.center();
         ui.painter().text(
             c - vec2(0.0, 110.0),
@@ -2564,14 +2564,14 @@ impl FactermApp {
                 30.0,
                 FontFamily::Name(crate::fonts::FAMILY_UI_MEDIUM.into()),
             ),
-            t.foreground,
+            t.text,
         );
         ui.painter().text(
             c - vec2(0.0, 78.0),
             Align2::CENTER_CENTER,
             "Terminal and network toolkit",
             FontId::new(13.0, FontFamily::Proportional),
-            t.muted_fg,
+            t.text_dim,
         );
         let btn = egui::Rect::from_center_size(c - vec2(95.0, 30.0), vec2(180.0, 30.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(btn));
@@ -2607,7 +2607,7 @@ impl FactermApp {
                 Align2::RIGHT_CENTER,
                 *what,
                 f.clone(),
-                t.muted_fg,
+                t.text_dim,
             );
             ui.painter().text(
                 egui::pos2(c.x + 10.0, y),
@@ -2617,7 +2617,7 @@ impl FactermApp {
                     12.0,
                     FontFamily::Name(facterm_term::view::FAMILY_MONO.into()),
                 ),
-                t.foreground,
+                t.text,
             );
         }
         ui.allocate_rect(rect, egui::Sense::hover());
@@ -2870,7 +2870,7 @@ impl eframe::App for FactermApp {
                 .resizable(true)
                 .default_size(self.settings.sidebar_w)
                 .size_range(crate::settings::SIDEBAR_W.0..=crate::settings::SIDEBAR_W.2)
-                .frame(egui::Frame::new().fill(t.sidebar))
+                .frame(egui::Frame::new().fill(t.surface))
                 .show(ui, |ui| {
                     let view = SidebarView {
                         lib: &self.library.lib,
@@ -3003,7 +3003,7 @@ impl eframe::App for FactermApp {
         let mut explorer_actions: Option<(PaneId, Vec<explorer::Action>)> = None;
         let mut central = egui::Rect::NOTHING;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(t.background))
+            .frame(egui::Frame::new().fill(t.window))
             .show(ui, |ui| {
                 central = ui.max_rect();
                 if self.active_tab().is_none() {
@@ -3028,7 +3028,7 @@ impl eframe::App for FactermApp {
                         .size_range(crate::settings::EXPLORER_W.0..=crate::settings::EXPLORER_W.2)
                         .frame(
                             egui::Frame::new()
-                                .fill(t.sidebar)
+                                .fill(t.surface)
                                 .inner_margin(egui::Margin::symmetric(4, 2)),
                         )
                         .show(ui, |ui| match self.sessions.files(focused_pane) {
@@ -3079,7 +3079,7 @@ impl eframe::App for FactermApp {
                                     PaneStatus::Connected => "This session has no file view.",
                                     _ => "Connect to browse files.",
                                 };
-                                ui.label(egui::RichText::new(msg).color(t.muted_fg));
+                                ui.label(egui::RichText::new(msg).color(t.text_dim));
                             }
                         });
                     let w = resp.response.rect.width().round();

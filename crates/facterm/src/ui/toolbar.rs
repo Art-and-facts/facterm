@@ -50,7 +50,7 @@ impl ToolbarState {
     pub fn show(&mut self, ui: &mut egui::Ui, v: &ToolbarView, t: &Tokens) -> Option<Action> {
         let mut action = None;
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
-        ui.painter().rect_filled(bar, 0.0, t.chrome);
+        ui.painter().rect_filled(bar, 0.0, t.rail);
         ui.painter().line_segment(
             [bar.left_bottom(), bar.right_bottom()],
             egui::Stroke::new(1.0, t.border),
@@ -67,7 +67,7 @@ impl ToolbarState {
                       active: bool|
          -> bool {
             let w = ui.fonts_mut(|f| {
-                f.layout_no_wrap(label.to_string(), font.clone(), t.foreground)
+                f.layout_no_wrap(label.to_string(), font.clone(), t.text)
                     .size()
                     .x
             }) + 16.0;
@@ -84,14 +84,14 @@ impl ToolbarState {
             );
             if active {
                 ui.painter()
-                    .rect_filled(r, 4.0, t.primary.gamma_multiply(0.25));
+                    .rect_filled(r, 4.0, t.accent.gamma_multiply(0.25));
             } else if enabled && resp.hovered() {
-                ui.painter().rect_filled(r, 4.0, t.accent);
+                ui.painter().rect_filled(r, 4.0, t.hover);
             }
             let color = if enabled {
-                t.foreground
+                t.text
             } else {
-                t.muted_fg.gamma_multiply(0.6)
+                t.text_dim.gamma_multiply(0.6)
             };
             ui.painter().text(
                 r.center(),
@@ -227,7 +227,7 @@ impl ToolbarState {
         let mut rx = bar.right() - 8.0;
         let mut right = |ui: &mut egui::Ui, label: &str, tip: &str| -> bool {
             let w = ui.fonts_mut(|f| {
-                f.layout_no_wrap(label.to_string(), font.clone(), t.foreground)
+                f.layout_no_wrap(label.to_string(), font.clone(), t.text)
                     .size()
                     .x
             }) + 16.0;
@@ -236,14 +236,14 @@ impl ToolbarState {
             rx -= 2.0;
             let resp = ui.interact(r, ui.scope_id().with(("tbr", label)), Sense::click());
             if resp.hovered() {
-                ui.painter().rect_filled(r, 4.0, t.accent);
+                ui.painter().rect_filled(r, 4.0, t.hover);
             }
             ui.painter().text(
                 r.center(),
                 Align2::CENTER_CENTER,
                 label,
                 font.clone(),
-                t.muted_fg,
+                t.text_dim,
             );
             resp.on_hover_text(tip).clicked()
         };
@@ -260,11 +260,9 @@ impl ToolbarState {
             let r = egui::Rect::from_min_size(egui::pos2(qx, y - 12.0), vec2(w, 24.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
             if self.quick_invalid {
-                child.visuals_mut().widgets.inactive.bg_stroke =
-                    egui::Stroke::new(1.0, t.destructive);
-                child.visuals_mut().widgets.hovered.bg_stroke =
-                    egui::Stroke::new(1.0, t.destructive);
-                child.visuals_mut().selection.stroke = egui::Stroke::new(1.0, t.destructive);
+                child.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0, t.danger);
+                child.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::new(1.0, t.danger);
+                child.visuals_mut().selection.stroke = egui::Stroke::new(1.0, t.danger);
             }
             let resp = child.add_sized(
                 r.size(),

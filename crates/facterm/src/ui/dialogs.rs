@@ -92,9 +92,9 @@ pub fn show(ctx: &egui::Context, m: &mut Modal, t: &Tokens) -> Option<Answer> {
                     ui.add_space(10.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = egui::RichText::new(ok.as_str()).color(if *danger {
-                            t.destructive
+                            t.danger
                         } else {
-                            t.foreground
+                            t.text
                         });
                         let b = ui.button(label);
                         if b.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {

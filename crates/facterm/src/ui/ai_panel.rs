@@ -46,7 +46,7 @@ pub fn show(
     if !model_label.is_empty() {
         ui.label(
             egui::RichText::new(model_label)
-                .color(t.muted_fg)
+                .color(t.text_dim)
                 .size(11.0),
         );
     }
@@ -54,7 +54,7 @@ pub fn show(
         egui::RichText::new(
             "Terminal context is redacted (IPs, passwords, keys) before it leaves your device.",
         )
-        .color(t.muted_fg)
+        .color(t.text_dim)
         .size(11.0),
     );
     ui.separator();
@@ -81,7 +81,7 @@ pub fn show(
                     Role::User => {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                             egui::Frame::new()
-                                .fill(t.primary.gamma_multiply(0.15))
+                                .fill(t.accent.gamma_multiply(0.15))
                                 .corner_radius(6.0)
                                 .inner_margin(8.0)
                                 .show(ui, |ui| {
@@ -92,14 +92,14 @@ pub fn show(
                     }
                     Role::Error => {
                         egui::Frame::new()
-                            .fill(t.destructive.gamma_multiply(0.15))
+                            .fill(t.danger.gamma_multiply(0.15))
                             .corner_radius(6.0)
                             .inner_margin(8.0)
                             .show(ui, |ui| {
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(format!("⚠ {}", m.text))
-                                            .color(t.destructive),
+                                            .color(t.danger),
                                     )
                                     .wrap(),
                                 );
@@ -107,7 +107,7 @@ pub fn show(
                     }
                     Role::Assistant => {
                         egui::Frame::new()
-                            .fill(t.accent)
+                            .fill(t.hover)
                             .corner_radius(6.0)
                             .inner_margin(8.0)
                             .show(ui, |ui| {
@@ -127,7 +127,7 @@ pub fn show(
             if busy {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(egui::RichText::new("Thinking…").color(t.muted_fg));
+                    ui.label(egui::RichText::new("Thinking…").color(t.text_dim));
                 });
             }
         });
@@ -159,7 +159,7 @@ pub fn show(
     if let Some(n) = st.last_context_lines {
         ui.label(
             egui::RichText::new(format!("Sent the last {n} lines (redacted)."))
-                .color(t.muted_fg)
+                .color(t.text_dim)
                 .size(11.0),
         );
     }
@@ -177,17 +177,17 @@ fn prose(ui: &mut egui::Ui, text: &str, t: &Tokens) {
         }
         let mut job = egui::text::LayoutJob::default();
         let body = egui::TextFormat {
-            color: t.foreground,
+            color: t.text,
             ..Default::default()
         };
         let mono = egui::TextFormat {
             font_id: egui::FontId::monospace(12.0),
-            color: t.foreground,
-            background: t.muted.gamma_multiply(0.6),
+            color: t.text,
+            background: t.field.gamma_multiply(0.6),
             ..Default::default()
         };
         let bold = egui::TextFormat {
-            color: t.foreground,
+            color: t.text,
             font_id: egui::FontId::proportional(13.0),
             ..Default::default()
         };
@@ -230,7 +230,7 @@ fn code_block(
     t: &Tokens,
 ) {
     egui::Frame::new()
-        .fill(t.background)
+        .fill(t.window)
         .corner_radius(4.0)
         .inner_margin(6.0)
         .show(ui, |ui| {
@@ -239,7 +239,7 @@ fn code_block(
                 egui::Label::new(
                     egui::RichText::new(body.trim_end())
                         .monospace()
-                        .color(t.foreground),
+                        .color(t.text),
                 )
                 .wrap(),
             );
@@ -283,7 +283,7 @@ pub fn settings_dialog(
         ui.heading("Bring your own AI");
         ui.label(
             egui::RichText::new("Your API key is stored in the system keychain on this device.")
-                .color(t.muted_fg)
+                .color(t.text_dim)
                 .size(11.0),
         );
         ui.add_space(6.0);
@@ -319,7 +319,7 @@ pub fn settings_dialog(
                         egui::RichText::new(
                             "Any OpenAI-compatible server: Ollama, LM Studio, llama.cpp, vLLM…",
                         )
-                        .color(t.muted_fg)
+                        .color(t.text_dim)
                         .size(11.0),
                     );
                     ui.end_row();
@@ -361,7 +361,7 @@ pub fn settings_dialog(
                         "The model name exactly as your server exposes it, e.g. llama3.1"
                     }
                 };
-                ui.label(egui::RichText::new(examples).color(t.muted_fg).size(11.0));
+                ui.label(egui::RichText::new(examples).color(t.text_dim).size(11.0));
                 ui.end_row();
             });
         ui.add_space(8.0);
@@ -393,7 +393,7 @@ pub fn confirm_run(ctx: &egui::Context, session: &str, text: &str, t: &Tokens) -
             "These lines will be typed into “{session}” and run with Enter:"
         ));
         egui::Frame::new()
-            .fill(t.background)
+            .fill(t.window)
             .inner_margin(6.0)
             .corner_radius(4.0)
             .show(ui, |ui| {

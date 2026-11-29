@@ -60,7 +60,7 @@ pub fn show(
             });
             ui.label(
                 egui::RichText::new("Your rules (regular expressions) are applied last and win over the built-in ones.")
-                    .color(t.muted_fg)
+                    .color(t.text_dim)
                     .size(11.0),
             );
             let mut remove = None;
@@ -83,7 +83,7 @@ pub fn show(
                     }
                 });
                 if let Err(e) = facterm_core::highlight::Highlighter::validate(r) {
-                    ui.colored_label(t.destructive, e);
+                    ui.colored_label(t.danger, e);
                 }
             }
             if let Some(i) = remove {
@@ -126,14 +126,14 @@ pub fn show(
             });
             ui.label(
                 egui::RichText::new("{session}, {host}, {date} and {time} are replaced.")
-                    .color(t.muted_fg)
+                    .color(t.text_dim)
                     .size(11.0),
             );
             ui.checkbox(&mut s.log.timestamps, "Start each line with the time (UTC)");
             ui.add_space(8.0);
             ui.heading("Saved passwords");
             let (text, color) = match store {
-                StoreKind::Keychain => ("Stored in the system keychain.", t.muted_fg),
+                StoreKind::Keychain => ("Stored in the system keychain.", t.text_dim),
                 StoreKind::EncryptedFile => (
                     "No system keychain was found, so passwords are stored in an encrypted file next to the settings. This is weaker: anyone who can read your files can decrypt them.",
                     t.warning,
@@ -147,7 +147,7 @@ pub fn show(
             ui.add_space(8.0);
             ui.heading("Known hosts");
             if hosts.is_empty() {
-                ui.label(egui::RichText::new("No host keys saved yet.").color(t.muted_fg));
+                ui.label(egui::RichText::new("No host keys saved yet.").color(t.text_dim));
             } else {
                 egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                     egui::Grid::new("known-hosts").striped(true).num_columns(4).show(ui, |ui| {

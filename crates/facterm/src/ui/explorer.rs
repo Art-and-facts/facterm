@@ -400,9 +400,9 @@ pub fn show(
     let (hdr, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
     let (label, color) = match st.info.as_ref().map(|i| i.label) {
         Some(FsLabel::Sftp) => ("SFTP · remote files", t.success),
-        Some(FsLabel::Local) => ("Local files", t.muted_fg),
+        Some(FsLabel::Local) => ("Local files", t.text_dim),
         Some(FsLabel::Sim) => ("Simulated filesystem", t.warning),
-        None => ("Opening file view…", t.muted_fg),
+        None => ("Opening file view…", t.text_dim),
     };
     ui.painter()
         .circle_filled(hdr.left_center() + vec2(10.0, 0.0), 3.0, color);
@@ -411,7 +411,7 @@ pub fn show(
         Align2::LEFT_CENTER,
         label,
         small.clone(),
-        t.muted_fg,
+        t.text_dim,
     );
     let count = if st.loading {
         "loading…".to_string()
@@ -423,11 +423,11 @@ pub fn show(
         Align2::RIGHT_CENTER,
         count,
         small.clone(),
-        t.muted_fg,
+        t.text_dim,
     );
     if st.info.is_none() {
         if let Some(e) = &st.error {
-            ui.colored_label(t.destructive, e);
+            ui.colored_label(t.danger, e);
         }
         return (actions, tcmds);
     }
@@ -520,7 +520,7 @@ pub fn show(
 
     if let Some(e) = st.error.clone() {
         ui.horizontal(|ui| {
-            ui.colored_label(t.destructive, egui::RichText::new(e).size(11.0));
+            ui.colored_label(t.danger, egui::RichText::new(e).size(11.0));
             if ui.small_button("×").clicked() {
                 st.error = None;
             }
@@ -570,7 +570,7 @@ pub fn show(
             r.left_center()
         };
         ui.painter()
-            .text(at, align, label, small.clone(), t.muted_fg);
+            .text(at, align, label, small.clone(), t.text_dim);
         if resp.clicked() {
             st.sort = if st.sort.0 == *col {
                 (*col, !st.sort.1)
@@ -632,19 +632,19 @@ pub fn show(
                 let (rect, resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
                 let selected = st.selection.contains(&e.name);
                 if selected {
-                    ui.painter()
-                        .rect_filled(rect, 0.0, t.primary.gamma_multiply(0.22));
+                    ui.painter().rect_filled(rect, 0.0, t.selected());
                 } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, 0.0, t.accent);
+                    ui.painter().rect_filled(rect, 0.0, t.hover);
                 }
                 let mut x = rect.left() + 6.0;
                 // Type marker: folder icon or a small square for files.
                 if e.is_dir {
-                    super::icons::folder(
+                    super::icons::paint_fill(
                         ui.painter(),
                         egui::pos2(x + 6.0, rect.center().y),
-                        t.primary,
-                        false,
+                        super::icons::FOLDER,
+                        13.0,
+                        t.accent,
                     );
                 } else {
                     ui.painter().rect_stroke(
@@ -653,7 +653,7 @@ pub fn show(
                             vec2(8.0, 10.0),
                         ),
                         1.0,
-                        egui::Stroke::new(1.0, t.muted_fg),
+                        egui::Stroke::new(1.0, t.text_dim),
                         egui::StrokeKind::Middle,
                     );
                 }
@@ -662,9 +662,9 @@ pub fn show(
                     name.push_str(" →");
                 }
                 let fg = if e.name.starts_with('.') {
-                    t.muted_fg
+                    t.text_dim
                 } else {
-                    t.foreground
+                    t.text
                 };
                 let shown = elide(ui, &name, &mono, name_w - 22.0);
                 ui.painter().text(
@@ -705,7 +705,7 @@ pub fn show(
                         Col::Name => (String::new(), Align2::LEFT_CENTER, rect.left_center()),
                     };
                     ui.painter()
-                        .text(at, align, text, small.clone(), t.muted_fg);
+                        .text(at, align, text, small.clone(), t.text_dim);
                     x += w;
                 }
                 if resp.double_clicked() {
@@ -745,7 +745,7 @@ pub fn show(
                 });
             }
             if let Some(m) = cap_message(total) {
-                ui.label(egui::RichText::new(m).color(t.muted_fg).size(11.0));
+                ui.label(egui::RichText::new(m).color(t.text_dim).size(11.0));
             }
         });
     ui.allocate_rect(list_rect, Sense::hover());
@@ -930,7 +930,7 @@ pub fn show(
             ui.label(
                 egui::RichText::new(format!("TRANSFERS · {active} active"))
                     .size(10.5)
-                    .color(t.muted_fg),
+                    .color(t.text_dim),
             );
             if ui
                 .add(
@@ -944,7 +944,7 @@ pub fn show(
         });
         for r in transfers.iter().rev().take(8) {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(if r.up { "↑" } else { "↓" }).color(t.muted_fg));
+                ui.label(egui::RichText::new(if r.up { "↑" } else { "↓" }).color(t.text_dim));
                 ui.label(egui::RichText::new(&r.name).size(11.0));
                 ui.with_layout(
                     egui::Layout::right_to_left(egui::Align::Center),
@@ -953,7 +953,7 @@ pub fn show(
                             ui.label(
                                 egui::RichText::new("cancelled")
                                     .size(10.5)
-                                    .color(t.muted_fg),
+                                    .color(t.text_dim),
                             );
                         }
                         (Some(Ok(())), _) => {
@@ -964,12 +964,8 @@ pub fn show(
                             );
                         }
                         (Some(Err(e)), _) => {
-                            ui.label(
-                                egui::RichText::new("failed")
-                                    .size(10.5)
-                                    .color(t.destructive),
-                            )
-                            .on_hover_text(e);
+                            ui.label(egui::RichText::new("failed").size(10.5).color(t.danger))
+                                .on_hover_text(e);
                         }
                         (None, _) => {
                             if ui.small_button("×").on_hover_text("Cancel").clicked() {
@@ -979,7 +975,7 @@ pub fn show(
                             ui.label(
                                 egui::RichText::new(format!("{pct}%"))
                                     .size(10.5)
-                                    .color(t.muted_fg),
+                                    .color(t.text_dim),
                             );
                         }
                     },

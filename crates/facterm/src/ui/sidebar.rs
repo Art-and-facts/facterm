@@ -272,16 +272,6 @@ pub struct SidebarView<'a> {
     pub t: &'a Tokens,
 }
 
-fn status_dot(ui: &egui::Ui, center: egui::Pos2, s: Option<&PaneStatus>, t: &Tokens) {
-    let p = ui.painter();
-    match s {
-        Some(PaneStatus::Connected) => p.circle_filled(center, 3.0, t.success),
-        Some(PaneStatus::Connecting) => p.circle_filled(center, 3.0, t.warning),
-        Some(PaneStatus::Error(_)) => p.circle_filled(center, 3.0, t.destructive),
-        _ => p.circle_stroke(center, 2.5, egui::Stroke::new(1.0, t.muted_fg)),
-    };
-}
-
 impl SidebarState {
     /// True while the session list (not the search box) owns the keyboard.
     pub fn has_focus(&self) -> bool {
@@ -307,18 +297,30 @@ impl SidebarState {
             Align2::LEFT_CENTER,
             "SESSIONS",
             small.clone(),
-            t.muted_fg,
+            t.text_dim,
         );
         let btn = |ui: &mut egui::Ui, x: f32, folder: bool, tip: &str| {
             let r = egui::Rect::from_center_size(egui::pos2(x, hdr.center().y), vec2(22.0, 22.0));
             let resp = ui.interact(r, ui.scope_id().with(("hdr", tip)), Sense::click());
             if resp.hovered() {
-                ui.painter().rect_filled(r, 4.0, t.accent);
+                ui.painter().rect_filled(r, 4.0, t.hover);
             }
             if folder {
-                super::icons::folder(ui.painter(), r.center(), t.muted_fg, true);
+                super::icons::paint(
+                    ui.painter(),
+                    r.center(),
+                    super::icons::FOLDER_PLUS,
+                    14.0,
+                    t.text_dim,
+                );
             } else {
-                super::icons::plus(ui.painter(), r.center(), t.muted_fg);
+                super::icons::paint(
+                    ui.painter(),
+                    r.center(),
+                    super::icons::PLUS,
+                    14.0,
+                    t.text_dim,
+                );
             }
             resp.on_hover_text(tip).clicked()
         };
@@ -410,7 +412,7 @@ impl SidebarState {
                             } else {
                                 "No sessions match."
                             })
-                            .color(t.muted_fg)
+                            .color(t.text_dim)
                             .size(11.5),
                         );
                     });
@@ -432,39 +434,40 @@ impl SidebarState {
                             let hovering_drop = resp.dnd_hover_payload::<SessionDrag>().is_some();
                             if hovering_drop {
                                 ui.painter()
-                                    .rect_filled(rect, 3.0, t.primary.gamma_multiply(0.25));
+                                    .rect_filled(rect, 3.0, t.accent.gamma_multiply(0.25));
                                 ui.painter().rect_stroke(
                                     rect,
                                     3.0,
-                                    egui::Stroke::new(1.0, t.primary),
+                                    egui::Stroke::new(1.0, t.accent),
                                     egui::StrokeKind::Inside,
                                 );
                             } else if selected {
                                 ui.painter()
-                                    .rect_filled(rect, 0.0, t.primary.gamma_multiply(0.2));
+                                    .rect_filled(rect, 0.0, t.selected());
                             } else if resp.hovered() {
-                                ui.painter().rect_filled(rect, 0.0, t.accent);
+                                ui.painter().rect_filled(rect, 0.0, t.hover);
                             }
                             let x = rect.left() + 8.0 + *depth as f32 * 14.0;
-                            super::icons::chevron(
+                            super::icons::paint(
                                 ui.painter(),
                                 egui::pos2(x + 4.0, rect.center().y),
-                                *open,
-                                t.muted_fg,
+                                if *open { super::icons::CARET_DOWN } else { super::icons::CARET_RIGHT },
+                                11.0,
+                                t.text_dim,
                             );
                             ui.painter().text(
                                 egui::pos2(x + 14.0, rect.center().y),
                                 Align2::LEFT_CENTER,
                                 name,
                                 font.clone(),
-                                t.foreground,
+                                t.text,
                             );
                             ui.painter().text(
                                 rect.right_center() - vec2(8.0, 0.0),
                                 Align2::RIGHT_CENTER,
                                 count.to_string(),
                                 mono.clone(),
-                                t.muted_fg,
+                                t.text_dim,
                             );
                             if let Some(d) = resp.dnd_release_payload::<SessionDrag>() {
                                 actions.push(Action::Move {
@@ -501,7 +504,7 @@ impl SidebarState {
                                 ui.separator();
                                 if ui
                                     .button(
-                                        egui::RichText::new("Delete folder…").color(t.destructive),
+                                        egui::RichText::new("Delete folder…").color(t.danger),
                                     )
                                     .clicked()
                                 {
@@ -515,15 +518,15 @@ impl SidebarState {
                             let active = v.active == Some(id.as_str());
                             if selected || active {
                                 ui.painter()
-                                    .rect_filled(rect, 0.0, t.primary.gamma_multiply(0.2));
+                                    .rect_filled(rect, 0.0, t.selected());
                             } else if resp.hovered() {
-                                ui.painter().rect_filled(rect, 0.0, t.accent);
+                                ui.painter().rect_filled(rect, 0.0, t.hover);
                             }
                             if active {
                                 ui.painter().rect_filled(
                                     egui::Rect::from_min_size(rect.left_top(), vec2(2.0, ROW_H)),
                                     0.0,
-                                    t.primary,
+                                    t.accent,
                                 );
                             }
                             if let Some(c) = p.color {
@@ -538,23 +541,23 @@ impl SidebarState {
                                 );
                             }
                             let x = rect.left() + 8.0 + *depth as f32 * 14.0 + 12.0;
-                            status_dot(
-                                ui,
+                            super::kit::status_dot(
+                                ui.painter(),
                                 egui::pos2(x + 3.0, rect.center().y),
                                 v.statuses.get(id),
                                 t,
                             );
                             let (badge, badge_color) = match &p.kind {
-                                SessionKind::Ssh(s) => (s.host.clone(), t.muted_fg),
-                                SessionKind::Telnet(s) => (s.host.clone(), t.muted_fg),
+                                SessionKind::Ssh(s) => (s.host.clone(), t.text_dim),
+                                SessionKind::Telnet(s) => (s.host.clone(), t.text_dim),
                                 SessionKind::Serial(s) => (
                                     s.port.clone().unwrap_or_else(|| "serial".into()),
-                                    t.muted_fg,
+                                    t.text_dim,
                                 ),
-                                SessionKind::Local { .. } => ("local".to_string(), t.muted_fg),
+                                SessionKind::Local { .. } => ("local".to_string(), t.text_dim),
                                 SessionKind::Sim { .. } => ("SIM".to_string(), t.warning),
                                 SessionKind::Unsupported { kind_name, .. } => {
-                                    (kind_name.clone(), t.muted_fg.gamma_multiply(0.6))
+                                    (kind_name.clone(), t.text_dim.gamma_multiply(0.6))
                                 }
                             };
                             let badge_w = ui.fonts_mut(|f| {
@@ -569,7 +572,7 @@ impl SidebarState {
                                 Align2::LEFT_CENTER,
                                 name,
                                 font.clone(),
-                                t.foreground,
+                                t.text,
                             );
                             ui.painter().text(
                                 rect.right_center() - vec2(8.0, 0.0),
@@ -633,7 +636,7 @@ impl SidebarState {
                                 item(ui, "Duplicate", Action::Duplicate(idc.clone()));
                                 ui.separator();
                                 if ui
-                                    .button(egui::RichText::new("Delete…").color(t.destructive))
+                                    .button(egui::RichText::new("Delete…").color(t.danger))
                                     .clicked()
                                 {
                                     actions.push(Action::Delete(idc.clone()));
@@ -743,7 +746,7 @@ impl SidebarState {
             Align2::LEFT_CENTER,
             format!("{} saved · {} open", v.lib.profiles.len(), v.open_panes),
             mono,
-            t.muted_fg,
+            t.text_dim,
         );
         actions
     }

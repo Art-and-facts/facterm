@@ -362,7 +362,7 @@ fn secret_row(ui: &mut egui::Ui, label: &str, f: &mut SecretField, t: &Tokens) {
         if f.stored
             && !f.clear
             && ui
-                .add(egui::Button::new(egui::RichText::new("Clear").color(t.muted_fg)).frame(false))
+                .add(egui::Button::new(egui::RichText::new("Clear").color(t.text_dim)).frame(false))
                 .on_hover_text("Forget the saved value")
                 .clicked()
         {
@@ -427,7 +427,7 @@ pub fn show(
                     FormKind::Local => "REAL · A shell on this computer.",
                     FormKind::Sim => "SIMULATED · A practice device inside facterm. Nothing is sent over the network.",
                 })
-                .color(if form.kind == FormKind::Sim { t.warning } else { t.muted_fg })
+                .color(if form.kind == FormKind::Sim { t.warning } else { t.text_dim })
                 .size(11.0),
             );
             });
@@ -675,7 +675,7 @@ pub fn show(
                             } else {
                                 "Uses the keys loaded in your running SSH agent (SSH_AUTH_SOCK)."
                             })
-                            .color(t.muted_fg),
+                            .color(t.text_dim),
                         );
                     }
                 }
@@ -683,7 +683,7 @@ pub fn show(
                 ui.collapsing("Jump hosts, keep alive, legacy devices", |ui| {
                     ui.label(
                         egui::RichText::new("Connect through these saved SSH sessions, in order:")
-                            .color(t.muted_fg)
+                            .color(t.text_dim)
                             .size(11.0),
                     );
                     let mut remove = None;
@@ -762,7 +762,7 @@ pub fn show(
                             );
                             ui.label(
                                 egui::RichText::new("%host, %port and %user are replaced. Runs with sh (cmd on Windows).")
-                                    .color(t.muted_fg)
+                                    .color(t.text_dim)
                                     .size(11.0),
                             );
                         }
@@ -811,7 +811,7 @@ pub fn show(
                         ui.painter().circle_stroke(
                             rect.center(),
                             8.5,
-                            egui::Stroke::new(1.5, t.primary),
+                            egui::Stroke::new(1.5, t.accent),
                         );
                     }
                     if resp.clicked() {
@@ -821,11 +821,11 @@ pub fn show(
             });
             ui.add_space(8.0);
             if let Some(e) = form.error {
-                ui.colored_label(t.destructive, e);
+                ui.colored_label(t.danger, e);
             }
             ui.label(
                 egui::RichText::new(store_note(store))
-                    .color(t.muted_fg)
+                    .color(t.text_dim)
                     .size(11.0),
             );
             ui.add_space(6.0);

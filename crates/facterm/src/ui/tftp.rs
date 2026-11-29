@@ -116,20 +116,20 @@ pub fn show(
                     {
                         action = Some(Action::Start);
                     }
-                    ui.label(egui::RichText::new("Stopped").color(t.muted_fg));
+                    ui.label(egui::RichText::new("Stopped").color(t.text_dim));
                 }
             });
             if let Some(e) = v.error {
-                ui.colored_label(t.destructive, e);
+                ui.colored_label(t.danger, e);
             }
             ui.add_space(6.0);
             ui.label(
                 egui::RichText::new("TRANSFERS")
                     .size(10.5)
-                    .color(t.muted_fg),
+                    .color(t.text_dim),
             );
             if v.log.is_empty() {
-                ui.label(egui::RichText::new("No transfers yet.").color(t.muted_fg));
+                ui.label(egui::RichText::new("No transfers yet.").color(t.text_dim));
             }
             egui::ScrollArea::vertical()
                 .max_height(240.0)
@@ -139,7 +139,7 @@ pub fn show(
                             ui.label(if e.write { "↑" } else { "↓" });
                             ui.monospace(&e.file);
                             ui.label(
-                                egui::RichText::new(e.peer.ip().to_string()).color(t.muted_fg),
+                                egui::RichText::new(e.peer.ip().to_string()).color(t.text_dim),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -148,7 +148,7 @@ pub fn show(
                                         ui.colored_label(t.success, format_size(e.bytes));
                                     }
                                     TftpState::Error(m) => {
-                                        ui.colored_label(t.destructive, "failed").on_hover_text(m);
+                                        ui.colored_label(t.danger, "failed").on_hover_text(m);
                                     }
                                     TftpState::Active => {
                                         let pct = e
