@@ -13,7 +13,7 @@ Download the package for your system from the [Releases](https://github.com/wssz
 | macOS (Apple silicon / Intel) | `facterm_<version>_aarch64.dmg` / `_x64.dmg` |
 | Windows | `facterm_<version>_x64-setup.exe` (installs for the current user) |
 | Debian / Ubuntu | `facterm_<version>_amd64.deb` |
-| Fedora / RHEL / openSUSE | `facterm-<version>.x86_64.rpm` |
+| Fedora / RHEL / openSUSE | `facterm-<version>-1.x86_64.rpm` |
 | Other Linux | `facterm_<version>_x86_64.AppImage` |
 
 ### Unsigned builds
@@ -30,7 +30,7 @@ You need Rust 1.100 or newer (pinned in `rust-toolchain.toml`). On Linux you als
 ```sh
 cargo run --release -p facterm        # run
 cargo test --workspace                # tests
-cd crates/facterm && cargo packager --release --formats app,dmg   # macOS package
+cd crates/facterm && cargo packager --release --formats app   # macOS .app (the release workflow wraps it in a .dmg with hdiutil)
 ```
 
 ## Features
@@ -78,7 +78,7 @@ cd crates/facterm && cargo packager --release --formats app,dmg   # macOS packag
 In MobaXterm, export your sessions (**Sessions → Export**) or locate `MobaXterm.ini`. Then in facterm choose **Settings → Import MobaXterm sessions…**:
 
 - SSH (and SFTP), Telnet and serial sessions are imported with their folders, under **MobaXterm/**.
-- Gateways become jump-host sessions, and proxies are kept.
+- SSH gateways become jump-host sessions. SOCKS, HTTP and local-command proxies are kept. Telnet gateways and other proxy types are listed in the report.
 - Other types (RDP, VNC, FTP…) are kept as grey placeholders, so nothing is lost.
 - **Passwords are not imported** (MobaXterm encrypts them with its master password).
 - The importer is new: the report lists everything it could not map. Please check the imported sessions.

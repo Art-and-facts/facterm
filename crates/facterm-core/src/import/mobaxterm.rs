@@ -29,6 +29,8 @@ pub struct RawSession {
     pub term: Vec<String>,
     /// 1-based line number in the file.
     pub line: usize,
+    pub comment: String,
+    pub color: String,
 }
 
 #[derive(Debug, Default)]
@@ -108,6 +110,7 @@ pub fn parse(text: &str) -> ParsedFile {
                     .get(3)
                     .map(|t| expand_std_colors(t.split('%').map(unescape).collect()))
                     .unwrap_or_default();
+                let text_of = |i: usize| sections.get(i).map(|t| unescape(t)).unwrap_or_default();
                 out.sessions.push(RawSession {
                     folder: folder.clone(),
                     name: unescape(name),
@@ -115,6 +118,8 @@ pub fn parse(text: &str) -> ParsedFile {
                     conn,
                     term,
                     line: line_no,
+                    comment: text_of(5),
+                    color: text_of(6),
                 });
             }
         }
@@ -131,10 +136,6 @@ fn field(s: &RawSession, i: usize) -> &str {
     s.conn.get(i).map(|v| v.trim()).unwrap_or("")
 }
 
-fn num<T: std::str::FromStr>(s: &RawSession, i: usize) -> Option<T> {
-    field(s, i).parse().ok()
-}
-
 fn folder_of(sub: &str) -> String {
     let parts: Vec<&str> = sub
         .split(['\\', '/'])
@@ -148,7 +149,7 @@ fn folder_of(sub: &str) -> String {
     }
 }
 
-fn kind_name(k: u32) -> &'static str {
+fn kind_name(k: u32) -> String {
     match k {
         2 => "Rsh",
         3 => "XDMCP",
@@ -161,13 +162,58 @@ fn kind_name(k: u32) -> &'static str {
         12 => "Mosh",
         13 => "S3",
         14 => "WSL",
-        _ => "unknown",
+        _ => return format!("type {k}"),
+    }
+    .to_string()
+}
+
+/// Highest connection-field index each mapped type reads.
+fn expected_fields(kind: u32) -> usize {
+    match kind {
+        0 => 27,
+        1 => 19,
+        8 => 9,
+        _ => 0,
+    }
+}
+
+/// Reports for one session.
+struct Notes<'a> {
+    s: &'a RawSession,
+    out: &'a mut Vec<String>,
+}
+
+impl Notes<'_> {
+    fn add(&mut self, what: impl std::fmt::Display) {
+        self.out
+            .push(format!("“{}” (line {}): {what}", self.s.name, self.s.line));
+    }
+
+    /// A numeric field: parsed, or reported when present but unusable.
+    fn num<T: std::str::FromStr>(&mut self, i: usize, what: &str) -> Option<T> {
+        let v = field(self.s, i);
+        if v.is_empty() {
+            return None;
+        }
+        let r = v.parse().ok();
+        if r.is_none() {
+            self.add(format!(
+                "the {what} “{v}” could not be read; the default was used."
+            ));
+        }
+        r
+    }
+
+    fn port(&mut self, i: usize, default: u16) -> u16 {
+        self.num::<u16>(i, "port")
+            .filter(|p| *p > 0)
+            .unwrap_or(default)
     }
 }
 
 /// Proxy from (type, host, port, login, command) fields.
-fn proxy(s: &RawSession, idx: [usize; 5], problems: &mut Vec<String>) -> Option<ProxyConfig> {
-    let t: u32 = num(s, idx[0]).unwrap_or(0);
+fn proxy(n: &mut Notes, idx: [usize; 5]) -> Option<ProxyConfig> {
+    let t: u32 = n.num(idx[0], "proxy type").unwrap_or(0);
     let kind = match t {
         0 => return None,
         1 => ProxyKind::Socks4,
@@ -181,44 +227,56 @@ fn proxy(s: &RawSession, idx: [usize; 5], problems: &mut Vec<String>) -> Option<
                 7 => "SSH command proxy",
                 _ => "unknown proxy type",
             };
-            problems.push(format!(
-                "“{}” (line {}): its {what} was not imported.",
-                s.name, s.line
-            ));
+            n.add(format!("its {what} was not imported."));
             return None;
         }
     };
+    let default_port = if kind == ProxyKind::Http { 8080 } else { 1080 };
     Some(ProxyConfig {
         kind,
-        host: field(s, idx[1]).to_string(),
-        port: num(s, idx[2]).unwrap_or(match kind {
-            ProxyKind::Http => 8080,
-            _ => 1080,
-        }),
-        username: field(s, idx[3]).to_string(),
-        command: field(s, idx[4]).to_string(),
+        host: field(n.s, idx[1]).to_string(),
+        port: n.port(idx[2], default_port),
+        username: field(n.s, idx[3]).to_string(),
+        command: field(n.s, idx[4]).to_string(),
     })
 }
 
-fn note_key(name: &str, line: usize, key: &str, problems: &mut Vec<String>) {
-    if key.contains('_')
-        && [
-            "_ProfileDir_",
-            "_CurrentDrive_",
-            "_MyDocuments_",
-            "_AppDataDir_",
-        ]
-        .iter()
-        .any(|t| key.contains(t))
+fn note_key(n: &mut Notes, key: &str) {
+    if [
+        "_ProfileDir_",
+        "_CurrentDrive_",
+        "_MyDocuments_",
+        "_AppDataDir_",
+    ]
+    .iter()
+    .any(|t| key.contains(t))
     {
-        problems.push(format!(
-            "“{name}” (line {line}): the key path “{key}” uses a MobaXterm placeholder. Edit the session to point at the key file."
-        ));
+        n.add(format!("the key path “{key}” uses a MobaXterm placeholder. Edit the session to point at the key file."));
     }
 }
 
-/// Same connection: name, folder and kind (ids ignored).
-fn same(a: &SessionProfile, b: &SessionProfile) -> bool {
+/// The connection a profile reaches through its first jump, for comparing.
+fn jump_target<'a>(
+    p: &SessionProfile,
+    pool: &'a [&'a SessionProfile],
+) -> Option<(&'a str, u16, &'a str)> {
+    let SessionKind::Ssh(s) = &p.kind else {
+        return None;
+    };
+    let id = s.jumps.first()?;
+    match &pool.iter().find(|q| &q.id == id)?.kind {
+        SessionKind::Ssh(j) => Some((j.host.as_str(), j.port, j.username.as_str())),
+        _ => None,
+    }
+}
+
+/// Same session: name, folder, connection fields and jump target (ids ignored).
+fn same(
+    a: &SessionProfile,
+    b: &SessionProfile,
+    a_jump: Option<(&str, u16, &str)>,
+    pool: &[&SessionProfile],
+) -> bool {
     let strip = |k: &SessionKind| match k {
         SessionKind::Ssh(s) => SessionKind::Ssh(SshProfile {
             jumps: vec![],
@@ -226,54 +284,98 @@ fn same(a: &SessionProfile, b: &SessionProfile) -> bool {
         }),
         k => k.clone(),
     };
-    a.name == b.name && a.folder == b.folder && strip(&a.kind) == strip(&b.kind)
+    a.name == b.name
+        && a.folder == b.folder
+        && strip(&a.kind) == strip(&b.kind)
+        && a_jump == jump_target(b, pool)
+}
+
+/// Text from a file that may be UTF-8 or (older Windows files)
+/// Windows-1252. Returns the text and whether it was not UTF-8.
+pub fn decode(bytes: &[u8]) -> (String, bool) {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return (s.to_string(), false);
+    }
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
+    ];
+    let text = bytes
+        .iter()
+        .map(|&b| match b {
+            0x80..=0x9F => HIGH[(b - 0x80) as usize],
+            b => b as char,
+        })
+        .collect();
+    (text, true)
+}
+
+pub fn import_bytes(bytes: &[u8], existing: &Library) -> MobaImport {
+    let (text, cp1252) = decode(bytes);
+    let mut r = import(&text, existing);
+    if cp1252 {
+        r.report.problems.insert(
+            1,
+            "The file is not UTF-8; it was read as Windows-1252. Check names with accents.".into(),
+        );
+    }
+    r
 }
 
 pub fn import(text: &str, existing: &Library) -> MobaImport {
     let parsed = parse(text);
     let mut report = ImportReport::default();
     let mut problems = vec![NEW_IMPORTER.to_string()];
+    if parsed.sessions.is_empty() && parsed.bad_lines.is_empty() {
+        problems.push("No MobaXterm sessions were found in this file. Choose a .mxtsessions export or MobaXterm.ini.".into());
+    }
     for (n, l) in &parsed.bad_lines {
         problems.push(format!("Line {n} could not be read: {l}"));
     }
     let mut out: Vec<SessionProfile> = Vec::new();
-    let known = |p: &SessionProfile, out: &[SessionProfile]| {
-        existing
-            .profiles
-            .iter()
-            .chain(out.iter())
-            .find(|e| same(e, p))
-            .map(|e| e.id.clone())
-    };
+    let mut counted_jumps = std::collections::HashSet::new();
     for s in &parsed.sessions {
         let folder = folder_of(&s.folder);
-        let mut profile = SessionProfile {
-            id: new_id(),
-            name: s.name.trim().to_string(),
-            folder: folder.clone(),
-            color: None,
-            kind: SessionKind::Local { shell: None },
-        };
-        if profile.name.is_empty() {
+        let name = s.name.trim().to_string();
+        if name.is_empty() {
             problems.push(format!(
                 "Line {}: a session without a name was skipped.",
                 s.line
             ));
             continue;
         }
-        if s.conn.len() < 2 {
-            problems.push(format!(
-                "“{}” (line {}): no connection details; check the imported session.",
-                s.name, s.line
-            ));
+        let mut n = Notes {
+            s,
+            out: &mut problems,
+        };
+        let want = expected_fields(s.kind);
+        if s.conn.len() < 2 || (want > 0 && s.conn.len() < want) {
+            n.add("the line is shorter than expected (older export?); missing fields such as port or user took their defaults.");
         }
-        profile.kind = match s.kind {
+        let comment = s.comment.trim();
+        if !comment.is_empty() {
+            n.add(format!("its comment “{comment}” was not imported."));
+        }
+        let color = s.color.trim();
+        if !color.is_empty() && color != "-1" && color != "0" {
+            n.add(format!("its tab colour ({color}) was not imported."));
+        }
+        let mut jump: Option<SessionProfile> = None;
+        let kind = match s.kind {
             0 | 7 => {
                 let key = field(s, 14).to_string();
-                note_key(&s.name, s.line, &key, &mut problems);
-                let mut ssh = SshProfile {
+                if s.kind == 7 {
+                    n.add("an SFTP session: imported as SSH (with the file explorer); SFTP-specific options were not read.");
+                }
+                if s.kind == 0 {
+                    note_key(&mut n, &key);
+                }
+                let key = if s.kind == 0 { key } else { String::new() };
+                let ssh = SshProfile {
                     host: field(s, 1).to_string(),
-                    port: num(s, 2).filter(|p| *p > 0).unwrap_or(22),
+                    port: n.port(2, 22),
                     username: field(s, 3).to_string(),
                     auth: if key.is_empty() {
                         SshAuth::Password
@@ -282,7 +384,7 @@ pub fn import(text: &str, existing: &Library) -> MobaImport {
                     },
                     key_path: Some(key).filter(|k| !k.is_empty()),
                     proxy: if s.kind == 0 {
-                        proxy(s, [19, 20, 21, 22, 26], &mut problems)
+                        proxy(&mut n, [19, 20, 21, 22, 26])
                     } else {
                         None
                     },
@@ -290,145 +392,189 @@ pub fn import(text: &str, existing: &Library) -> MobaImport {
                 };
                 let gw = field(s, 8);
                 if s.kind == 0 && !gw.is_empty() {
-                    let gw_key = field(s, 15).to_string();
-                    note_key(&s.name, s.line, &gw_key, &mut problems);
-                    let jump = SessionProfile {
-                        id: new_id(),
-                        name: gw.to_string(),
-                        folder: folder.clone(),
-                        color: None,
-                        kind: SessionKind::Ssh(SshProfile {
-                            host: gw.to_string(),
-                            port: num(s, 9).filter(|p| *p > 0).unwrap_or(22),
-                            username: field(s, 10).to_string(),
-                            auth: if gw_key.is_empty() {
-                                SshAuth::Password
-                            } else {
-                                SshAuth::Key
-                            },
-                            key_path: Some(gw_key).filter(|k| !k.is_empty()),
-                            ..SshProfile::default()
-                        }),
-                    };
-                    let id = match known(&jump, &out) {
-                        Some(id) => id,
-                        None => {
-                            let id = jump.id.clone();
-                            out.push(jump);
-                            id
-                        }
-                    };
-                    ssh.jumps = vec![id];
+                    if gw.contains([':', '|', '@', ',']) {
+                        n.add(format!(
+                            "its gateway “{gw}” looks like several hops; it was not imported."
+                        ));
+                    } else {
+                        let gw_key = field(s, 15).to_string();
+                        note_key(&mut n, &gw_key);
+                        jump = Some(SessionProfile {
+                            id: new_id(),
+                            name: gw.to_string(),
+                            folder: folder.clone(),
+                            color: None,
+                            kind: SessionKind::Ssh(SshProfile {
+                                host: gw.to_string(),
+                                port: n.port(9, 22),
+                                username: field(s, 10).to_string(),
+                                auth: if gw_key.is_empty() {
+                                    SshAuth::Password
+                                } else {
+                                    SshAuth::Key
+                                },
+                                key_path: Some(gw_key).filter(|k| !k.is_empty()),
+                                ..SshProfile::default()
+                            }),
+                        });
+                    }
                 }
-                if field(s, 5) == "-1" {
-                    problems.push(format!(
-                        "“{}” (line {}): X11 forwarding is not supported and was ignored.",
-                        s.name, s.line
-                    ));
+                if s.kind == 0 && field(s, 5) == "-1" {
+                    n.add("X11 forwarding is not supported and was ignored.");
                 }
-                if !field(s, 7).is_empty() {
-                    problems.push(format!(
-                        "“{}” (line {}): its startup command “{}” was not imported.",
-                        s.name,
-                        s.line,
+                if s.kind == 0 && !field(s, 7).is_empty() {
+                    n.add(format!(
+                        "its startup command “{}” was not imported.",
                         field(s, 7)
                     ));
                 }
                 SessionKind::Ssh(ssh)
             }
             1 => {
-                if !field(s, 6).is_empty() {
-                    problems.push(format!(
-                        "“{}” (line {}): its SSH gateway {} was not imported (facterm Telnet sessions have no jump host).",
-                        s.name,
-                        s.line,
-                        field(s, 6)
+                if !field(s, 3).is_empty() {
+                    n.add(format!("its login “{}” was not imported (facterm Telnet sessions log in at the prompt).", field(s, 3)));
+                }
+                if !field(s, 4).is_empty() {
+                    n.add(format!(
+                        "its extra Telnet options “{}” were not imported.",
+                        field(s, 4)
                     ));
+                }
+                if [5, 16, 17]
+                    .iter()
+                    .any(|i| !matches!(field(s, *i), "" | "0"))
+                {
+                    n.add("its Telnet client, negotiation and newline settings were not imported; check the newline in the session.");
+                }
+                if !field(s, 6).is_empty() {
+                    n.add(format!("its SSH gateway {} was not imported (facterm Telnet sessions have no jump host).", field(s, 6)));
                 }
                 SessionKind::Telnet(TelnetProfile {
                     host: field(s, 1).to_string(),
-                    port: num(s, 2).filter(|p| *p > 0).unwrap_or(23),
-                    keepalive_secs: num(s, 18).unwrap_or(60),
-                    proxy: proxy(s, [11, 12, 13, 14, 15], &mut problems),
+                    port: n.port(2, 23),
+                    keepalive_secs: n.num(18, "keepalive").unwrap_or(60),
+                    proxy: proxy(&mut n, [11, 12, 13, 14, 15]),
                     ..TelnetProfile::default()
                 })
             }
             8 => {
                 let mut sp = SerialProfile::default();
-                let name = field(s, 8);
-                if !name.is_empty() {
-                    sp.port = Some(name.to_string());
-                } else if num::<i64>(s, 1).is_some_and(|i| i >= 0) {
-                    problems.push(format!(
-                        "“{}” (line {}): the serial port was saved by list position only; choose it when connecting.",
-                        s.name, s.line
-                    ));
+                let pname = field(s, 8);
+                if !pname.is_empty() {
+                    sp.port = Some(pname.to_string());
+                } else if n.num::<i64>(1, "serial port").is_some_and(|i| i >= 0) {
+                    n.add("the serial port was saved by list position only; choose it when connecting.");
                 }
-                if let Some(v) = num::<u32>(s, 2) {
-                    sp.baud = if v > 100_000 {
-                        v - 1_000_000
+                if let Some(v) = n.num::<u32>(2, "speed") {
+                    let baud = if v > 100_000 {
+                        v.checked_sub(1_000_000).filter(|b| *b > 0)
                     } else {
-                        SPEEDS.get(v as usize).copied().unwrap_or(9600)
+                        SPEEDS.get(v as usize).copied()
                     };
+                    match baud {
+                        Some(b) => sp.baud = b,
+                        None => n.add(format!(
+                            "the speed value {v} is not understood; 9600 was used."
+                        )),
+                    }
                 }
-                if let Some(d) = num::<u8>(s, 3) {
-                    sp.data_bits = (5 + d).min(8);
+                if let Some(d) = n.num::<u8>(3, "data bits") {
+                    if d <= 3 {
+                        sp.data_bits = 5 + d;
+                    } else {
+                        n.add(format!(
+                            "the data bits value {d} is not understood; 8 was used."
+                        ));
+                    }
                 }
-                if let Some(st) = num::<u8>(s, 4) {
-                    sp.stop_bits = if st == 1 { 2 } else { 1 };
+                match n.num::<u8>(4, "stop bits") {
+                    Some(0) | None => {}
+                    Some(1) => sp.stop_bits = 2,
+                    Some(v) => n.add(format!(
+                        "the stop bits value {v} is not understood; 1 was used."
+                    )),
                 }
-                sp.parity = match num::<u8>(s, 5).unwrap_or(0) {
+                sp.parity = match n.num::<u8>(5, "parity").unwrap_or(0) {
+                    0 => Parity::None,
                     1 => Parity::Odd,
                     2 => Parity::Even,
                     3 => Parity::Mark,
                     4 => Parity::Space,
-                    _ => Parity::None,
+                    v => {
+                        n.add(format!(
+                            "the parity value {v} is not understood; none was used."
+                        ));
+                        Parity::None
+                    }
                 };
-                sp.flow = match num::<u8>(s, 6).unwrap_or(0) {
+                sp.flow = match n.num::<u8>(6, "flow control").unwrap_or(0) {
+                    0 => Flow::None,
                     1 => Flow::XonXoff,
                     2 => Flow::RtsCts,
                     3 => {
-                        problems.push(format!(
-                            "“{}” (line {}): DSR/DTR flow control is not supported; it was set to none.",
-                            s.name, s.line
+                        n.add("DSR/DTR flow control is not supported; it was set to none.");
+                        Flow::None
+                    }
+                    v => {
+                        n.add(format!(
+                            "the flow control value {v} is not understood; none was used."
                         ));
                         Flow::None
                     }
-                    _ => Flow::None,
                 };
                 SessionKind::Serial(sp)
             }
             k => SessionKind::Unsupported {
-                kind_name: kind_name(k).into(),
+                kind_name: kind_name(k),
                 host: field(s, 1).to_string(),
-                port: num(s, 2).unwrap_or(0),
+                port: n.num(2, "port").unwrap_or(0),
                 username: field(s, 3).to_string(),
             },
         };
-        if known(&profile, &out).is_some() {
+        let profile = SessionProfile {
+            id: new_id(),
+            name,
+            folder,
+            color: None,
+            kind,
+        };
+        // Skip what already exists (same fields, same jump target).
+        let jump_key = jump.as_ref().and_then(|j| match &j.kind {
+            SessionKind::Ssh(x) => Some((x.host.clone(), x.port, x.username.clone())),
+            _ => None,
+        });
+        let pool: Vec<&SessionProfile> = existing.profiles.iter().chain(out.iter()).collect();
+        let jk = jump_key
+            .as_ref()
+            .map(|(h, p, u)| (h.as_str(), *p, u.as_str()));
+        if pool.iter().any(|e| same(&profile, e, jk, &pool)) {
             report.skipped_existing += 1;
+            // Its jump host already exists too: count it once.
+            if let Some(j) = &jump
+                && let Some(e) = pool.iter().find(|e| same(j, e, None, &pool))
+                && counted_jumps.insert(e.id.clone())
+            {
+                report.skipped_existing += 1;
+            }
             continue;
+        }
+        let mut profile = profile;
+        if let Some(j) = jump {
+            // Reuse an identical jump profile; add it only with its session.
+            let id = match pool.iter().find(|e| same(&j, e, None, &pool)) {
+                Some(e) => e.id.clone(),
+                None => {
+                    let id = j.id.clone();
+                    out.push(j);
+                    id
+                }
+            };
+            if let SessionKind::Ssh(s) = &mut profile.kind {
+                s.jumps = vec![id];
+            }
         }
         out.push(profile);
     }
-    // Jump profiles that already existed were not added; count skips for
-    // the gateway entries reused from the library.
-    let reused_jumps = parsed
-        .sessions
-        .iter()
-        .filter(|s| s.kind == 0 && !field(s, 8).is_empty())
-        .map(|s| (folder_of(&s.folder), field(s, 8).to_string()))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .filter(|(f, n)| {
-            existing
-                .profiles
-                .iter()
-                .any(|p| &p.folder == f && &p.name == n)
-                && !out.iter().any(|p| &p.folder == f && &p.name == n)
-        })
-        .count();
-    report.skipped_existing += reused_jumps;
     report.added = out.len();
     report.problems = problems;
     MobaImport {

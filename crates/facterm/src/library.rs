@@ -237,8 +237,7 @@ impl LibraryState {
     /// Import a MobaXterm `.mxtsessions` or `MobaXterm.ini` (no passwords).
     pub fn import_mobaxterm(&mut self, file: &Path) -> Result<ImportReport, String> {
         let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let text = String::from_utf8_lossy(&bytes);
-        let r = facterm_core::import::mobaxterm::import(&text, &self.lib);
+        let r = facterm_core::import::mobaxterm::import_bytes(&bytes, &self.lib);
         for p in r.profiles {
             if !p.folder.is_empty() {
                 self.lib.create_folder(&p.folder);

@@ -25,7 +25,7 @@ jobs:
       matrix:
         include:
           - { name: macos-arm64, os: macos-latest, formats: "app", arch: aarch64 }
-          - { name: macos-x86_64, os: macos-13, formats: "app", arch: x64 }
+          - { name: macos-x86_64, os: macos-15-intel, formats: "app", arch: x64 }
           - { name: windows-x86_64, os: windows-2022, formats: "nsis" }
           - { name: linux-x86_64, os: ubuntu-22.04, formats: "deb,appimage", rpm: true }
     steps:
