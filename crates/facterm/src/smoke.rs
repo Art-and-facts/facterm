@@ -21,6 +21,10 @@ pub struct Smoke {
     pub open: Option<String>,
     /// `FACTERM_SMOKE_SPLITS=n`: open a local tab split n times.
     pub layout: Option<usize>,
+    /// `FACTERM_SMOKE_TABS=n`: open n local tabs.
+    pub tabs: Option<usize>,
+    /// `FACTERM_SMOKE_SIZE=WxH`: resize the window on the first frame.
+    size: Option<(f32, f32)>,
     shot: Option<(PathBuf, Instant)>,
 }
 
@@ -33,6 +37,8 @@ impl Smoke {
                 scan: None,
                 open: None,
                 layout: None,
+                tabs: None,
+                size: None,
                 shot: None,
             };
         }
@@ -50,6 +56,13 @@ impl Smoke {
             layout: std::env::var("FACTERM_SMOKE_SPLITS")
                 .ok()
                 .and_then(|s| s.parse().ok()),
+            tabs: std::env::var("FACTERM_SMOKE_TABS")
+                .ok()
+                .and_then(|s| s.parse().ok()),
+            size: std::env::var("FACTERM_SMOKE_SIZE").ok().and_then(|s| {
+                let (w, h) = s.split_once('x')?;
+                Some((w.parse().ok()?, h.parse().ok()?))
+            }),
             input: std::env::var("FACTERM_SMOKE_INPUT")
                 .ok()
                 .map(|s| s.replace("\\r", "\r")),
@@ -64,6 +77,9 @@ impl Smoke {
 
     /// Call once per frame.
     pub fn tick(&mut self, ctx: &egui::Context) {
+        if let Some((w, h)) = self.size.take() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+        }
         let Some((_, at)) = &self.shot else { return };
         if Instant::now() < *at {
             ctx.request_repaint_after(Duration::from_millis(100));
