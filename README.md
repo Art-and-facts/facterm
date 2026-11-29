@@ -1,74 +1,166 @@
 # facterm
 
-A dense, keyboard-first SSH / SFTP workstation for DevOps, networking and infrastructure engineers. Inspired by MobaXterm's information-dense layout, with a flat graphite look and a JetBrains Mono terminal.
+A fast, native terminal and network toolkit for network and infrastructure engineers: SSH with jump hosts and SFTP, Telnet, serial consoles, a TFTP server, MultiExec, logging, keyword highlighting and workspaces in one window. It runs the same on macOS, Windows and Linux.
 
-## Real vs. simulated
+It is written in Rust (egui + alacritty_terminal). There is no Electron, Node or OpenSSL inside.
 
-facterm is explicit about what is real:
+## Install
 
-| Type                  | What it is                                                                                           | Network?  |
-| --------------------- | ---------------------------------------------------------------------------------------------------- | --------- |
-| **SSH**               | A real SSH connection (`ssh2`) with a real SFTP file explorer on the same connection                 | Yes       |
-| **Local shell**       | A real shell on this computer (`node-pty`)                                                           | No        |
-| **Simulated** (`SIM`) | A fake Linux server or Cisco IOS–style device that runs inside the app, with an in-memory filesystem | **Never** |
+Download the package for your system from the [Releases](https://github.com/wsszdev/facterm/releases) page:
 
-Simulated sessions carry an amber `SIM` badge in the sidebar, tabs, pane headers and status bar, and their explorer says "Simulated filesystem". Four are seeded on first run (`Simulated Lab/`) so the app is explorable without a server; they are ordinary sessions you can delete.
+| System | File |
+|---|---|
+| macOS (Apple silicon / Intel) | `facterm_<version>_aarch64.dmg` / `_x64.dmg` |
+| Windows | `facterm_<version>_x64-setup.exe` (installs for the current user) |
+| Debian / Ubuntu | `facterm_<version>_amd64.deb` |
+| Fedora / RHEL / openSUSE | `facterm-<version>-1.x86_64.rpm` |
+| Other Linux | `facterm_<version>_x86_64.AppImage` |
+
+### Unsigned builds
+
+Release builds are signed only when signing credentials are configured. If yours is unsigned:
+
+- **macOS:** right-click facterm in Applications → **Open** → **Open**. Or run `xattr -dr com.apple.quarantine /Applications/facterm.app`.
+- **Windows:** in the SmartScreen dialog choose **More info** → **Run anyway**.
+
+### Build from source
+
+You need Rust 1.100 or newer (pinned in `rust-toolchain.toml`). On Linux you also need the system packages listed in `.github/workflows/rust.yml`.
+
+```sh
+cargo run --release -p facterm        # run
+cargo test --workspace                # tests
+cd crates/facterm && cargo packager --release --formats app   # macOS .app (the release workflow wraps it in a .dmg with hdiutil)
+```
 
 ## Features
 
-- **Sessions sidebar**: folders (nested), search/filter, drag a session into a folder, colour tags, live connection indicators, full keyboard navigation (arrows, Enter, F2, Delete, `/` to filter).
-- **Tabs and splits**: draggable tabs, split right/down, resizable panes, maximize a pane, drag a session onto a pane edge to split. Sessions survive tab switches and re-layouts.
-- **SFTP explorer** (SSH, local and simulated Linux sessions): browse, sort, multi-select, upload (button or drag files in), download files _and folders_, rename, delete, new folder, copy path, "cd here in the terminal". Overwrites ask first.
-- **Terminal**: near-black surface, JetBrains Mono, find (`Cmd/Ctrl+F`), font zoom, an output highlighter for IPs, MACs, errors and status words (an overlay: the byte stream is never altered, and real ANSI colours always win).
-- **SSH details**: password, key file or SSH agent auth; keyboard-interactive prompts (passwords/OTP) are answered right in the terminal; host keys are trusted on first use and a _changed_ key is refused.
-- **Command palette** (`Cmd+P` / `Ctrl+Shift+P`): jump to any saved session or open tab, or run any command.
-- **Persistent workspace**: tabs and split layouts are restored on launch. SSH panes wait for you to reconnect (Enter) rather than auto-connecting.
-- **AI assistant** (bring your own key: Anthropic, OpenAI, Gemini or a local OpenAI-compatible server) and an offline device **Quick scan**. Terminal text is redacted (public IPs, secrets, keys) in the main process before it leaves the machine.
+- **Sessions sidebar:**
+  - nested folders, filter, drag and drop, colour tags, live status dots;
+  - full keyboard navigation (arrows, Enter, F2, Delete, `/` to filter);
+  - quick connect: `user@host[:port]`.
+- **SSH:**
+  - password, key file (with `~`) or SSH agent;
+  - keyboard-interactive (OTP) answered in the terminal;
+  - several jump hosts per session;
+  - SOCKS4/5, HTTP CONNECT or a local proxy command (`%host %port %user`);
+  - keepalive;
+  - "Allow legacy algorithms" for old devices;
+  - host keys are trusted on first use, a changed key is refused, and Settings has a known-hosts list.
+- **SFTP explorer** on the same SSH connection: browse, upload (button or drop files), download files and folders, rename, delete, new folder, "cd here" in the terminal.
+- **Telnet**, with the newline choice (CR LF / CR / LF) and keepalive.
+- **Serial consoles:**
+  - USB adapters are listed first;
+  - speed, data bits, parity, stop bits and flow control;
+  - Send BREAK (password recovery).
+  - On Linux, add yourself to the `dialout` (Debian/Ubuntu) or `uucp` (Arch) group if the port is refused.
+- **TFTP server** for pushing configs and firmware, with a folder, an address, uploads on or off, and per-transfer progress.
+- **Tabs and splits:** split right or down, maximize a pane, drag tabs, and a tab menu (duplicate, reconnect, close others / to the right).
+- **MultiExec:** type into every pane of the workspace at once. Each pane shows an orange frame and a MULTI chip; click the chip to exclude that pane.
+- **Session logs:** plain-text logs, global or per session, a file-name template (`{session} {host} {date} {time}`) and optional UTC timestamps.
+- **Highlighting:** IPs, MACs, errors and states, a Cisco/network scheme (interfaces, up/down, permit/deny, syslog severities), and your own regex rules. It is only an overlay: the terminal bytes are never changed.
+- **Workspaces:** named sets of tabs. Switching never disconnects anything.
+- **Command palette** (`Cmd+P` / `Ctrl+Shift+P`): sessions, open tabs, workspaces and every command.
+- **Simulated devices** (`SIM`): a Linux server and a Cisco IOS switch/router that run inside facterm and never touch the network. Use them to practise or demo; four are added on a fresh install. The Linux sim has its own filesystem in the explorer.
+- **AI assistant** (bring your own key: Anthropic, OpenAI, Gemini, or a local OpenAI-compatible server such as Ollama):
+  - ask about the session;
+  - Insert puts a command on the prompt without running it;
+  - Run asks first;
+  - **Quick scan** (offline) and **Analyze** turn `show` output into an interface/neighbour summary.
+  - Terminal text is redacted before it leaves your computer (public IPs, passwords, secrets, keys, SNMP communities). Only the last 400 lines are sent.
+- **AI agents over MCP:** see below.
+- **Import:**
+  - the previous facterm (Electron) app's sessions, passwords and AI settings, on first run or from Settings;
+  - MobaXterm sessions (`.mxtsessions` or `MobaXterm.ini`), from Settings.
+
+### Importing from MobaXterm
+
+In MobaXterm, export your sessions (**Sessions → Export**) or locate `MobaXterm.ini`. Then in facterm choose **Settings → Import MobaXterm sessions…**:
+
+- SSH (and SFTP), Telnet and serial sessions are imported with their folders, under **MobaXterm/**.
+- SSH gateways become jump-host sessions. SOCKS, HTTP and local-command proxies are kept. Telnet gateways and other proxy types are listed in the report.
+- Other types (RDP, VNC, FTP…) are kept as grey placeholders, so nothing is lost.
+- **Passwords are not imported** (MobaXterm encrypts them with its master password).
+- The importer is new: the report lists everything it could not map. Please check the imported sessions.
+
+## AI agents (MCP)
+
+facterm can let AI agents such as Claude Code or Cursor read and drive your terminals, **only in the workspaces you share**:
+
+1. Open the workspace menu (left of the tabs) → **Agent access**, and choose a level:
+
+   | Level | What the agent can do |
+   |---|---|
+   | Off (default) | Nothing; it cannot even see the workspace. |
+   | Read-only | List panes, read output, wait for output. |
+   | Approve each command | As Read-only, plus typing, but every request waits for **Allow / Deny** in the pane. |
+   | Full control | Types immediately. The panes show an **AGENT** chip. |
+
+2. Turn on **Settings → Agent connector** and copy the setup for your agent, e.g. for Claude Code:
+
+   ```sh
+   claude mcp add facterm -- /Applications/facterm.app/Contents/MacOS/facterm mcp
+   ```
+
+   On Windows, agents run the console helper `facterm-mcp.exe` installed next to `facterm.exe`; the snippets in Settings already point at it.
+
+How it is kept safe:
+
+- **Local only:** the connector listens on 127.0.0.1, behind a token.
+- **Redaction:** output is redacted like the AI panel unless you allow raw output for that workspace.
+- **Audit:** every agent call is listed in **Agent activity**.
+- **Kill switch:** **Disconnect agents** in the status bar stops everything at once.
+- **Approval timeout:** requests not answered in time (5 minutes by default) are refused.
 
 ## Shortcuts
 
-macOS uses `Cmd`; Windows/Linux use `Ctrl+Shift` (bare `Ctrl+letter` stays with your shell). The full list is in the command palette and the app menu.
+macOS uses `Cmd`. Windows and Linux use `Ctrl+Shift`, so bare `Ctrl+letter` stays with your shell.
 
-|                              | macOS                   | Windows / Linux                 |
-| ---------------------------- | ----------------------- | ------------------------------- |
-| Palette                      | `Cmd+P`                 | `Ctrl+Shift+P`                  |
-| New session / local terminal | `Cmd+N` / `Cmd+T`       | `Ctrl+Shift+N` / `Ctrl+Shift+T` |
-| Split right / down           | `Cmd+D` / `Cmd+Shift+D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` |
-| Close pane / tab             | `Cmd+W` / `Cmd+Shift+W` | `Ctrl+Shift+W` / `Ctrl+Shift+Q` |
-| Switch tab                   | `Ctrl+Tab`, `Cmd+1…9`   | `Ctrl+Tab`, `Alt+1…9`           |
-| Focus pane                   | `Cmd+Alt+Arrows`        | `Ctrl+Alt+Arrows`               |
-| Sidebar / explorer           | `Cmd+B` / `Cmd+E`       | `Ctrl+B` / `Ctrl+Shift+B`       |
-| Find / clear                 | `Cmd+F` / `Cmd+K`       | `Ctrl+Shift+F` / `Ctrl+Shift+K` |
+| | macOS | Windows / Linux |
+|---|---|---|
+| Palette | `Cmd+P` | `Ctrl+Shift+P` |
+| New session / local terminal | `Cmd+N` / `Cmd+T` | `Ctrl+Shift+N` / `Ctrl+Shift+T` |
+| Quick connect | `Cmd+L` | `Ctrl+Shift+L` |
+| Split right / down | `Cmd+D` / `Cmd+Shift+D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` |
+| Close pane / tab | `Cmd+W` / `Cmd+Shift+W` | `Ctrl+Shift+W` / `Ctrl+Shift+Q` |
+| Switch tab | `Ctrl+Tab`, `Cmd+1…9` | `Ctrl+Tab`, `Alt+1…9` |
+| Switch workspace | `Cmd+Ctrl+1…9` | `Ctrl+Alt+Shift+1…9` |
+| Focus pane | `Cmd+Alt+Arrows` | `Ctrl+Alt+Arrows` |
+| MultiExec | `Cmd+Shift+M` | `Ctrl+Shift+M` |
+| AI assistant | `Cmd+I` | `Ctrl+Shift+I` |
+| Sidebar / explorer | `Cmd+B` / `Cmd+E` | `Ctrl+Shift+S` / `Ctrl+Shift+B` |
+| Find / clear | `Cmd+F` / `Cmd+K` | `Ctrl+Shift+F` / `Ctrl+Shift+K` |
+| Reconnect | `Cmd+Shift+R` | `Ctrl+Shift+R` |
 
-## Stack
+## Where your data lives
 
-Electron + React (Vite) + TypeScript, xterm.js, ssh2, node-pty, zustand, electron-store, Tailwind CSS.
+| System | Folder |
+|---|---|
+| macOS | `~/Library/Application Support/facterm` |
+| Windows | `%APPDATA%\facterm\config` |
+| Linux | `~/.config/facterm` |
 
-## Getting started
-
-```sh
-npm install
-npm run dev        # launch the app in development
-npm run build      # production build (out/)
-npm run typecheck
-```
+- **Files there:**
+  - `sessions.json`, `workspaces.json` and `settings.json`;
+  - `known_hosts.json`;
+  - `agent-token`, plus `agent-endpoint.json` while the agent connector runs.
+- **Passwords and AI keys** are in the system keychain (macOS Keychain, Windows Credential Manager, Secret Service on Linux). Where no keychain exists they go to an encrypted file in the same folder, and Settings says so.
+- **Session logs** go to `Documents/facterm logs` unless you choose another folder.
 
 ## Project layout
 
 ```
-src/
-  main/        Electron main process
-    ssh.ts, pty.ts, sim/    the three session kinds (all speak the same wire format)
-    fs/                     file backends: SFTP, local, (sim/simFs.ts)
-    transfers.ts            upload/download engine with progress events
-    menu.ts                 native menu built from shared/commands.ts
-  preload/     contextBridge API exposed to the renderer as window.api
-  renderer/    React UI (toolbar, sidebar, tabs, panes, explorer, palette)
-  shared/      Types, command table, path helpers, device parsers, obfuscation
+crates/
+  facterm-core        profiles, library, secrets, import (Electron, MobaXterm), redaction,
+                      parsers, AI request building, highlighting, logging, workspaces
+  facterm-term        terminal model and egui view (alacritty_terminal)
+  facterm-transports  local PTY, SSH/SFTP (russh), Telnet, serial, proxies, sims
+  facterm-tftp        TFTP server
+  facterm-mcp         agent connector: access gate, MCP server, stdio shim
+  facterm             the app (egui UI)
+docs/superpowers/     design spec, baseline spec of the Electron app, stage plans
 ```
 
-## Security notes
+## License
 
-- Sessions (including saved passwords/passphrases) and AI keys are stored locally via `electron-store` with an encryption key (see `src/main/store.ts`); secrets are never written to the renderer's localStorage.
-- Existing data from the app's earlier name ("netpet") is picked up automatically: the user-data folder and store keys are intentionally unchanged.
-- Before any terminal content reaches an AI provider it passes through `src/shared/obfuscate.ts`, in the main process, so it can't be bypassed from the renderer.
+MIT. facterm contains no MobaXterm code or artwork.
