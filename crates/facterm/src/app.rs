@@ -14,7 +14,7 @@ use crate::ui::session_dialog::{self, Form, Outcome};
 use crate::ui::sidebar::{self, SessionDrag, SidebarState, SidebarView};
 use crate::ui::statusbar;
 use crate::ui::tabbar::{self, TabBarAction, TabInfo};
-use egui::{Align2, FontFamily, FontId, vec2};
+use egui::vec2;
 use facterm_core::files::FileBackend;
 use facterm_core::layout::{PaneId, PaneNode, Rect01, SplitDir, neighbour};
 use facterm_core::profile::SessionProfile;
@@ -79,6 +79,7 @@ pub struct FactermApp {
     tftp_open: bool,
     /// The Hosts home screen shows instead of the active workspace's tabs.
     home: bool,
+    home_ui: crate::ui::home::HomeState,
     tftp: Option<facterm_tftp::ServerHandle>,
     tftp_rx: Option<tokio::sync::broadcast::Receiver<facterm_tftp::TftpEvent>>,
     tftp_log: Vec<facterm_tftp::TftpEvent>,
@@ -341,7 +342,6 @@ fn open_in_file_manager(dir: &std::path::Path) {
 }
 
 /// The local account name, used when quick connect has no `user@`.
-#[allow(dead_code)] // TEMP: quick connect returns in task 7
 fn local_user() -> String {
     std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
@@ -496,6 +496,7 @@ impl FactermApp {
             serial_pick: None,
             tftp_open: false,
             home: false,
+            home_ui: Default::default(),
             tftp: None,
             tftp_rx: None,
             tftp_log: Vec::new(),
@@ -992,9 +993,8 @@ impl FactermApp {
             }
             NewSession => self.dialog = Some(Form::new("")),
             QuickConnect => {
-                // TEMP until the Hosts screen has its search field (task 7).
-                self.settings.sidebar = true;
-                self.sidebar_ui.focus_search = true;
+                self.set_home(crate::ui::home::HomeEvent::ShowHome);
+                self.home_ui.focus_search = true;
             }
             Reconnect => {
                 if let Some(p) = focused {
@@ -1090,7 +1090,6 @@ impl FactermApp {
         }
     }
 
-    #[allow(dead_code)] // TEMP: quick connect returns in task 7
     fn quick_connect(&mut self, q: facterm_core::library::QuickTarget) {
         let profile = SessionProfile {
             id: format!("quick-{}", facterm_core::library::new_id()),
@@ -2590,76 +2589,45 @@ impl FactermApp {
             .collect()
     }
 
-    fn welcome(&mut self, ui: &mut egui::Ui) {
+    fn home_screen(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::home::{self, Action as H};
         let t = self.tokens;
-        let rect = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(rect, 0.0, t.window);
-        let c = rect.center();
-        ui.painter().text(
-            c - vec2(0.0, 110.0),
-            Align2::CENTER_CENTER,
-            "facterm",
-            FontId::new(
-                30.0,
-                FontFamily::Name(crate::fonts::FAMILY_UI_MEDIUM.into()),
-            ),
-            t.text,
+        let statuses = self.profile_statuses();
+        let view = home::default_view(self.settings.home_view, self.library.lib.profiles.len());
+        let open = crate::ui::sidebar::open_count(self.all_pane_statuses());
+        let args = home::HomeArgs {
+            lib: &self.library.lib,
+            statuses: &statuses,
+            view,
+            active: None,
+            open_panes: open,
+            t: &t,
+        };
+        let actions = home::show(
+            ui,
+            &mut self.home_ui,
+            &mut self.sidebar_ui,
+            &args,
+            &mut self.settings.expanded,
         );
-        ui.painter().text(
-            c - vec2(0.0, 78.0),
-            Align2::CENTER_CENTER,
-            "Terminal and network toolkit",
-            FontId::new(13.0, FontFamily::Proportional),
-            t.text_dim,
-        );
-        let btn = egui::Rect::from_center_size(c - vec2(95.0, 30.0), vec2(180.0, 30.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(btn));
-        if child
-            .add_sized(btn.size(), egui::Button::new("Local terminal"))
-            .clicked()
-        {
-            self.new_local_tab();
+        let mut session = Vec::new();
+        for a in actions {
+            match a {
+                H::Session(a) => session.push(a),
+                H::Quick(q) => self.quick_connect(q),
+                H::NewKind(crate::ui::session_dialog::FormKind::Local) => self.new_local_tab(),
+                H::NewKind(kind) => {
+                    let mut form = Form::new(&self.home_ui.folder);
+                    form.kind = kind;
+                    self.dialog = Some(form);
+                }
+                H::Import => self.import_mobaxterm(),
+                H::SetView(v) => self.settings.home_view = Some(v),
+            }
         }
-        let btn2 = egui::Rect::from_center_size(c + vec2(95.0, -30.0), vec2(180.0, 30.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(btn2));
-        if child
-            .add_sized(btn2.size(), egui::Button::new("New session…"))
-            .clicked()
-        {
-            self.dialog = Some(Form::new(""));
+        if !session.is_empty() {
+            self.handle_sidebar(session);
         }
-        let rows = [
-            (AppCommand::NewSession, "New saved session"),
-            (AppCommand::QuickConnect, "Quick connect"),
-            (AppCommand::ToggleSidebar, "Show / hide sessions"),
-            (AppCommand::NewLocalTab, "New local terminal"),
-            (AppCommand::SplitRight, "Split right"),
-            (AppCommand::SplitDown, "Split down"),
-            (AppCommand::Find, "Find in terminal"),
-            (AppCommand::ToggleZoom, "Maximize pane"),
-        ];
-        for (i, (cmd, what)) in rows.iter().enumerate() {
-            let y = c.y + 14.0 + i as f32 * 22.0;
-            let f = FontId::new(12.0, FontFamily::Proportional);
-            ui.painter().text(
-                egui::pos2(c.x - 10.0, y),
-                Align2::RIGHT_CENTER,
-                *what,
-                f.clone(),
-                t.text_dim,
-            );
-            ui.painter().text(
-                egui::pos2(c.x + 10.0, y),
-                Align2::LEFT_CENTER,
-                crate::shortcuts::label(*cmd, self.os),
-                FontId::new(
-                    12.0,
-                    FontFamily::Name(facterm_term::view::FAMILY_MONO.into()),
-                ),
-                t.text,
-            );
-        }
-        ui.allocate_rect(rect, egui::Sense::hover());
     }
 
     fn find_bar(&mut self, ui: &mut egui::Ui, rects: &[(PaneId, egui::Rect)]) {
@@ -3018,8 +2986,8 @@ impl eframe::App for FactermApp {
                 }
             });
 
-        // Sessions sidebar.
-        if self.settings.sidebar {
+        // Sessions sidebar (Home already lists the hosts).
+        if self.settings.sidebar && !self.home {
             let statuses = self.profile_statuses();
             let active = focused_profile.as_ref().and_then(|p| {
                 matches!(
@@ -3042,6 +3010,7 @@ impl eframe::App for FactermApp {
                         active: active.as_deref(),
                         open_panes: open,
                         t: &t,
+                        embedded: false,
                     };
                     actions = self.sidebar_ui.show(ui, &view, &mut self.settings.expanded);
                 });
@@ -3090,7 +3059,7 @@ impl eframe::App for FactermApp {
             .show(ui, |ui| {
                 central = ui.max_rect();
                 if self.home || self.active_tab().is_none() {
-                    self.welcome(ui);
+                    self.home_screen(ui);
                     return;
                 }
                 let grab = self.grab_focus.take();

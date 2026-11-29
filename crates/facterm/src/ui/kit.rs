@@ -216,16 +216,14 @@ pub fn search_field(
         egui::pos2(rect.left() + 30.0, rect.top()),
         egui::pos2(rect.right() - 8.0, rect.bottom()),
     );
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    let resp = child.add(
+    let resp = ui.put(
+        inner,
         egui::TextEdit::singleline(text)
             .id(id)
             .hint_text(hint)
             .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .align(egui::Align2::LEFT_CENTER)
             .desired_width(inner.width())
             .font(FontId::proportional(BODY)),
     );
