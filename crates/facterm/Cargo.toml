@@ -33,6 +33,13 @@ async-trait.workspace = true
 rfd.workspace = true
 ureq.workspace = true
 
+# The native About panel (facterm > About facterm). Versions already used
+# by other dependencies, so nothing new is built.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSDictionary", "NSAttributedString", "NSData", "NSURL", "NSValue", "NSRange", "NSObject"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSMenu", "NSMenuItem", "NSImage", "NSAttributedString", "NSParagraphStyle", "NSText", "NSColor", "NSFont", "objc2-core-foundation"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 

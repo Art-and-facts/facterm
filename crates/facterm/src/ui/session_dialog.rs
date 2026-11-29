@@ -362,7 +362,7 @@ fn secret_row(ui: &mut egui::Ui, label: &str, f: &mut SecretField, t: &Tokens) {
         if f.stored
             && !f.clear
             && ui
-                .add(egui::Button::new(egui::RichText::new("Clear").color(t.muted_fg)).frame(false))
+                .add(egui::Button::new(egui::RichText::new("Clear").color(t.text_dim)).frame(false))
                 .on_hover_text("Forget the saved value")
                 .clicked()
         {
@@ -387,11 +387,11 @@ pub fn show(
         "New session"
     };
     let modal = egui::Modal::new(egui::Id::unique("session-dialog"))
-        .backdrop_color(egui::Color32::from_black_alpha(128))
+        .frame(egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::same(22)))
         .show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.heading(title);
-            ui.add_space(6.0);
+            ui.set_width(520.0);
+            crate::ui::kit::title(ui, title);
+            ui.add_space(8.0);
             if let Some(SessionKind::Unsupported { kind_name, .. }) = &form.keep {
                 ui.label(
                     egui::RichText::new(format!(
@@ -403,22 +403,28 @@ pub fn show(
             }
             let editable = form.keep.is_none();
             ui.add_enabled_ui(editable, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut form.kind, FormKind::Ssh, "SSH");
-                ui.selectable_value(&mut form.kind, FormKind::Telnet, "Telnet");
-                if ui
-                    .selectable_value(&mut form.kind, FormKind::Serial, "Serial")
-                    .clicked()
-                    && form.ports.is_empty()
-                {
+            {
+                use crate::ui::icons as ic;
+                let changed = crate::ui::kit::segmented(
+                    ui,
+                    &mut form.kind,
+                    &[
+                        (FormKind::Ssh, Some(ic::HARD_DRIVE), "SSH"),
+                        (FormKind::Telnet, Some(ic::PLUGS), "Telnet"),
+                        (FormKind::Serial, Some(ic::USB), "Serial"),
+                        (FormKind::Local, Some(ic::TERMINAL), "Local shell"),
+                        (FormKind::Sim, Some(ic::FLASK), "Simulated"),
+                    ],
+                    t,
+                );
+                if changed && form.kind == FormKind::Serial && form.ports.is_empty() {
                     form.ports = facterm_transports::serial::list_ports()
                         .into_iter()
                         .map(|p| p.name)
                         .collect();
                 }
-                ui.selectable_value(&mut form.kind, FormKind::Local, "Local shell");
-                ui.selectable_value(&mut form.kind, FormKind::Sim, "Simulated");
-            });
+            }
+            ui.add_space(2.0);
             ui.label(
                 egui::RichText::new(match form.kind {
                     FormKind::Ssh => "REAL · An SSH connection, with SFTP file browsing.",
@@ -427,7 +433,7 @@ pub fn show(
                     FormKind::Local => "REAL · A shell on this computer.",
                     FormKind::Sim => "SIMULATED · A practice device inside facterm. Nothing is sent over the network.",
                 })
-                .color(if form.kind == FormKind::Sim { t.warning } else { t.muted_fg })
+                .color(if form.kind == FormKind::Sim { t.warning } else { t.text_dim })
                 .size(11.0),
             );
             });
@@ -457,10 +463,12 @@ pub fn show(
                         _ if form.keep.is_some() => {}
                         FormKind::Sim => {
                             ui.label("Device");
-                            ui.horizontal(|ui| {
-                                ui.selectable_value(&mut form.sim_flavor, SimFlavor::Linux, "Linux server");
-                                ui.selectable_value(&mut form.sim_flavor, SimFlavor::Cisco, "Cisco IOS");
-                            });
+                            crate::ui::kit::segmented(
+                                ui,
+                                &mut form.sim_flavor,
+                                &[(SimFlavor::Linux, None, "Linux server"), (SimFlavor::Cisco, None, "Cisco IOS")],
+                                t,
+                            );
                             ui.end_row();
                             ui.label("Address");
                             ui.add_sized(
@@ -502,11 +510,19 @@ pub fn show(
                             );
                             ui.end_row();
                             ui.label("Authentication");
-                            ui.horizontal(|ui| {
-                                ui.selectable_value(&mut form.auth, SshAuth::Password, "Password");
-                                ui.selectable_value(&mut form.auth, SshAuth::Key, "Key file");
-                                ui.selectable_value(&mut form.auth, SshAuth::Agent, "SSH agent");
-                            });
+                            {
+                                use crate::ui::icons as ic;
+                                crate::ui::kit::segmented(
+                                    ui,
+                                    &mut form.auth,
+                                    &[
+                                        (SshAuth::Password, Some(ic::KEY), "Password"),
+                                        (SshAuth::Key, Some(ic::SHIELD), "Key file"),
+                                        (SshAuth::Agent, None, "SSH agent"),
+                                    ],
+                                    t,
+                                );
+                            }
                             ui.end_row();
                         }
                         FormKind::Telnet => {
@@ -526,10 +542,12 @@ pub fn show(
                             });
                             ui.end_row();
                             ui.label("Return sends");
-                            ui.horizontal(|ui| {
-                                ui.selectable_value(&mut form.newline, Newline::CrLf, "CR LF");
-                                ui.selectable_value(&mut form.newline, Newline::CrNul, "CR NUL");
-                            });
+                            crate::ui::kit::segmented(
+                                ui,
+                                &mut form.newline,
+                                &[(Newline::CrLf, None, "CR LF"), (Newline::CrNul, None, "CR NUL")],
+                                t,
+                            );
                             ui.end_row();
                             ui.label("Keep alive every");
                             ui.horizontal(|ui| {
@@ -566,7 +584,7 @@ pub fn show(
                                             );
                                         }
                                     });
-                                if ui.button("Refresh").on_hover_text("Look for ports again").clicked() {
+                                if crate::ui::kit::icon_button(ui, crate::ui::icons::REFRESH, "Look for ports again", false, t).clicked() {
                                     form.ports = facterm_transports::serial::list_ports()
                                         .into_iter()
                                         .map(|p| p.name)
@@ -598,27 +616,32 @@ pub fn show(
                             ui.end_row();
                             ui.label("Data / stop bits");
                             ui.horizontal(|ui| {
-                                for d in [5u8, 6, 7, 8] {
-                                    ui.selectable_value(&mut form.serial.data_bits, d, d.to_string());
-                                }
-                                ui.separator();
-                                ui.selectable_value(&mut form.serial.stop_bits, 1, "1");
-                                ui.selectable_value(&mut form.serial.stop_bits, 2, "2");
+                                use crate::ui::kit::segmented;
+                                segmented(
+                                    ui,
+                                    &mut form.serial.data_bits,
+                                    &[(5u8, None, "5"), (6, None, "6"), (7, None, "7"), (8, None, "8")],
+                                    t,
+                                );
+                                ui.add_space(8.0);
+                                segmented(ui, &mut form.serial.stop_bits, &[(1u8, None, "1"), (2, None, "2")], t);
                             });
                             ui.end_row();
                             ui.label("Parity");
-                            ui.horizontal(|ui| {
-                                ui.selectable_value(&mut form.serial.parity, Parity::None, "None");
-                                ui.selectable_value(&mut form.serial.parity, Parity::Odd, "Odd");
-                                ui.selectable_value(&mut form.serial.parity, Parity::Even, "Even");
-                            });
+                            crate::ui::kit::segmented(
+                                ui,
+                                &mut form.serial.parity,
+                                &[(Parity::None, None, "None"), (Parity::Odd, None, "Odd"), (Parity::Even, None, "Even")],
+                                t,
+                            );
                             ui.end_row();
                             ui.label("Flow control");
-                            ui.horizontal(|ui| {
-                                ui.selectable_value(&mut form.serial.flow, Flow::None, "None");
-                                ui.selectable_value(&mut form.serial.flow, Flow::XonXoff, "XON/XOFF");
-                                ui.selectable_value(&mut form.serial.flow, Flow::RtsCts, "RTS/CTS");
-                            });
+                            crate::ui::kit::segmented(
+                                ui,
+                                &mut form.serial.flow,
+                                &[(Flow::None, None, "None"), (Flow::XonXoff, None, "XON/XOFF"), (Flow::RtsCts, None, "RTS/CTS")],
+                                t,
+                            );
                             ui.end_row();
                         }
                         FormKind::Local => {
@@ -653,7 +676,7 @@ pub fn show(
                             );
                             // The text field always works, even where no native
                             // file dialog exists (e.g. Linux without a desktop portal).
-                            if ui.button("Browse…").clicked()
+                            if crate::ui::kit::icon_button(ui, crate::ui::icons::FOLDER_SIMPLE, "Browse…", false, t).clicked()
                                 && let Some(p) = rfd::FileDialog::new()
                                     .set_title("Choose a private key")
                                     .pick_file()
@@ -675,7 +698,7 @@ pub fn show(
                             } else {
                                 "Uses the keys loaded in your running SSH agent (SSH_AUTH_SOCK)."
                             })
-                            .color(t.muted_fg),
+                            .color(t.text_dim),
                         );
                     }
                 }
@@ -683,7 +706,7 @@ pub fn show(
                 ui.collapsing("Jump hosts, keep alive, legacy devices", |ui| {
                     ui.label(
                         egui::RichText::new("Connect through these saved SSH sessions, in order:")
-                            .color(t.muted_fg)
+                            .color(t.text_dim)
                             .size(11.0),
                     );
                     let mut remove = None;
@@ -695,15 +718,16 @@ pub fn show(
                                 .map(|p| p.name.as_str())
                                 .unwrap_or("(deleted session)");
                             ui.label(format!("{}. {name}", i + 1));
-                            if i > 0 && ui.small_button("↑").on_hover_text("Earlier").clicked() {
+                            use crate::ui::{icons as ic, kit};
+                            if i > 0 && kit::icon_button_sized(ui, ic::CARET_UP, "Earlier", false, true, 22.0, t).clicked() {
                                 swap = Some((i - 1, i));
                             }
                             if i + 1 < form.jumps.len()
-                                && ui.small_button("↓").on_hover_text("Later").clicked()
+                                && kit::icon_button_sized(ui, ic::CARET_DOWN, "Later", false, true, 22.0, t).clicked()
                             {
                                 swap = Some((i, i + 1));
                             }
-                            if ui.small_button("×").on_hover_text("Remove").clicked() {
+                            if kit::icon_button_sized(ui, ic::X, "Remove", false, true, 22.0, t).clicked() {
                                 remove = Some(i);
                             }
                         });
@@ -744,13 +768,18 @@ pub fn show(
             }
             if matches!(form.kind, FormKind::Ssh | FormKind::Telnet) && form.keep.is_none() {
                 ui.collapsing("Proxy", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut form.proxy_kind, None, "None");
-                        ui.selectable_value(&mut form.proxy_kind, Some(ProxyKind::Socks5), "SOCKS5");
-                        ui.selectable_value(&mut form.proxy_kind, Some(ProxyKind::Socks4), "SOCKS4");
-                        ui.selectable_value(&mut form.proxy_kind, Some(ProxyKind::Http), "HTTP");
-                        ui.selectable_value(&mut form.proxy_kind, Some(ProxyKind::Command), "Command");
-                    });
+                    crate::ui::kit::segmented(
+                        ui,
+                        &mut form.proxy_kind,
+                        &[
+                            (None, None, "None"),
+                            (Some(ProxyKind::Socks5), None, "SOCKS5"),
+                            (Some(ProxyKind::Socks4), None, "SOCKS4"),
+                            (Some(ProxyKind::Http), None, "HTTP"),
+                            (Some(ProxyKind::Command), None, "Command"),
+                        ],
+                        t,
+                    );
                     match form.proxy_kind {
                         None => {}
                         Some(ProxyKind::Command) => {
@@ -762,7 +791,7 @@ pub fn show(
                             );
                             ui.label(
                                 egui::RichText::new("%host, %port and %user are replaced. Runs with sh (cmd on Windows).")
-                                    .color(t.muted_fg)
+                                    .color(t.text_dim)
                                     .size(11.0),
                             );
                         }
@@ -787,14 +816,17 @@ pub fn show(
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label("Log to file");
-                ui.selectable_value(&mut form.log, None, "As in Settings");
-                ui.selectable_value(&mut form.log, Some(true), "Always");
-                ui.selectable_value(&mut form.log, Some(false), "Never");
+                crate::ui::kit::field_label(ui, "Log to file", 110.0);
+                crate::ui::kit::segmented(
+                    ui,
+                    &mut form.log,
+                    &[(None, None, "As in Settings"), (Some(true), None, "Always"), (Some(false), None, "Never")],
+                    t,
+                );
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label("Colour");
+                crate::ui::kit::field_label(ui, "Colour", 110.0);
                 if ui.selectable_label(form.color.is_none(), "none").clicked() {
                     form.color = None;
                 }
@@ -811,7 +843,7 @@ pub fn show(
                         ui.painter().circle_stroke(
                             rect.center(),
                             8.5,
-                            egui::Stroke::new(1.5, t.primary),
+                            egui::Stroke::new(1.5, t.accent),
                         );
                     }
                     if resp.clicked() {
@@ -821,23 +853,24 @@ pub fn show(
             });
             ui.add_space(8.0);
             if let Some(e) = form.error {
-                ui.colored_label(t.destructive, e);
+                ui.colored_label(t.danger, e);
             }
             ui.label(
                 egui::RichText::new(store_note(store))
-                    .color(t.muted_fg)
+                    .color(t.text_dim)
                     .size(11.0),
             );
             ui.add_space(6.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
-                if ui.button("Save & connect").clicked() || enter {
+                use crate::ui::{icons as ic, kit};
+                if kit::primary_button_icon(ui, ic::PLUG, "Save & connect", t).clicked() || enter {
                     out = Some(Outcome::Save { connect: true });
                 }
-                if ui.button("Save").clicked() {
+                if kit::secondary_button(ui, "Save", t).clicked() {
                     out = Some(Outcome::Save { connect: false });
                 }
-                if ui.button("Cancel").clicked() {
+                if kit::secondary_button(ui, "Cancel", t).clicked() {
                     out = Some(Outcome::Cancel);
                 }
             });

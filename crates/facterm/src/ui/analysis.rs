@@ -46,7 +46,7 @@ pub fn show(ctx: &egui::Context, a: &Analysis, t: &Tokens) -> Option<AnalysisAct
                     egui::RichText::new(pill)
                         .size(10.0)
                         .strong()
-                        .color(t.primary),
+                        .color(t.accent),
                 );
             }
         });
@@ -60,8 +60,7 @@ pub fn show(ctx: &egui::Context, a: &Analysis, t: &Tokens) -> Option<AnalysisAct
             }
             Some(Err(e)) => {
                 ui.add(
-                    egui::Label::new(egui::RichText::new(format!("⚠ {e}")).color(t.destructive))
-                        .wrap(),
+                    egui::Label::new(egui::RichText::new(format!("⚠ {e}")).color(t.danger)).wrap(),
                 );
             }
             Some(Ok(d)) => {
@@ -75,17 +74,32 @@ pub fn show(ctx: &egui::Context, a: &Analysis, t: &Tokens) -> Option<AnalysisAct
         ui.horizontal(|ui| {
             if let Some(Ok(d)) = &a.result {
                 let json = serde_json::to_string_pretty(d).unwrap_or_default();
-                if ui.button("Export JSON…").clicked() {
+                if crate::ui::kit::secondary_button_icon(
+                    ui,
+                    crate::ui::icons::DOWNLOAD,
+                    "Export JSON…",
+                    &crate::ui::kit::tokens(ui),
+                )
+                .clicked()
+                {
                     out = Some(AnalysisAction::ExportJson {
                         name: file_name(d),
                         json: json.clone(),
                     });
                 }
-                if ui.button("Copy as JSON").clicked() {
+                if crate::ui::kit::secondary_button_icon(
+                    ui,
+                    crate::ui::icons::COPY,
+                    "Copy as JSON",
+                    &crate::ui::kit::tokens(ui),
+                )
+                .clicked()
+                {
                     out = Some(AnalysisAction::CopyJson(json));
                 }
             }
-            if ui.button("Close").clicked() {
+            if crate::ui::kit::secondary_button(ui, "Close", &crate::ui::kit::tokens(ui)).clicked()
+            {
                 out = Some(AnalysisAction::Close);
             }
         });
@@ -105,13 +119,13 @@ fn result(ui: &mut egui::Ui, d: &DeviceAnalysis, t: &Tokens) {
             ("Hostname", &d.hostname),
         ] {
             egui::Frame::new()
-                .fill(t.muted)
+                .fill(t.field)
                 .corner_radius(4.0)
                 .inner_margin(egui::Margin::symmetric(8, 3))
                 .show(ui, |ui| {
                     ui.label(
                         egui::RichText::new(format!("{k}: "))
-                            .color(t.muted_fg)
+                            .color(t.text_dim)
                             .size(11.0),
                     );
                     ui.label(
@@ -124,7 +138,7 @@ fn result(ui: &mut egui::Ui, d: &DeviceAnalysis, t: &Tokens) {
     ui.add_space(8.0);
     ui.strong(format!("Interfaces ({})", d.interfaces.len()));
     if d.interfaces.is_empty() {
-        ui.label(egui::RichText::new("None found.").color(t.muted_fg));
+        ui.label(egui::RichText::new("None found.").color(t.text_dim));
     } else {
         egui::Grid::new("analysis-ifaces")
             .striped(true)
@@ -132,16 +146,16 @@ fn result(ui: &mut egui::Ui, d: &DeviceAnalysis, t: &Tokens) {
             .spacing([14.0, 4.0])
             .show(ui, |ui| {
                 for h in ["Name", "Status", "IP address", "Description"] {
-                    ui.label(egui::RichText::new(h).color(t.muted_fg).size(11.0));
+                    ui.label(egui::RichText::new(h).color(t.text_dim).size(11.0));
                 }
                 ui.end_row();
                 for i in &d.interfaces {
                     ui.monospace(&i.name);
                     let (label, color) = match i.status {
                         IfaceStatus::Up => ("up", t.success),
-                        IfaceStatus::Down => ("down", t.destructive),
-                        IfaceStatus::AdminDown => ("admin down", t.muted_fg),
-                        IfaceStatus::Unknown => ("unknown", t.muted_fg),
+                        IfaceStatus::Down => ("down", t.danger),
+                        IfaceStatus::AdminDown => ("admin down", t.text_dim),
+                        IfaceStatus::Unknown => ("unknown", t.text_dim),
                     };
                     egui::Frame::new()
                         .fill(color.gamma_multiply(0.15))
@@ -161,7 +175,7 @@ fn result(ui: &mut egui::Ui, d: &DeviceAnalysis, t: &Tokens) {
     if d.neighbors.is_empty() {
         ui.label(
             egui::RichText::new("No CDP/LLDP neighbor data found in this session.")
-                .color(t.muted_fg),
+                .color(t.text_dim),
         );
     } else {
         topology(ui, d, t);
@@ -217,12 +231,12 @@ fn topology(ui: &mut egui::Ui, d: &DeviceAnalysis, t: &Tokens) {
             egui::Align2::CENTER_CENTER,
             format!("{lp} ↔ {rp}"),
             egui::FontId::monospace(10.0),
-            t.muted_fg,
+            t.text_dim,
         );
         nodes.push((pos, nb));
     }
     let centre = egui::Rect::from_center_size(c, egui::vec2(140.0, 40.0));
-    p.rect_filled(centre, 6.0, t.primary);
+    p.rect_filled(centre, 6.0, t.accent);
     let host = if d.hostname.is_empty() || d.hostname == "unknown" {
         "This device"
     } else {
@@ -249,7 +263,7 @@ fn topology(ui: &mut egui::Ui, d: &DeviceAnalysis, t: &Tokens) {
             egui::Align2::CENTER_CENTER,
             trunc(&nb.remote_device, 18),
             font.clone(),
-            t.foreground,
+            t.text,
         );
     }
 }

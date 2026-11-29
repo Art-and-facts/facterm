@@ -31,17 +31,17 @@ pub fn size_note(text: &str) -> String {
 }
 
 fn buttons(ui: &mut egui::Ui, id: u64, out: &mut Vec<(u64, Choice)>) {
-    if ui.button("Allow").clicked() {
+    let t = &crate::ui::kit::tokens(ui);
+    if crate::ui::kit::primary_button(ui, "Allow", t).clicked() {
         out.push((id, Choice::Allow));
     }
-    if ui
-        .button("Allow all for 10 min")
+    if crate::ui::kit::secondary_button(ui, "Allow all for 10 min", t)
         .on_hover_text("Allow this and every agent request in this workspace for 10 minutes")
         .clicked()
     {
         out.push((id, Choice::AllowAll));
     }
-    if ui.button("Deny").clicked() {
+    if crate::ui::kit::danger_button(ui, "Deny", t).clicked() {
         out.push((id, Choice::Deny));
     }
 }
@@ -124,7 +124,7 @@ pub fn queue_window(
         .default_width(480.0)
         .show(ctx, |ui| {
             if reqs.is_empty() {
-                ui.label(egui::RichText::new("Nothing is waiting.").color(t.muted_fg));
+                ui.label(egui::RichText::new("Nothing is waiting.").color(t.text_dim));
             }
             egui::ScrollArea::vertical()
                 .max_height(480.0)
@@ -162,7 +162,7 @@ pub fn activity_window(ctx: &egui::Context, open: &mut bool, log: &AuditLog, t: 
         .default_height(360.0)
         .show(ctx, |ui| {
             if log.entries().is_empty() {
-                ui.label(egui::RichText::new("No agent activity yet.").color(t.muted_fg));
+                ui.label(egui::RichText::new("No agent activity yet.").color(t.text_dim));
                 return;
             }
             egui::ScrollArea::vertical()
@@ -174,7 +174,7 @@ pub fn activity_window(ctx: &egui::Context, open: &mut bool, log: &AuditLog, t: 
                         .spacing([10.0, 3.0])
                         .show(ui, |ui| {
                             for h in ["Time (UTC)", "Tool", "Pane", "Text", "Decision"] {
-                                ui.label(egui::RichText::new(h).color(t.muted_fg).size(11.0));
+                                ui.label(egui::RichText::new(h).color(t.text_dim).size(11.0));
                             }
                             ui.end_row();
                             for e in log.entries() {
@@ -196,9 +196,9 @@ pub fn activity_window(ctx: &egui::Context, open: &mut bool, log: &AuditLog, t: 
                                 let color = if e.decision.starts_with("denied")
                                     || e.decision == "timed out"
                                 {
-                                    t.destructive
+                                    t.danger
                                 } else {
-                                    t.foreground
+                                    t.text
                                 };
                                 ui.label(egui::RichText::new(&e.decision).color(color));
                                 ui.end_row();
@@ -228,50 +228,75 @@ pub fn settings_section(
     show_token: &mut bool,
     t: &Tokens,
 ) -> Vec<SettingsAction> {
+    use crate::ui::{icons, kit};
     let mut out = Vec::new();
-    ui.heading("Agent connector (MCP)");
-    ui.checkbox(&mut prefs.enabled, "Let AI agents connect (Claude Code, Cursor…)").on_hover_text(
-        "Runs an MCP server on this computer only (127.0.0.1). Agents see only workspaces you share from the workspace menu → Agent access.",
+    kit::toggle_row(
+        ui,
+        &mut prefs.enabled,
+        "Let AI agents connect (Claude Code, Cursor…)",
+        Some(
+            "Runs an MCP server on this computer only (127.0.0.1). Agents see only workspaces you share from the workspace menu → Agent access.",
+        ),
+        t,
     );
-    let status = match (&v.url, v.shared) {
-        (Some(u), _) => format!("Running at {u}"),
-        (None, 0) if prefs.enabled => {
-            "Waiting: no workspace is shared yet (workspace menu → Agent access).".into()
-        }
-        (None, _) if prefs.enabled => "Not running.".into(),
-        _ => "Off.".into(),
+    let (status, color) = match (&v.url, v.shared) {
+        (Some(u), _) => (format!("Running at {u}"), t.success),
+        (None, 0) if prefs.enabled => (
+            "Waiting: no workspace is shared yet (workspace menu → Agent access).".into(),
+            t.warning,
+        ),
+        (None, _) if prefs.enabled => ("Not running.".into(), t.text_dim),
+        _ => ("Off.".into(), t.text_dim),
     };
-    ui.label(egui::RichText::new(status).color(t.muted_fg).size(11.0));
-    if let Some(e) = v.error {
-        ui.colored_label(t.destructive, e);
-    }
     ui.horizontal(|ui| {
-        ui.label("Token");
+        crate::ui::icons::paint(
+            ui.painter(),
+            ui.cursor().min + egui::vec2(5.0, 9.0),
+            icons::CIRCLE,
+            8.0,
+            color,
+        );
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new(status).color(color).size(11.5));
+    });
+    if let Some(e) = v.error {
+        ui.colored_label(t.danger, e);
+    }
+    ui.add_space(10.0);
+    kit::section_header(ui, "Access", t);
+    ui.horizontal(|ui| {
+        kit::field_label(ui, "Token", 150.0);
         let shown = if *show_token {
             v.token.to_string()
         } else {
             "•".repeat(16)
         };
         ui.monospace(shown);
-        if ui
-            .small_button(if *show_token { "Hide" } else { "Show" })
-            .clicked()
-        {
+        let (eye, tip) = if *show_token {
+            (icons::EYE_SLASH, "Hide")
+        } else {
+            (icons::EYE, "Show")
+        };
+        if kit::icon_button(ui, eye, tip, false, t).clicked() {
             *show_token = !*show_token;
         }
-        if ui.small_button("Copy").clicked() {
+        if kit::icon_button(ui, icons::COPY, "Copy", false, t).clicked() {
             out.push(SettingsAction::Copy(v.token.to_string()));
         }
-        if ui
-            .small_button("Regenerate")
-            .on_hover_text("Connected agents must be set up again")
-            .clicked()
+        if kit::icon_button(
+            ui,
+            icons::REFRESH,
+            "Regenerate (connected agents must be set up again)",
+            false,
+            t,
+        )
+        .clicked()
         {
             out.push(SettingsAction::Regenerate);
         }
     });
     ui.horizontal(|ui| {
-        ui.label("Approval timeout");
+        kit::field_label(ui, "Approval timeout", 150.0);
         let mut mins = (prefs.approval_timeout_secs / 60).max(1);
         if ui
             .add(egui::DragValue::new(&mut mins).range(1..=60).suffix(" min"))
@@ -280,11 +305,8 @@ pub fn settings_section(
             prefs.approval_timeout_secs = mins * 60;
         }
     });
-    ui.label(
-        egui::RichText::new("Setup for your agent:")
-            .size(11.0)
-            .color(t.muted_fg),
-    );
+    ui.add_space(10.0);
+    kit::section_header(ui, "Setup for your agent", t);
     let url = v.url.clone().unwrap_or_else(|| {
         format!(
             "http://127.0.0.1:{}/mcp",
@@ -295,17 +317,27 @@ pub fn settings_section(
         crate::agent::snippets(&v.exe, &url, if *show_token { v.token } else { "<token>" })
     {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(label).strong().size(11.0));
-            if ui.small_button("Copy").clicked() {
-                let real = crate::agent::snippets(&v.exe, &url, v.token)
-                    .into_iter()
-                    .find(|(l, _)| *l == label)
-                    .map(|(_, t)| t)
-                    .unwrap_or_default();
-                out.push(SettingsAction::Copy(real));
-            }
+            ui.label(egui::RichText::new(label).strong().size(12.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if kit::icon_button(ui, icons::COPY, "Copy", false, t).clicked() {
+                    let real = crate::agent::snippets(&v.exe, &url, v.token)
+                        .into_iter()
+                        .find(|(l, _)| *l == label)
+                        .map(|(_, t)| t)
+                        .unwrap_or_default();
+                    out.push(SettingsAction::Copy(real));
+                }
+            });
         });
-        ui.add(egui::Label::new(egui::RichText::new(text).monospace().size(11.0)).wrap());
+        egui::Frame::new()
+            .fill(t.field)
+            .corner_radius(crate::theme::RADIUS_S)
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(egui::RichText::new(text).monospace().size(11.0)).wrap());
+            });
+        ui.add_space(6.0);
     }
     out
 }

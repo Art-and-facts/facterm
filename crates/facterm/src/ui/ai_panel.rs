@@ -26,19 +26,25 @@ pub fn show(
 ) -> Vec<PanelAction> {
     let mut out = Vec::new();
     ui.horizontal(|ui| {
-        ui.strong("AI assistant");
+        use crate::ui::{icons, kit};
+        ui.label(icons::rich(icons::SPARKLE, 16.0).color(t.accent));
+        ui.label(
+            egui::RichText::new("AI assistant")
+                .size(14.0)
+                .family(egui::FontFamily::Name(
+                    crate::fonts::FAMILY_UI_SEMIBOLD.into(),
+                )),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("Close").clicked() {
+            if kit::icon_button(ui, icons::X, "Close", false, t).clicked() {
                 out.push(PanelAction::Close);
             }
-            if ui
-                .small_button("Settings")
-                .on_hover_text("Provider, model and key")
-                .clicked()
-            {
+            if kit::icon_button(ui, icons::GEAR, "Provider, model and key", false, t).clicked() {
                 out.push(PanelAction::OpenSettings);
             }
-            if !st.messages.is_empty() && ui.small_button("New chat").clicked() {
+            if !st.messages.is_empty()
+                && kit::icon_button(ui, icons::PENCIL, "New chat", false, t).clicked()
+            {
                 out.push(PanelAction::NewChat);
             }
         });
@@ -46,7 +52,7 @@ pub fn show(
     if !model_label.is_empty() {
         ui.label(
             egui::RichText::new(model_label)
-                .color(t.muted_fg)
+                .color(t.text_dim)
                 .size(11.0),
         );
     }
@@ -54,7 +60,7 @@ pub fn show(
         egui::RichText::new(
             "Terminal context is redacted (IPs, passwords, keys) before it leaves your device.",
         )
-        .color(t.muted_fg)
+        .color(t.text_dim)
         .size(11.0),
     );
     ui.separator();
@@ -63,7 +69,7 @@ pub fn show(
         ui.vertical_centered(|ui| {
             ui.label("Add your own OpenAI, Anthropic, or Gemini key — or point at a local model — to get started.");
             ui.add_space(8.0);
-            if ui.button("Configure AI provider").clicked() {
+            if crate::ui::kit::primary_button_icon(ui, crate::ui::icons::SPARKLE, "Configure AI provider", t).clicked() {
                 out.push(PanelAction::OpenSettings);
             }
         });
@@ -81,7 +87,7 @@ pub fn show(
                     Role::User => {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                             egui::Frame::new()
-                                .fill(t.primary.gamma_multiply(0.15))
+                                .fill(t.accent.gamma_multiply(0.15))
                                 .corner_radius(6.0)
                                 .inner_margin(8.0)
                                 .show(ui, |ui| {
@@ -92,14 +98,14 @@ pub fn show(
                     }
                     Role::Error => {
                         egui::Frame::new()
-                            .fill(t.destructive.gamma_multiply(0.15))
+                            .fill(t.danger.gamma_multiply(0.15))
                             .corner_radius(6.0)
                             .inner_margin(8.0)
                             .show(ui, |ui| {
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(format!("⚠ {}", m.text))
-                                            .color(t.destructive),
+                                            .color(t.danger),
                                     )
                                     .wrap(),
                                 );
@@ -107,7 +113,7 @@ pub fn show(
                     }
                     Role::Assistant => {
                         egui::Frame::new()
-                            .fill(t.accent)
+                            .fill(t.hover)
                             .corner_radius(6.0)
                             .inner_margin(8.0)
                             .show(ui, |ui| {
@@ -127,7 +133,7 @@ pub fn show(
             if busy {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(egui::RichText::new("Thinking…").color(t.muted_fg));
+                    ui.label(egui::RichText::new("Thinking…").color(t.text_dim));
                 });
             }
         });
@@ -159,7 +165,7 @@ pub fn show(
     if let Some(n) = st.last_context_lines {
         ui.label(
             egui::RichText::new(format!("Sent the last {n} lines (redacted)."))
-                .color(t.muted_fg)
+                .color(t.text_dim)
                 .size(11.0),
         );
     }
@@ -177,17 +183,17 @@ fn prose(ui: &mut egui::Ui, text: &str, t: &Tokens) {
         }
         let mut job = egui::text::LayoutJob::default();
         let body = egui::TextFormat {
-            color: t.foreground,
+            color: t.text,
             ..Default::default()
         };
         let mono = egui::TextFormat {
             font_id: egui::FontId::monospace(12.0),
-            color: t.foreground,
-            background: t.muted.gamma_multiply(0.6),
+            color: t.text,
+            background: t.field.gamma_multiply(0.6),
             ..Default::default()
         };
         let bold = egui::TextFormat {
-            color: t.foreground,
+            color: t.text,
             font_id: egui::FontId::proportional(13.0),
             ..Default::default()
         };
@@ -230,7 +236,7 @@ fn code_block(
     t: &Tokens,
 ) {
     egui::Frame::new()
-        .fill(t.background)
+        .fill(t.window)
         .corner_radius(4.0)
         .inner_margin(6.0)
         .show(ui, |ui| {
@@ -239,26 +245,49 @@ fn code_block(
                 egui::Label::new(
                     egui::RichText::new(body.trim_end())
                         .monospace()
-                        .color(t.foreground),
+                        .color(t.text),
                 )
                 .wrap(),
             );
             ui.horizontal(|ui| {
                 ui.push_id(id, |ui| {
-                    if ui
-                        .small_button("Insert")
-                        .on_hover_text("Type into the focused terminal without pressing Enter")
-                        .clicked()
+                    let t = &crate::ui::kit::tokens(ui);
+                    if crate::ui::kit::icon_button_sized(
+                        ui,
+                        crate::ui::icons::TERMINAL,
+                        "Insert: type into the focused terminal without pressing Enter",
+                        false,
+                        true,
+                        24.0,
+                        t,
+                    )
+                    .clicked()
                     {
                         out.push(PanelAction::Insert(body.to_string()));
                     }
-                    if ui.small_button("Copy").clicked() {
+                    if crate::ui::kit::icon_button_sized(
+                        ui,
+                        crate::ui::icons::COPY,
+                        "Copy",
+                        false,
+                        true,
+                        24.0,
+                        t,
+                    )
+                    .clicked()
+                    {
                         out.push(PanelAction::Copy(body.to_string()));
                     }
-                    if ui
-                        .small_button("Run…")
-                        .on_hover_text("Insert and press Enter (asks first)")
-                        .clicked()
+                    if crate::ui::kit::icon_button_sized(
+                        ui,
+                        crate::ui::icons::PLAY,
+                        "Run: insert and press Enter (asks first)",
+                        false,
+                        true,
+                        24.0,
+                        t,
+                    )
+                    .clicked()
                     {
                         out.push(PanelAction::Run(body.to_string()));
                     }
@@ -283,7 +312,7 @@ pub fn settings_dialog(
         ui.heading("Bring your own AI");
         ui.label(
             egui::RichText::new("Your API key is stored in the system keychain on this device.")
-                .color(t.muted_fg)
+                .color(t.text_dim)
                 .size(11.0),
         );
         ui.add_space(6.0);
@@ -319,7 +348,7 @@ pub fn settings_dialog(
                         egui::RichText::new(
                             "Any OpenAI-compatible server: Ollama, LM Studio, llama.cpp, vLLM…",
                         )
-                        .color(t.muted_fg)
+                        .color(t.text_dim)
                         .size(11.0),
                     );
                     ui.end_row();
@@ -361,7 +390,7 @@ pub fn settings_dialog(
                         "The model name exactly as your server exposes it, e.g. llama3.1"
                     }
                 };
-                ui.label(egui::RichText::new(examples).color(t.muted_fg).size(11.0));
+                ui.label(egui::RichText::new(examples).color(t.text_dim).size(11.0));
                 ui.end_row();
             });
         ui.add_space(8.0);
@@ -372,7 +401,8 @@ pub fn settings_dialog(
             {
                 out = Some(SettingsOutcome::Save);
             }
-            if ui.button("Cancel").clicked() {
+            if crate::ui::kit::secondary_button(ui, "Cancel", &crate::ui::kit::tokens(ui)).clicked()
+            {
                 out = Some(SettingsOutcome::Cancel);
             }
         });
@@ -393,7 +423,7 @@ pub fn confirm_run(ctx: &egui::Context, session: &str, text: &str, t: &Tokens) -
             "These lines will be typed into “{session}” and run with Enter:"
         ));
         egui::Frame::new()
-            .fill(t.background)
+            .fill(t.window)
             .inner_margin(6.0)
             .corner_radius(4.0)
             .show(ui, |ui| {
@@ -413,10 +443,18 @@ pub fn confirm_run(ctx: &egui::Context, session: &str, text: &str, t: &Tokens) -
         );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("Run").clicked() {
+            if crate::ui::kit::primary_button_icon(
+                ui,
+                crate::ui::icons::PLAY,
+                "Run",
+                &crate::ui::kit::tokens(ui),
+            )
+            .clicked()
+            {
                 out = Some(true);
             }
-            if ui.button("Cancel").clicked() {
+            if crate::ui::kit::secondary_button(ui, "Cancel", &crate::ui::kit::tokens(ui)).clicked()
+            {
                 out = Some(false);
             }
         });

@@ -18,6 +18,8 @@ pub struct Item {
     pub detail: String,
     pub hint: String,
     pub target: Target,
+    /// Overrides the icon chosen from the target (e.g. a session's type).
+    pub icon: Option<char>,
 }
 
 pub struct Palette {
@@ -74,17 +76,19 @@ pub fn show(ctx: &egui::Context, p: &mut Palette, t: &Tokens) -> Option<Outcome>
         p.selected = p.selected.saturating_sub(1);
     }
     let resp = egui::Modal::new(egui::Id::unique("palette"))
-        .backdrop_color(egui::Color32::from_black_alpha(100))
+        .frame(egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::same(10)))
         .area(
             egui::Area::new(egui::Id::unique("palette-area"))
                 .anchor(egui::Align2::CENTER_TOP, [0.0, 80.0]),
         )
         .show(ctx, |ui| {
             ui.set_width(576.0);
-            let r = ui.add_sized(
-                [576.0, 28.0],
-                egui::TextEdit::singleline(&mut p.query)
-                    .hint_text("Go to session, switch tab, run command…"),
+            let r = crate::ui::kit::search_field(
+                ui,
+                &mut p.query,
+                "Go to session, switch tab, run command…",
+                egui::Id::unique("palette-query"),
+                t,
             );
             if p.focus {
                 r.request_focus();
@@ -98,44 +102,59 @@ pub fn show(ctx: &egui::Context, p: &mut Palette, t: &Tokens) -> Option<Outcome>
                 .max_height(420.0)
                 .show(ui, |ui| {
                     if vis.is_empty() {
-                        ui.label(egui::RichText::new("Nothing matches.").color(t.muted_fg));
+                        ui.label(egui::RichText::new("Nothing matches.").color(t.text_dim));
                     }
                     for (row, &i) in vis.iter().enumerate() {
                         let item = &p.items[i];
                         let sel = row == p.selected;
                         let (rect, resp) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), 26.0),
+                            egui::vec2(ui.available_width(), 30.0),
                             egui::Sense::click(),
                         );
                         if sel {
                             ui.painter()
-                                .rect_filled(rect, 3.0, t.primary.gamma_multiply(0.25));
+                                .rect_filled(rect, crate::theme::RADIUS_S, t.selected());
                             resp.scroll_to_me(None);
                         } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, 3.0, t.accent);
+                            ui.painter()
+                                .rect_filled(rect, crate::theme::RADIUS_S, t.hover);
                         }
+                        let icon = item.icon.unwrap_or(match &item.target {
+                            Target::Tab { .. } => crate::ui::icons::TERMINAL,
+                            Target::Session(_) => crate::ui::icons::HARD_DRIVE,
+                            Target::Local => crate::ui::icons::TERMINAL,
+                            Target::Workspace(_) => crate::ui::icons::GRID,
+                            Target::Command(_) => crate::ui::icons::LIGHTNING,
+                        });
+                        crate::ui::icons::paint(
+                            ui.painter(),
+                            rect.left_center() + egui::vec2(16.0, 0.0),
+                            icon,
+                            14.0,
+                            if sel { t.accent } else { t.text_dim },
+                        );
                         let f = egui::FontId::new(12.5, egui::FontFamily::Proportional);
                         let small = egui::FontId::new(11.0, egui::FontFamily::Proportional);
                         let lr = ui.painter().text(
-                            rect.left_center() + egui::vec2(8.0, 0.0),
+                            rect.left_center() + egui::vec2(32.0, 0.0),
                             egui::Align2::LEFT_CENTER,
                             &item.label,
                             f,
-                            t.foreground,
+                            t.text,
                         );
                         ui.painter().text(
                             lr.right_center() + egui::vec2(10.0, 0.0),
                             egui::Align2::LEFT_CENTER,
                             &item.detail,
                             small.clone(),
-                            t.muted_fg,
+                            t.text_dim,
                         );
                         ui.painter().text(
                             rect.right_center() - egui::vec2(8.0, 0.0),
                             egui::Align2::RIGHT_CENTER,
                             &item.hint,
-                            egui::FontId::new(11.0, egui::FontFamily::Monospace),
-                            t.muted_fg,
+                            egui::FontId::new(11.0, egui::FontFamily::Proportional),
+                            t.text_dim,
                         );
                         if resp.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
                             p.selected = row;

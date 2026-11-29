@@ -14,8 +14,7 @@ use crate::ui::session_dialog::{self, Form, Outcome};
 use crate::ui::sidebar::{self, SessionDrag, SidebarState, SidebarView};
 use crate::ui::statusbar;
 use crate::ui::tabbar::{self, TabBarAction, TabInfo};
-use crate::ui::toolbar::{self, ToolbarState, ToolbarView};
-use egui::{Align2, FontFamily, FontId, vec2};
+use egui::vec2;
 use facterm_core::files::FileBackend;
 use facterm_core::layout::{PaneId, PaneNode, Rect01, SplitDir, neighbour};
 use facterm_core::profile::SessionProfile;
@@ -71,7 +70,6 @@ pub struct FactermApp {
     find: Option<FindState>,
     clipboard: Option<arboard::Clipboard>,
     sidebar_ui: SidebarState,
-    toolbar_ui: ToolbarState,
     /// The open session dialog, if any.
     dialog: Option<Form>,
     /// The open confirm / prompt dialog, if any.
@@ -79,6 +77,10 @@ pub struct FactermApp {
     settings_open: bool,
     serial_pick: Option<SerialPick>,
     tftp_open: bool,
+    /// The Hosts home screen shows instead of the active workspace's tabs.
+    home: bool,
+    home_ui: crate::ui::home::HomeState,
+    settings_section: crate::ui::settings::Section,
     tftp: Option<facterm_tftp::ServerHandle>,
     tftp_rx: Option<tokio::sync::broadcast::Receiver<facterm_tftp::TftpEvent>>,
     tftp_log: Vec<facterm_tftp::TftpEvent>,
@@ -350,6 +352,8 @@ fn local_user() -> String {
 impl FactermApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> FactermApp {
         crate::fonts::install_fonts(&cc.egui_ctx);
+        #[cfg(target_os = "macos")]
+        crate::about_panel::install();
         let store = Store::new(
             std::env::var_os("FACTERM_DATA_DIR")
                 .map(std::path::PathBuf::from)
@@ -489,12 +493,14 @@ impl FactermApp {
             find: None,
             clipboard: arboard::Clipboard::new().ok(),
             sidebar_ui: SidebarState::default(),
-            toolbar_ui: ToolbarState::default(),
             dialog: None,
             modal: None,
             settings_open: false,
             serial_pick: None,
             tftp_open: false,
+            home: false,
+            home_ui: Default::default(),
+            settings_section: Default::default(),
             tftp: None,
             tftp_rx: None,
             tftp_log: Vec::new(),
@@ -520,6 +526,10 @@ impl FactermApp {
             if let Some(id) = id {
                 app.open_profile(&id);
             }
+        } else if let Some(n) = app.smoke.tabs {
+            for _ in 0..n {
+                app.new_local_tab();
+            }
         } else if app.smoke.input.is_some() || app.smoke.layout.is_some() {
             app.new_local_tab();
             if let Some(n) = app.smoke.layout {
@@ -532,7 +542,51 @@ impl FactermApp {
                 }
             }
         }
+        if app.smoke.multi {
+            app.ws_mut().multiexec.on = true;
+        }
+        if let Some(theme) = app.smoke.theme {
+            app.settings.theme = theme;
+        }
+        app.home = crate::ui::home::home_after(
+            false,
+            crate::ui::home::HomeEvent::Launch,
+            !app.ws().tabs.is_empty(),
+        );
+        if let Some(view) = app.smoke.view {
+            use crate::smoke::View;
+            match view {
+                View::Home => app.home = true,
+                View::HomeList => {
+                    app.home = true;
+                    app.settings.home_view = Some(crate::ui::home::HomeView::List);
+                }
+                View::Settings(sec) => {
+                    app.settings_open = true;
+                    app.settings_section = sec;
+                }
+                View::Session(kind) => {
+                    let mut f = Form::new("");
+                    f.kind = kind;
+                    app.dialog = Some(f);
+                }
+                View::Tftp => app.tftp_open = true,
+                View::Palette => {
+                    app.palette = Some(crate::ui::palette::Palette::new(app.palette_items()));
+                }
+                View::Ai => app.ai.open = true,
+                View::AboutPanel => {
+                    #[cfg(target_os = "macos")]
+                    crate::about_panel::press_menu_item();
+                }
+            }
+        }
         app
+    }
+
+    fn set_home(&mut self, ev: crate::ui::home::HomeEvent) {
+        let has_tabs = !self.ws().tabs.is_empty();
+        self.home = crate::ui::home::home_after(self.home, ev, has_tabs);
     }
 
     fn ws(&self) -> &Workspace {
@@ -644,6 +698,7 @@ impl FactermApp {
         });
         ws.active_tab = ws.tabs.len() - 1;
         self.grab_focus = Some(pane);
+        self.set_home(crate::ui::home::HomeEvent::NewTab);
     }
 
     pub fn new_local_tab(&mut self) {
@@ -735,6 +790,7 @@ impl FactermApp {
             self.find = None;
         }
         self.grab_focus = self.focused_pane();
+        self.set_home(crate::ui::home::HomeEvent::RemovedTab);
     }
 
     fn select_tab(&mut self, i: usize) {
@@ -742,6 +798,7 @@ impl FactermApp {
         if i < ws.tabs.len() {
             ws.active_tab = i;
             self.grab_focus = self.focused_pane();
+            self.set_home(crate::ui::home::HomeEvent::SelectTab);
         }
     }
 
@@ -888,6 +945,9 @@ impl FactermApp {
 
     fn run(&mut self, ctx: &egui::Context, cmd: AppCommand) {
         use AppCommand::*;
+        if self.home && crate::ui::home::targets_terminal(cmd) && !self.ws().tabs.is_empty() {
+            self.home = false;
+        }
         let focused = self.focused_pane();
         match cmd {
             NewLocalTab => self.new_local_tab(),
@@ -901,6 +961,11 @@ impl FactermApp {
             CloseTab => {
                 let i = self.ws().active_tab;
                 self.remove_tab(i);
+            }
+            NextTab | PrevTab if self.home => {
+                // From Home, go to the workspace's active tab.
+                self.set_home(crate::ui::home::HomeEvent::NextPrev);
+                self.grab_focus = self.focused_pane();
             }
             NextTab | PrevTab => {
                 let ws = self.ws();
@@ -965,7 +1030,10 @@ impl FactermApp {
                 }
             }
             NewSession => self.dialog = Some(Form::new("")),
-            QuickConnect => self.toolbar_ui.focus_quick = true,
+            QuickConnect => {
+                self.set_home(crate::ui::home::HomeEvent::ShowHome);
+                self.home_ui.focus_search = true;
+            }
             Reconnect => {
                 if let Some(p) = focused {
                     self.connect(p);
@@ -1012,6 +1080,7 @@ impl FactermApp {
                 if i < self.state.workspaces.len() {
                     self.state.switch(i);
                     self.grab_focus = self.focused_pane();
+                    self.set_home(crate::ui::home::HomeEvent::GotoWorkspace);
                 }
             }
             OpenPalette => {
@@ -1021,6 +1090,10 @@ impl FactermApp {
                 let mx = &mut self.ws_mut().multiexec;
                 mx.on = !mx.on;
             }
+            ShowHome => self.set_home(crate::ui::home::HomeEvent::ShowHome),
+            ToggleHighlight => self.settings.highlight = !self.settings.highlight,
+            ToggleTftp => self.tftp_open = !self.tftp_open,
+            OpenSettings => self.settings_open = true,
         }
     }
 
@@ -1171,6 +1244,10 @@ impl FactermApp {
                 }
                 A::Move { id, folder } => self.library.move_profile(&id, &folder),
                 A::ExpandedChanged => Ok(()),
+                A::Hide => {
+                    self.settings.sidebar = false;
+                    Ok(())
+                }
             };
             if let Err(e) = r {
                 self.note(e);
@@ -1531,7 +1608,7 @@ impl FactermApp {
                 .size_range(300.0..=640.0)
                 .frame(
                     egui::Frame::new()
-                        .fill(t.sidebar)
+                        .fill(t.surface)
                         .inner_margin(egui::Margin::same(8)),
                 )
                 .show(ui, |ui| {
@@ -1752,6 +1829,7 @@ impl FactermApp {
                     detail,
                     hint: "tab".into(),
                     target: Target::Tab { ws: wi, tab: ti },
+                    icon: None,
                 });
             }
         }
@@ -1767,6 +1845,7 @@ impl FactermApp {
                 detail,
                 hint: "Enter: tab · Shift: split".into(),
                 target: Target::Session(p.id.clone()),
+                icon: Some(crate::ui::icons::for_kind(&p.kind)),
             });
         }
         items.push(Item {
@@ -1774,6 +1853,7 @@ impl FactermApp {
             detail: "this computer".into(),
             hint: crate::shortcuts::label(AppCommand::NewLocalTab, self.os),
             target: Target::Local,
+            icon: None,
         });
         if self.state.workspaces.len() > 1 {
             for (i, w) in self.state.workspaces.iter().enumerate() {
@@ -1782,6 +1862,7 @@ impl FactermApp {
                     detail: format!("{} tabs", w.tabs.len()),
                     hint: String::new(),
                     target: Target::Workspace(i),
+                    icon: None,
                 });
             }
         }
@@ -1791,6 +1872,7 @@ impl FactermApp {
                 detail: String::new(),
                 hint: crate::shortcuts::label(*cmd, self.os),
                 target: Target::Command(*cmd),
+                icon: None,
             });
         }
         items
@@ -1850,7 +1932,15 @@ impl FactermApp {
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Refresh").clicked() {
+                        if crate::ui::kit::icon_button(
+                            ui,
+                            crate::ui::icons::REFRESH,
+                            "Refresh",
+                            false,
+                            &t,
+                        )
+                        .clicked()
+                        {
                             pick.ports = facterm_transports::serial::list_ports();
                             if pick
                                 .choice
@@ -1867,7 +1957,7 @@ impl FactermApp {
                             {
                                 outcome = Some(true);
                             }
-                            if ui.button("Cancel").clicked() {
+                            if crate::ui::kit::secondary_button(ui, "Cancel", &t).clicked() {
                                 outcome = Some(false);
                             }
                         });
@@ -1977,11 +2067,11 @@ impl FactermApp {
             egui::Id::unique("drop-preview"),
         ));
         let preview = zone_preview(rect, zone);
-        painter.rect_filled(preview, 4.0, t.primary.gamma_multiply(0.25));
+        painter.rect_filled(preview, 4.0, t.accent.gamma_multiply(0.25));
         painter.rect_stroke(
             preview,
             4.0,
-            egui::Stroke::new(1.5, t.primary),
+            egui::Stroke::new(1.5, t.accent),
             egui::StrokeKind::Inside,
         );
         if ctx.input(|i| i.pointer.any_released())
@@ -2111,10 +2201,19 @@ impl FactermApp {
                         ui.add(egui::Label::new(&text).wrap());
                     });
                 ui.horizontal(|ui| {
-                    if ui.button("Copy").clicked() {
+                    if crate::ui::kit::secondary_button_icon(
+                        ui,
+                        crate::ui::icons::COPY,
+                        "Copy",
+                        &crate::ui::kit::tokens(ui),
+                    )
+                    .clicked()
+                    {
                         ctx.copy_text(text.clone());
                     }
-                    if ui.button("Close").clicked() {
+                    if crate::ui::kit::secondary_button(ui, "Close", &crate::ui::kit::tokens(ui))
+                        .clicked()
+                    {
                         close = true;
                     }
                 });
@@ -2437,6 +2536,12 @@ impl FactermApp {
                 }
             }
             PaneEvent::Close(p) => self.close_pane(p),
+            PaneEvent::ToggleZoom(p) => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.focused = p;
+                }
+                self.run(ctx, AppCommand::ToggleZoom);
+            }
             PaneEvent::Connect(p) => self.connect(p),
             PaneEvent::Input(p, bytes) => self.type_input(p, bytes),
             PaneEvent::Pointer(p, bytes) => self.sessions.input(p, bytes),
@@ -2541,6 +2646,9 @@ impl FactermApp {
                         .or_else(|| profile.map(|p| p.name.clone()))
                         .unwrap_or_else(|| "Terminal".into()),
                     type_label: profile.map(|p| p.type_label()).unwrap_or(""),
+                    kind_icon: profile
+                        .map(|p| crate::ui::icons::for_kind(&p.kind))
+                        .unwrap_or(crate::ui::icons::TERMINAL),
                     status: self.sessions.status(t.focused),
                     extra: t.root.leaves().len().saturating_sub(1),
                     color: profile.and_then(|p| p.color),
@@ -2551,76 +2659,64 @@ impl FactermApp {
             .collect()
     }
 
-    fn welcome(&mut self, ui: &mut egui::Ui) {
+    /// A dialog, the palette or a floating window is open: Home must not
+    /// act on the keys meant for it.
+    fn overlay_open(&self) -> bool {
+        self.modal.is_some()
+            || self.dialog.is_some()
+            || self.serial_pick.is_some()
+            || self.palette.is_some()
+            || self.settings_open
+            || self.tftp_open
+            || self.import_report.is_some()
+            || self.ai.settings.is_some()
+            || self.ai.confirm_run.is_some()
+            || self
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.queue_open || a.activity_open)
+    }
+
+    fn home_screen(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::home::{self, Action as H};
         let t = self.tokens;
-        let rect = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(rect, 0.0, t.background);
-        let c = rect.center();
-        ui.painter().text(
-            c - vec2(0.0, 110.0),
-            Align2::CENTER_CENTER,
-            "facterm",
-            FontId::new(
-                30.0,
-                FontFamily::Name(crate::fonts::FAMILY_UI_MEDIUM.into()),
-            ),
-            t.foreground,
+        let statuses = self.profile_statuses();
+        let view = home::default_view(self.settings.home_view, self.library.lib.profiles.len());
+        let open = crate::ui::sidebar::open_count(self.all_pane_statuses());
+        let args = home::HomeArgs {
+            lib: &self.library.lib,
+            statuses: &statuses,
+            view,
+            active: None,
+            open_panes: open,
+            t: &t,
+            blocked: self.overlay_open(),
+        };
+        let actions = home::show(
+            ui,
+            &mut self.home_ui,
+            &mut self.sidebar_ui,
+            &args,
+            &mut self.settings.expanded,
         );
-        ui.painter().text(
-            c - vec2(0.0, 78.0),
-            Align2::CENTER_CENTER,
-            "Terminal and network toolkit",
-            FontId::new(13.0, FontFamily::Proportional),
-            t.muted_fg,
-        );
-        let btn = egui::Rect::from_center_size(c - vec2(95.0, 30.0), vec2(180.0, 30.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(btn));
-        if child
-            .add_sized(btn.size(), egui::Button::new("Local terminal"))
-            .clicked()
-        {
-            self.new_local_tab();
+        let mut session = Vec::new();
+        for a in actions {
+            match a {
+                H::Session(a) => session.push(a),
+                H::Quick(q) => self.quick_connect(q),
+                H::NewKind(crate::ui::session_dialog::FormKind::Local) => self.new_local_tab(),
+                H::NewKind(kind) => {
+                    let mut form = Form::new(&self.home_ui.folder);
+                    form.kind = kind;
+                    self.dialog = Some(form);
+                }
+                H::Import => self.import_mobaxterm(),
+                H::SetView(v) => self.settings.home_view = Some(v),
+            }
         }
-        let btn2 = egui::Rect::from_center_size(c + vec2(95.0, -30.0), vec2(180.0, 30.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(btn2));
-        if child
-            .add_sized(btn2.size(), egui::Button::new("New session…"))
-            .clicked()
-        {
-            self.dialog = Some(Form::new(""));
+        if !session.is_empty() {
+            self.handle_sidebar(session);
         }
-        let rows = [
-            (AppCommand::NewSession, "New saved session"),
-            (AppCommand::QuickConnect, "Quick connect"),
-            (AppCommand::ToggleSidebar, "Show / hide sessions"),
-            (AppCommand::NewLocalTab, "New local terminal"),
-            (AppCommand::SplitRight, "Split right"),
-            (AppCommand::SplitDown, "Split down"),
-            (AppCommand::Find, "Find in terminal"),
-            (AppCommand::ToggleZoom, "Maximize pane"),
-        ];
-        for (i, (cmd, what)) in rows.iter().enumerate() {
-            let y = c.y + 14.0 + i as f32 * 22.0;
-            let f = FontId::new(12.0, FontFamily::Proportional);
-            ui.painter().text(
-                egui::pos2(c.x - 10.0, y),
-                Align2::RIGHT_CENTER,
-                *what,
-                f.clone(),
-                t.muted_fg,
-            );
-            ui.painter().text(
-                egui::pos2(c.x + 10.0, y),
-                Align2::LEFT_CENTER,
-                crate::shortcuts::label(*cmd, self.os),
-                FontId::new(
-                    12.0,
-                    FontFamily::Name(facterm_term::view::FAMILY_MONO.into()),
-                ),
-                t.foreground,
-            );
-        }
-        ui.allocate_rect(rect, egui::Sense::hover());
     }
 
     fn find_bar(&mut self, ui: &mut egui::Ui, rects: &[(PaneId, egui::Rect)]) {
@@ -2670,13 +2766,43 @@ impl FactermApp {
                                 _ => String::new(),
                             };
                             ui.label(egui::RichText::new(count).small());
-                            if ui.small_button("▲").clicked() {
+                            if crate::ui::kit::icon_button_sized(
+                                ui,
+                                crate::ui::icons::CARET_UP,
+                                "Previous match",
+                                false,
+                                true,
+                                22.0,
+                                &crate::ui::kit::tokens(ui),
+                            )
+                            .clicked()
+                            {
                                 step = Some(true);
                             }
-                            if ui.small_button("▼").clicked() {
+                            if crate::ui::kit::icon_button_sized(
+                                ui,
+                                crate::ui::icons::CARET_DOWN,
+                                "Next match",
+                                false,
+                                true,
+                                22.0,
+                                &crate::ui::kit::tokens(ui),
+                            )
+                            .clicked()
+                            {
                                 step = Some(false);
                             }
-                            if ui.small_button("×").clicked() {
+                            if crate::ui::kit::icon_button_sized(
+                                ui,
+                                crate::ui::icons::X,
+                                "Close",
+                                false,
+                                true,
+                                22.0,
+                                &crate::ui::kit::tokens(ui),
+                            )
+                            .clicked()
+                            {
                                 close = true;
                             }
                         });
@@ -2741,51 +2867,11 @@ impl eframe::App for FactermApp {
         self.update_theme(&ctx);
         let t = self.tokens;
 
-        // Toolbar (full width).
-        let tab_view = self.active_tab().map(|tab| {
-            let panes = tab.root.leaves().len();
-            (panes, tab.zoomed.is_some(), tab.explorer)
-        });
-        let tv = ToolbarView {
-            has_pane: tab_view.is_some(),
-            panes: tab_view.map_or(0, |v| v.0),
-            zoomed: tab_view.is_some_and(|v| v.1),
-            explorer_on: tab_view.is_some_and(|v| v.2),
-            explorer_ok: self
+        let explorer_on = self.active_tab().is_some_and(|tab| tab.explorer);
+        let explorer_ok = explorer_on
+            || self
                 .focused_pane()
-                .is_some_and(|p| self.sessions.files(p).is_some())
-                || tab_view.is_some_and(|v| v.2),
-            find_on: self.find.is_some(),
-            sidebar_on: self.settings.sidebar,
-            tftp_on: self.tftp.is_some(),
-            multiexec_on: self.ws().multiexec.on,
-            highlight_on: self.settings.highlight,
-            ai_on: self.ai.open,
-        };
-        let mut tb_action = None;
-        egui::Panel::top("toolbar")
-            .exact_size(toolbar::HEIGHT)
-            .frame(egui::Frame::new())
-            .show(ui, |ui| tb_action = self.toolbar_ui.show(ui, &tv, &t));
-        if let Some(a) = tb_action {
-            use toolbar::Action as T;
-            match a {
-                T::NewSession => self.run(&ctx, AppCommand::NewSession),
-                T::NewLocal => self.new_local_tab(),
-                T::SplitRight => self.split(SplitDir::Row),
-                T::SplitDown => self.split(SplitDir::Col),
-                T::ToggleZoom => self.run(&ctx, AppCommand::ToggleZoom),
-                T::ToggleExplorer => self.run(&ctx, AppCommand::ToggleExplorer),
-                T::Find => self.run(&ctx, AppCommand::Find),
-                T::ToggleSidebar => self.run(&ctx, AppCommand::ToggleSidebar),
-                T::Quick(q) => self.quick_connect(q),
-                T::Tftp => self.tftp_open = !self.tftp_open,
-                T::MultiExec => self.run(&ctx, AppCommand::ToggleMultiExec),
-                T::Highlight => self.settings.highlight = !self.settings.highlight,
-                T::Ai => self.ai.open = !self.ai.open,
-                T::Settings => self.settings_open = !self.settings_open,
-            }
-        }
+                .is_some_and(|p| self.sessions.files(p).is_some());
 
         // Status bar (full width).
         let focused = self.focused_pane();
@@ -2854,40 +2940,6 @@ impl eframe::App for FactermApp {
             None => {}
         }
 
-        // Sessions sidebar.
-        if self.settings.sidebar {
-            let statuses = self.profile_statuses();
-            let active = focused_profile.as_ref().and_then(|p| {
-                matches!(
-                    statuses.get(&p.id),
-                    Some(PaneStatus::Connected | PaneStatus::Connecting)
-                )
-                .then_some(p.id.clone())
-            });
-            let open = sidebar::open_count(self.all_pane_statuses());
-            let mut actions = Vec::new();
-            let resp = egui::Panel::left("sidebar")
-                .resizable(true)
-                .default_size(self.settings.sidebar_w)
-                .size_range(crate::settings::SIDEBAR_W.0..=crate::settings::SIDEBAR_W.2)
-                .frame(egui::Frame::new().fill(t.sidebar))
-                .show(ui, |ui| {
-                    let view = SidebarView {
-                        lib: &self.library.lib,
-                        statuses: &statuses,
-                        active: active.as_deref(),
-                        open_panes: open,
-                        t: &t,
-                    };
-                    actions = self.sidebar_ui.show(ui, &view, &mut self.settings.expanded);
-                });
-            let w = resp.response.rect.width().round();
-            if (w - self.settings.sidebar_w).abs() >= 1.0 {
-                self.settings.sidebar_w = w;
-            }
-            self.handle_sidebar(actions);
-        }
-
         let infos = self.tab_infos();
         let active = self.ws().active_tab;
         let ws_names: Vec<String> = self
@@ -2897,8 +2949,15 @@ impl eframe::App for FactermApp {
             .map(|w| w.name.clone())
             .collect();
         let active_ws = self.state.active;
+        let strip_h = crate::ui::chrome::strip_height(self.os);
+        let fullscreen = crate::ui::chrome::fullscreen(&ctx);
+        let term_state = (!self.home && self.active_tab().is_some()).then(|| tabbar::TermState {
+            multiexec_on: self.ws().multiexec.on,
+            highlight_on: self.settings.highlight,
+            find_on: self.find.is_some(),
+        });
         egui::Panel::top("tabbar")
-            .exact_size(tabbar::HEIGHT)
+            .exact_size(strip_h)
             .frame(egui::Frame::new())
             .show(ui, |ui| {
                 let agent_view = (self.ws().agent_access, self.ws().agent_raw);
@@ -2910,7 +2969,20 @@ impl eframe::App for FactermApp {
                         self.agent.as_ref().map_or(0, |a| a.core.approvals.pending().iter().filter(|p| p.workspace == w.id).count())
                     })
                     .collect();
-                match tabbar::show(ui, &infos, active, &ws_names, active_ws, agent_view, &pending, &t, self.os) {
+                let inset = (crate::ui::chrome::title_inset(self.os, fullscreen) - ui.max_rect().left()).max(0.0);
+                let view = tabbar::StripView {
+                    tabs: &infos,
+                    active,
+                    home: self.home,
+                    workspaces: &ws_names,
+                    active_ws,
+                    agent: agent_view,
+                    pending: &pending,
+                    term: term_state,
+                    inset,
+                    sidebar: (!self.home).then_some(self.settings.sidebar),
+                };
+                match tabbar::show(ui, &view, &t, self.os) {
                     Some(TabBarAction::SwitchWorkspace(i)) => {
                         self.run(&ctx, AppCommand::GotoWorkspace(i))
                     }
@@ -2964,27 +3036,143 @@ impl eframe::App for FactermApp {
                     Some(TabBarAction::Select(i)) => self.select_tab(i),
                     Some(TabBarAction::Close(i)) => self.remove_tab(i),
                     Some(TabBarAction::New) => self.new_local_tab(),
+                    Some(TabBarAction::Home) => self.run(&ctx, AppCommand::ShowHome),
+                    Some(TabBarAction::ToggleSidebar) => {
+                        self.run(&ctx, AppCommand::ToggleSidebar)
+                    }
+                    Some(TabBarAction::NewKind(crate::ui::session_dialog::FormKind::Local)) => {
+                        self.new_local_tab()
+                    }
+                    Some(TabBarAction::NewKind(kind)) => {
+                        let mut form = Form::new("");
+                        form.kind = kind;
+                        self.dialog = Some(form);
+                    }
+                    Some(TabBarAction::Terminal(a)) => {
+                        use tabbar::TermAction as TA;
+                        let cmd = match a {
+                            TA::SplitRight => AppCommand::SplitRight,
+                            TA::SplitDown => AppCommand::SplitDown,
+                            TA::MultiExec => AppCommand::ToggleMultiExec,
+                            TA::Highlight => AppCommand::ToggleHighlight,
+                            TA::Find => AppCommand::Find,
+                        };
+                        self.run(&ctx, cmd);
+                    }
                     Some(TabBarAction::DropSession(id)) => self.open_profile(&id),
                     None => {}
                 }
             });
 
+        // Icon rail, under the full-width strip so the title row has no seam.
+        let rail_view = crate::ui::rail::View {
+            home: self.home,
+            files_on: explorer_on,
+            files_ok: explorer_ok,
+            tftp_running: self.tftp.is_some(),
+            tftp_open: self.tftp_open,
+            ai_on: self.ai.open,
+            settings_open: self.settings_open,
+            agent: self
+                .agent
+                .as_ref()
+                .filter(|a| a.running())
+                .map(|a| a.core.approvals.pending().len()),
+        };
+        let rail_item = egui::Panel::left("rail")
+            .exact_size(crate::ui::rail::WIDTH)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(t.rail))
+            .show(ui, |ui| crate::ui::rail::show(ui, &rail_view, &t, self.os))
+            .inner;
+        match rail_item {
+            Some(crate::ui::rail::Item::Agent) => {
+                if let Some(a) = &mut self.agent {
+                    a.activity_open = true;
+                }
+            }
+            Some(crate::ui::rail::Item::Settings) if self.settings_open => {
+                self.settings_open = false;
+            }
+            Some(it) => {
+                if let Some(cmd) = crate::ui::rail::item_command(it) {
+                    self.run(&ctx, cmd);
+                }
+            }
+            None => {}
+        }
+
+        // Sessions sidebar (Home already lists the hosts).
+        if self.settings.sidebar && !self.home {
+            let statuses = self.profile_statuses();
+            let active = focused_profile.as_ref().and_then(|p| {
+                matches!(
+                    statuses.get(&p.id),
+                    Some(PaneStatus::Connected | PaneStatus::Connecting)
+                )
+                .then_some(p.id.clone())
+            });
+            let open = sidebar::open_count(self.all_pane_statuses());
+            let mut actions = Vec::new();
+            let resp = egui::Panel::left("sidebar")
+                .resizable(true)
+                .default_size(self.settings.sidebar_w)
+                .size_range(crate::settings::SIDEBAR_W.0..=crate::settings::SIDEBAR_W.2)
+                .frame(egui::Frame::new().fill(t.surface))
+                .show(ui, |ui| {
+                    let view = SidebarView {
+                        lib: &self.library.lib,
+                        statuses: &statuses,
+                        active: active.as_deref(),
+                        open_panes: open,
+                        t: &t,
+                        embedded: false,
+                    };
+                    actions = self.sidebar_ui.show(ui, &view, &mut self.settings.expanded);
+                });
+            let w = resp.response.rect.width().round();
+            if (w - self.settings.sidebar_w).abs() >= 1.0 {
+                self.settings.sidebar_w = w;
+            }
+            self.handle_sidebar(actions);
+        }
+
         if let Some(msg) = self.notice.clone() {
             egui::Panel::top("notice")
                 .frame(
                     egui::Frame::new()
-                        .fill(t.card)
-                        .inner_margin(egui::Margin::symmetric(10, 6)),
+                        .fill(t.surface)
+                        .inner_margin(egui::Margin::symmetric(12, 8)),
                 )
                 .show(ui, |ui| {
+                    let full = ui.max_rect();
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(
+                            full.left_top() - vec2(12.0, 8.0),
+                            vec2(3.0, full.height() + 16.0),
+                        ),
+                        0.0,
+                        t.warning,
+                    );
                     // Button first (right-aligned) so long messages wrap instead of
                     // pushing it off-screen.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Dismiss").clicked() {
+                        if crate::ui::kit::icon_button(
+                            ui,
+                            crate::ui::icons::X,
+                            "Dismiss",
+                            false,
+                            &t,
+                        )
+                        .clicked()
+                        {
                             self.notice = None;
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.colored_label(t.warning, "●");
+                            ui.label(
+                                crate::ui::icons::rich(crate::ui::icons::WARNING, 15.0)
+                                    .color(t.warning),
+                            );
                             ui.add(egui::Label::new(msg).wrap());
                         });
                     });
@@ -3003,11 +3191,11 @@ impl eframe::App for FactermApp {
         let mut explorer_actions: Option<(PaneId, Vec<explorer::Action>)> = None;
         let mut central = egui::Rect::NOTHING;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(t.background))
+            .frame(egui::Frame::new().fill(t.window))
             .show(ui, |ui| {
                 central = ui.max_rect();
-                if self.active_tab().is_none() {
-                    self.welcome(ui);
+                if self.home || self.active_tab().is_none() {
+                    self.home_screen(ui);
                     return;
                 }
                 let grab = self.grab_focus.take();
@@ -3028,7 +3216,7 @@ impl eframe::App for FactermApp {
                         .size_range(crate::settings::EXPLORER_W.0..=crate::settings::EXPLORER_W.2)
                         .frame(
                             egui::Frame::new()
-                                .fill(t.sidebar)
+                                .fill(t.surface)
                                 .inner_margin(egui::Margin::symmetric(4, 2)),
                         )
                         .show(ui, |ui| match self.sessions.files(focused_pane) {
@@ -3079,7 +3267,7 @@ impl eframe::App for FactermApp {
                                     PaneStatus::Connected => "This session has no file view.",
                                     _ => "Connect to browse files.",
                                 };
-                                ui.label(egui::RichText::new(msg).color(t.muted_fg));
+                                ui.label(egui::RichText::new(msg).color(t.text_dim));
                             }
                         });
                     let w = resp.response.rect.width().round();
@@ -3185,6 +3373,7 @@ impl eframe::App for FactermApp {
             let acts = crate::ui::settings::show(
                 &ctx,
                 &mut open,
+                &mut self.settings_section,
                 &mut self.settings,
                 self.library.secrets.kind(),
                 &hosts,
@@ -3210,6 +3399,7 @@ impl eframe::App for FactermApp {
                 match a {
                     crate::ui::settings::Action::RemoveHost(h, p) => self.known_hosts.remove(&h, p),
                     crate::ui::settings::Action::Import => self.import_from_electron(),
+                    crate::ui::settings::Action::AiSettings => self.open_ai_settings(),
                     crate::ui::settings::Action::ImportMobaxterm => self.import_mobaxterm(),
                     crate::ui::settings::Action::Agent(crate::ui::agent::SettingsAction::Copy(
                         text,
@@ -3490,5 +3680,64 @@ impl crate::agent::Host for FactermApp {
             }),
             None => serde_json::json!({"running": false}),
         }
+    }
+}
+
+/// Where each action of the removed toolbar lives now (spec §6).
+#[cfg(test)]
+const ACTION_MAP: &[(&str, &str)] = &[
+    ("NewSession", "palette:New session…"),
+    ("NewLocal", "strip:+"),
+    ("SplitRight", "palette:Split right"),
+    ("SplitDown", "palette:Split down"),
+    ("ToggleZoom", "palette:Maximize / restore pane"),
+    ("ToggleExplorer", "palette:Toggle file explorer"),
+    ("Find", "palette:Find in terminal"),
+    ("ToggleSidebar", "palette:Toggle sessions sidebar"),
+    ("Quick", "palette:Quick connect…"),
+    ("Tftp", "palette:TFTP server…"),
+    ("MultiExec", "palette:Toggle MultiExec"),
+    ("Highlight", "palette:Toggle highlighting"),
+    ("Ai", "palette:Toggle AI assistant"),
+    ("Settings", "palette:Settings…"),
+];
+
+#[cfg(test)]
+mod toolbar_removal_tests {
+    use super::ACTION_MAP;
+
+    #[test]
+    fn former_toolbar_actions_all_mapped() {
+        let old = [
+            "NewSession",
+            "NewLocal",
+            "SplitRight",
+            "SplitDown",
+            "ToggleZoom",
+            "ToggleExplorer",
+            "Find",
+            "ToggleSidebar",
+            "Quick",
+            "Tftp",
+            "MultiExec",
+            "Highlight",
+            "Ai",
+            "Settings",
+        ];
+        assert_eq!(ACTION_MAP.len(), old.len());
+        for name in old {
+            let (_, target) = ACTION_MAP.iter().find(|(n, _)| *n == name).expect(name);
+            assert!(!target.is_empty());
+            if let Some(label) = target.strip_prefix("palette:") {
+                assert!(
+                    crate::shortcuts::COMMANDS.iter().any(|(_, l)| *l == label),
+                    "{name}: no palette entry {label:?}"
+                );
+            }
+        }
+        assert!(
+            !std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui/toolbar.rs"))
+                .exists()
+        );
     }
 }

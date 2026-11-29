@@ -26,6 +26,9 @@ pub struct Settings {
     pub tftp: TftpPrefs,
     pub log: LogPrefs,
     /// Keyword highlighting.
+    /// Grid or list on the Hosts screen; None until the user picks one.
+    #[serde(default)]
+    pub home_view: Option<crate::ui::home::HomeView>,
     pub highlight: bool,
     pub highlight_scheme: facterm_core::highlight::Scheme,
     pub highlight_rules: Vec<facterm_core::highlight::Rule>,
@@ -168,6 +171,7 @@ impl Default for Settings {
             ai: None,
             tftp: TftpPrefs::default(),
             log: LogPrefs::default(),
+            home_view: None,
             highlight: true,
             highlight_scheme: facterm_core::highlight::Scheme::Network,
             highlight_rules: Vec::new(),

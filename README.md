@@ -35,10 +35,14 @@ cd crates/facterm && cargo packager --release --formats app   # macOS .app (the 
 
 ## Features
 
-- **Sessions sidebar:**
-  - nested folders, filter, drag and drop, colour tags, live status dots;
-  - full keyboard navigation (arrows, Enter, F2, Delete, `/` to filter);
-  - quick connect: `user@host[:port]`.
+- **Hosts screen** (the house at the left of the tabs, or the first icon of the rail):
+  - your saved sessions as cards grouped by folder, or as a list (the default from 60 hosts);
+  - search that doubles as quick connect: type `user@host[:port]` and press Enter;
+  - keyboard: `/` to search, arrows, Enter to connect, F2 to edit, Delete or ⌫ to delete, `Cmd+↑` / `Ctrl+↑` for the parent folder, Escape clears the search then returns to the grid.
+- **Icon rail:** Hosts, Files (SFTP), TFTP, AI assistant, Agent activity and Settings.
+- **Sessions sidebar** beside the terminals; hide or show it with the sidebar button next to Home, the button in its header, or `Cmd+B` / `Ctrl+Shift+S`:
+  - nested folders, filter, drag and drop into tabs or splits, colour tags, live status dots;
+  - full keyboard navigation (arrows, Enter, F2, Delete, `/` to filter).
 - **SSH:**
   - password, key file (with `~`) or SSH agent;
   - keyboard-interactive (OTP) answered in the terminal;
@@ -120,7 +124,7 @@ macOS uses `Cmd`. Windows and Linux use `Ctrl+Shift`, so bare `Ctrl+letter` stay
 |---|---|---|
 | Palette | `Cmd+P` | `Ctrl+Shift+P` |
 | New session / local terminal | `Cmd+N` / `Cmd+T` | `Ctrl+Shift+N` / `Ctrl+Shift+T` |
-| Quick connect | `Cmd+L` | `Ctrl+Shift+L` |
+| Quick connect (Hosts search) | `Cmd+L` | `Ctrl+Shift+L` |
 | Split right / down | `Cmd+D` / `Cmd+Shift+D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` |
 | Close pane / tab | `Cmd+W` / `Cmd+Shift+W` | `Ctrl+Shift+W` / `Ctrl+Shift+Q` |
 | Switch tab | `Ctrl+Tab`, `Cmd+1…9` | `Ctrl+Tab`, `Alt+1…9` |
@@ -160,6 +164,8 @@ crates/
   facterm             the app (egui UI)
 docs/superpowers/     design spec, baseline spec of the Electron app, stage plans
 ```
+
+The app icon's source is `crates/facterm/assets/icon.svg`. After changing it, run `python3 crates/facterm/assets/make_icons.py` on macOS 14 or later. It regenerates the PNG, `.ico` and `.icns` files the packages and the window use.
 
 ## License
 

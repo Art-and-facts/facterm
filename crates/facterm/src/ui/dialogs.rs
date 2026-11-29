@@ -91,16 +91,15 @@ pub fn show(ctx: &egui::Context, m: &mut Modal, t: &Tokens) -> Option<Answer> {
                     ui.add(egui::Label::new(message.as_str()).wrap());
                     ui.add_space(10.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = egui::RichText::new(ok.as_str()).color(if *danger {
-                            t.destructive
+                        let b = if *danger {
+                            crate::ui::kit::danger_button(ui, ok.as_str(), t)
                         } else {
-                            t.foreground
-                        });
-                        let b = ui.button(label);
+                            crate::ui::kit::primary_button(ui, ok.as_str(), t)
+                        };
                         if b.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             answer = Some(Answer::Ok(then.clone(), None));
                         }
-                        if ui.button("Cancel").clicked() {
+                        if crate::ui::kit::secondary_button(ui, "Cancel", t).clicked() {
                             answer = Some(Answer::Cancel);
                         }
                     });
@@ -139,7 +138,7 @@ pub fn show(ctx: &egui::Context, m: &mut Modal, t: &Tokens) -> Option<Answer> {
                         if valid && (ok.clicked() || enter) {
                             answer = Some(Answer::Ok(then.clone(), clean_name(value)));
                         }
-                        if ui.button("Cancel").clicked() {
+                        if crate::ui::kit::secondary_button(ui, "Cancel", t).clicked() {
                             answer = Some(Answer::Cancel);
                         }
                     });

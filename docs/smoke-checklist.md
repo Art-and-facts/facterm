@@ -3,7 +3,8 @@
 Run this on each OS (macOS, Windows, Linux) before a release, using the packaged build. Note the OS, version and any failure next to its line.
 
 ## Install and start
-- [ ] The package installs. The app starts from the Start menu, Launchpad or desktop entry, and shows the facterm icon.
+- [ ] The package installs. The app starts from the Start menu, Launchpad or desktop entry, and shows the facterm icon (the "&_" logo) in the Dock / taskbar / window list; on macOS it is a rounded tile with margins, like other apps.
+- [ ] **macOS:** facterm → About facterm opens the About panel with the icon, the version, the GitHub link (opens in the browser) and "Made with ♥".
 - [ ] Fresh install: the **Simulated Lab** folder holds 4 sample sessions.
 - [ ] Theme: System, Light and Dark all apply at once (Settings).
 
@@ -16,6 +17,16 @@ Run this on each OS (macOS, Windows, Linux) before a release, using the packaged
 - [ ] **Telnet** to a switch: login and `show` commands, with the right newline.
 - [ ] **Serial** with a USB console cable: the port is listed first, 9600 8N1 works, Send BREAK works. On Linux, a missing `dialout` group gives the explanation.
 - [ ] **Simulated Linux** (`ls`, `cat`, `ping`, Ctrl+C, Tab) and **simulated Cisco** (`en`, `conf t`, `int gi1/0/1`, `sh ip int br`, `| include`).
+
+## Window and Hosts screen
+- [ ] **macOS:** the tabs sit in the title bar beside the traffic lights; dragging empty space moves the window, double-click zooms, and nothing hides under the lights (also in full screen); the title row is one surface, with no line through it.
+- [ ] The sidebar button next to Home hides and shows the sessions sidebar, the button in the sidebar header hides it, and neither shows on Hosts.
+- [ ] With many tabs, shrinking the window keeps the active tab fully visible.
+- [ ] **Windows/Linux:** the native title bar is kept; the tab strip is the first row.
+- [ ] **Hosts:** cards by folder, breadcrumb, grid/list switch (remembered), search, and `admin@10.0.0.1:2222` + Enter connects. Arrows, Enter, F2, Delete/⌫, Cmd+↑ (Ctrl+↑) and Escape work; with a dialog open, Home ignores keys.
+- [ ] **Rail:** every icon has a tooltip; Files is dimmed without SFTP; TFTP shows a green dot while running; Agent appears only with the connector on.
+- [ ] **Narrow window (900 px) with 12 tabs:** tabs shrink then scroll, the active tab stays visible, `+` never hides.
+- [ ] **Light and dark:** every screen is readable in both (Settings → Appearance).
 
 ## Terminal and layout
 - [ ] Split right and down, maximize, and close a pane. Drag tabs to reorder; the tab menu works.
