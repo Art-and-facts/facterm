@@ -294,6 +294,22 @@ pub fn take_commands(ctx: &egui::Context, os: Os) -> Vec<AppCommand> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn command_up_is_free_for_the_hosts_screen() {
+        let mac = Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..Default::default()
+        };
+        let other = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        assert_eq!(match_shortcut(Key::ArrowUp, mac, Os::Mac), None);
+        assert_eq!(match_shortcut(Key::ArrowUp, other, Os::Other), None);
+    }
+
+    #[test]
     fn new_commands_in_palette() {
         for (c, l) in [
             (AppCommand::ShowHome, "Go to Hosts"),

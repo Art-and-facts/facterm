@@ -19,8 +19,6 @@ pub enum Item {
 }
 
 pub struct View {
-    /// Space kept free at the top (the macOS title-bar row).
-    pub top: f32,
     pub home: bool,
     pub files_on: bool,
     /// The focused pane has a filesystem (or the explorer is open).
@@ -100,11 +98,7 @@ pub fn show(ui: &mut egui::Ui, v: &View, t: &Tokens, os: Os) -> Option<Item> {
     let full = ui.max_rect();
     ui.painter().rect_filled(full, 0.0, t.rail);
     let x = full.center().x;
-    if v.top > 0.0 {
-        let r = Rect::from_min_size(full.left_top(), vec2(full.width(), v.top));
-        crate::ui::chrome::drag_region_id(ui, r, os, "rail-drag");
-    }
-    let mut y = full.top() + v.top + 8.0 + ITEM / 2.0;
+    let mut y = full.top() + 8.0 + ITEM / 2.0;
     let mut out = None;
     let mut add = |ui: &mut egui::Ui, y: f32, it: Item, icon, text: &str, sel, enabled| {
         let r = item(ui, egui::pos2(x, y), icon, text, sel, enabled, t);
