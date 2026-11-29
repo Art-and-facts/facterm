@@ -26,19 +26,25 @@ pub fn show(
 ) -> Vec<PanelAction> {
     let mut out = Vec::new();
     ui.horizontal(|ui| {
-        ui.strong("AI assistant");
+        use crate::ui::{icons, kit};
+        ui.label(icons::rich(icons::SPARKLE, 16.0).color(t.accent));
+        ui.label(
+            egui::RichText::new("AI assistant")
+                .size(14.0)
+                .family(egui::FontFamily::Name(
+                    crate::fonts::FAMILY_UI_SEMIBOLD.into(),
+                )),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("Close").clicked() {
+            if kit::icon_button(ui, icons::X, "Close", false, t).clicked() {
                 out.push(PanelAction::Close);
             }
-            if ui
-                .small_button("Settings")
-                .on_hover_text("Provider, model and key")
-                .clicked()
-            {
+            if kit::icon_button(ui, icons::GEAR, "Provider, model and key", false, t).clicked() {
                 out.push(PanelAction::OpenSettings);
             }
-            if !st.messages.is_empty() && ui.small_button("New chat").clicked() {
+            if !st.messages.is_empty()
+                && kit::icon_button(ui, icons::PENCIL, "New chat", false, t).clicked()
+            {
                 out.push(PanelAction::NewChat);
             }
         });
@@ -63,7 +69,7 @@ pub fn show(
         ui.vertical_centered(|ui| {
             ui.label("Add your own OpenAI, Anthropic, or Gemini key — or point at a local model — to get started.");
             ui.add_space(8.0);
-            if ui.button("Configure AI provider").clicked() {
+            if crate::ui::kit::primary_button_icon(ui, crate::ui::icons::SPARKLE, "Configure AI provider", t).clicked() {
                 out.push(PanelAction::OpenSettings);
             }
         });
@@ -245,20 +251,43 @@ fn code_block(
             );
             ui.horizontal(|ui| {
                 ui.push_id(id, |ui| {
-                    if ui
-                        .small_button("Insert")
-                        .on_hover_text("Type into the focused terminal without pressing Enter")
-                        .clicked()
+                    let t = &crate::ui::kit::tokens(ui);
+                    if crate::ui::kit::icon_button_sized(
+                        ui,
+                        crate::ui::icons::TERMINAL,
+                        "Insert: type into the focused terminal without pressing Enter",
+                        false,
+                        true,
+                        24.0,
+                        t,
+                    )
+                    .clicked()
                     {
                         out.push(PanelAction::Insert(body.to_string()));
                     }
-                    if ui.small_button("Copy").clicked() {
+                    if crate::ui::kit::icon_button_sized(
+                        ui,
+                        crate::ui::icons::COPY,
+                        "Copy",
+                        false,
+                        true,
+                        24.0,
+                        t,
+                    )
+                    .clicked()
+                    {
                         out.push(PanelAction::Copy(body.to_string()));
                     }
-                    if ui
-                        .small_button("Run…")
-                        .on_hover_text("Insert and press Enter (asks first)")
-                        .clicked()
+                    if crate::ui::kit::icon_button_sized(
+                        ui,
+                        crate::ui::icons::PLAY,
+                        "Run: insert and press Enter (asks first)",
+                        false,
+                        true,
+                        24.0,
+                        t,
+                    )
+                    .clicked()
                     {
                         out.push(PanelAction::Run(body.to_string()));
                     }
@@ -372,7 +401,8 @@ pub fn settings_dialog(
             {
                 out = Some(SettingsOutcome::Save);
             }
-            if ui.button("Cancel").clicked() {
+            if crate::ui::kit::secondary_button(ui, "Cancel", &crate::ui::kit::tokens(ui)).clicked()
+            {
                 out = Some(SettingsOutcome::Cancel);
             }
         });
@@ -413,10 +443,18 @@ pub fn confirm_run(ctx: &egui::Context, session: &str, text: &str, t: &Tokens) -
         );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("Run").clicked() {
+            if crate::ui::kit::primary_button_icon(
+                ui,
+                crate::ui::icons::PLAY,
+                "Run",
+                &crate::ui::kit::tokens(ui),
+            )
+            .clicked()
+            {
                 out = Some(true);
             }
-            if ui.button("Cancel").clicked() {
+            if crate::ui::kit::secondary_button(ui, "Cancel", &crate::ui::kit::tokens(ui)).clicked()
+            {
                 out = Some(false);
             }
         });

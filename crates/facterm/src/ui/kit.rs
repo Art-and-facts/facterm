@@ -1,9 +1,8 @@
-#![allow(dead_code)] // TEMP: screens adopt the kit in tasks 5-10; removed in task 11
 //! Shared components: every screen draws its buttons, fields, switches and
 //! menus through these, so the whole app has one look.
 
 use crate::session::PaneStatus;
-use crate::theme::{RADIUS_M, RADIUS_S, Tokens};
+use crate::theme::{RADIUS_S, Tokens};
 use crate::ui::icons;
 use egui::{
     Align2, Color32, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Response, Sense,
@@ -107,7 +106,7 @@ fn filled_button(
     ui.painter()
         .rect_filled(rect, CornerRadius::same(RADIUS_S), bg);
     if resp.has_focus() {
-        focus_ring(ui.painter(), rect, ui_tokens(ui));
+        focus_ring(ui.painter(), rect, tokens(ui));
     }
     let mut x = rect.left() + 12.0;
     if let Some(i) = icon {
@@ -128,7 +127,8 @@ fn filled_button(
     resp
 }
 
-fn ui_tokens(ui: &Ui) -> Tokens {
+/// The tokens of the theme `ui` is drawn in.
+pub fn tokens(ui: &Ui) -> Tokens {
     crate::theme::tokens(ui.visuals().dark_mode)
 }
 
@@ -345,7 +345,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, t: &Tokens) -> Response {
         resp.mark_changed();
     }
     let k = ui.ctx().animate_bool_with_time(resp.id, *on, ANIM);
-    let track = lerp(t.hover, t.accent, k);
+    let track = lerp(t.text_dim.gamma_multiply(0.45), t.accent, k);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(10), track);
     let x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), k);
@@ -492,19 +492,6 @@ pub fn status_dot(p: &Painter, center: Pos2, s: Option<&PaneStatus>, t: &Tokens)
     };
 }
 
-/// The frame of a card (host card, settings group).
-pub fn card_frame(t: &Tokens) -> egui::Frame {
-    egui::Frame::new()
-        .fill(t.card)
-        .corner_radius(CornerRadius::same(RADIUS_M))
-        .stroke(if t.dark {
-            Stroke::NONE
-        } else {
-            Stroke::new(1.0, t.border)
-        })
-        .inner_margin(egui::Margin::same(12))
-}
-
 /// A small uppercase section title.
 pub fn section_header(ui: &mut Ui, text: &str, t: &Tokens) {
     ui.add_space(4.0);
@@ -515,6 +502,19 @@ pub fn section_header(ui: &mut Ui, text: &str, t: &Tokens) {
             .color(t.text_dim),
     );
     ui.add_space(2.0);
+}
+
+/// A fixed-width label at the start of a form row.
+pub fn field_label(ui: &mut Ui, text: &str, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+    let color = ui.visuals().text_color();
+    ui.painter().text(
+        rect.left_center(),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(BODY),
+        color,
+    );
 }
 
 /// A screen or dialog title.

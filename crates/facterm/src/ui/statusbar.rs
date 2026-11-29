@@ -81,6 +81,7 @@ pub fn status_word(s: &PaneStatus) -> &'static str {
 }
 
 pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) -> Option<StatusAction> {
+    use crate::ui::icons;
     let mut action = None;
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
     let p = ui.painter();
@@ -89,30 +90,32 @@ pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) -> Option<StatusAction> 
         [bar.left_top(), bar.right_top()],
         egui::Stroke::new(1.0, t.border),
     );
-    let mono = FontId::new(10.5, FontFamily::Monospace);
+    let font = FontId::new(11.5, FontFamily::Proportional);
     let y = bar.center().y;
-    let mut x = bar.left() + 10.0;
+    let mut x = bar.left() + 12.0;
     let put = |text: &str, color: egui::Color32, x: &mut f32| {
         let r = p.text(
             egui::pos2(*x, y),
             Align2::LEFT_CENTER,
             text,
-            mono.clone(),
+            font.clone(),
             color,
         );
         *x = r.right() + 12.0;
     };
     match &info.pane {
         Some((profile, status)) => {
-            let dot = match status {
-                PaneStatus::Connected => t.success,
-                PaneStatus::Connecting => t.warning,
-                PaneStatus::Error(_) => t.danger,
-                _ => t.text_dim,
-            };
-            p.circle_filled(egui::pos2(x + 3.0, y), 3.0, dot);
+            crate::ui::kit::status_dot(p, egui::pos2(x + 3.0, y), Some(status), t);
             x += 12.0;
             put(status_word(status), t.text, &mut x);
+            icons::paint(
+                p,
+                egui::pos2(x + 6.0, y),
+                icons::for_kind(&profile.kind),
+                12.0,
+                t.text_dim,
+            );
+            x += 16.0;
             put(&endpoint(profile), t.text_dim, &mut x);
             put(kind_label(profile), t.text_dim, &mut x);
             if let PaneStatus::Error(e) = status {
@@ -122,44 +125,45 @@ pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) -> Option<StatusAction> 
         }
         None => put("No session", t.text_dim, &mut x),
     }
-    let mut rx = bar.right() - 10.0;
-    let mut right = |text: String, color: egui::Color32| {
+    // Right side, from the edge inwards. Each item: optional icon, then text.
+    let mut rx = bar.right() - 12.0;
+    let mut right = |icon: Option<char>, text: String, color: egui::Color32| -> egui::Rect {
         let r = p.text(
             egui::pos2(rx, y),
             Align2::RIGHT_CENTER,
             text,
-            mono.clone(),
+            font.clone(),
             color,
         );
-        rx = r.left() - 14.0;
+        let mut left = r.left();
+        if let Some(i) = icon {
+            icons::paint(p, egui::pos2(left - 9.0, y), i, 12.0, color);
+            left -= 18.0;
+        }
+        rx = left - 14.0;
+        egui::Rect::from_min_max(egui::pos2(left, r.top()), r.max)
     };
     right(
+        None,
         format!("{} tab{}", info.tabs, if info.tabs == 1 { "" } else { "s" }),
         t.text_dim,
     );
-    right(format!("{}px", info.font as u32), t.text_dim);
+    right(None, format!("{}px", info.font as u32), t.text_dim);
     if let Some((c, r)) = info.size {
-        right(format!("{c}×{r}"), t.text_dim);
+        right(None, format!("{c}×{r}"), t.text_dim);
     }
     let mut hits: Vec<(egui::Rect, StatusAction, &str)> = Vec::new();
     if let Some(pending) = info.agents {
-        let r = p.text(
-            egui::pos2(rx, y),
-            Align2::RIGHT_CENTER,
-            "Disconnect agents",
-            mono.clone(),
-            t.danger,
-        );
+        let r = right(Some(icons::X), "Disconnect agents".to_string(), t.danger);
         hits.push((
             r,
             StatusAction::DisconnectAgents,
             "Stop the agent connector and deny waiting requests",
         ));
-        rx = r.left() - 10.0;
         let (text, color) = if pending > 0 {
             (
                 format!(
-                    "● {pending} agent request{}",
+                    "{pending} agent request{}",
                     if pending == 1 { "" } else { "s" }
                 ),
                 t.warning,
@@ -167,42 +171,31 @@ pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) -> Option<StatusAction> 
         } else {
             ("Agents on".to_string(), t.success)
         };
-        let r = p.text(
-            egui::pos2(rx, y),
-            Align2::RIGHT_CENTER,
-            text,
-            mono.clone(),
-            color,
-        );
+        let r = right(Some(icons::ROBOT), text, color);
         let what = if pending > 0 {
             StatusAction::AgentQueue
         } else {
             StatusAction::AgentActivity
         };
         hits.push((r, what, "Agent requests and activity"));
-        rx = r.left() - 14.0;
     }
-    let mut right = |text: String, color: egui::Color32| {
-        let r = p.text(
-            egui::pos2(rx, y),
-            Align2::RIGHT_CENTER,
-            text,
-            mono.clone(),
-            color,
-        );
-        rx = r.left() - 14.0;
-    };
     if let Some(n) = info.multiexec {
         right(
+            Some(icons::BROADCAST),
             format!("MultiExec · {n} pane{}", if n == 1 { "" } else { "s" }),
             t.multiexec,
         );
     }
     if let Some(port) = info.tftp_port {
-        right(format!("TFTP :{port}"), t.success);
+        right(
+            Some(icons::ARROWS_DOWN_UP),
+            format!("TFTP :{port}"),
+            t.success,
+        );
     }
     if info.transfers > 0 {
         right(
+            Some(icons::DOWNLOAD),
             format!(
                 "{} transfer{}",
                 info.transfers,

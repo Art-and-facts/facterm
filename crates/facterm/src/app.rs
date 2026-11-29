@@ -80,6 +80,7 @@ pub struct FactermApp {
     /// The Hosts home screen shows instead of the active workspace's tabs.
     home: bool,
     home_ui: crate::ui::home::HomeState,
+    settings_section: crate::ui::settings::Section,
     tftp: Option<facterm_tftp::ServerHandle>,
     tftp_rx: Option<tokio::sync::broadcast::Receiver<facterm_tftp::TftpEvent>>,
     tftp_log: Vec<facterm_tftp::TftpEvent>,
@@ -497,6 +498,7 @@ impl FactermApp {
             tftp_open: false,
             home: false,
             home_ui: Default::default(),
+            settings_section: Default::default(),
             tftp: None,
             tftp_rx: None,
             tftp_log: Vec::new(),
@@ -538,11 +540,41 @@ impl FactermApp {
                 }
             }
         }
+        if app.smoke.multi {
+            app.ws_mut().multiexec.on = true;
+        }
+        if let Some(theme) = app.smoke.theme {
+            app.settings.theme = theme;
+        }
         app.home = crate::ui::home::home_after(
             false,
             crate::ui::home::HomeEvent::Launch,
             !app.ws().tabs.is_empty(),
         );
+        if let Some(view) = app.smoke.view {
+            use crate::smoke::View;
+            match view {
+                View::Home => app.home = true,
+                View::HomeList => {
+                    app.home = true;
+                    app.settings.home_view = Some(crate::ui::home::HomeView::List);
+                }
+                View::Settings(sec) => {
+                    app.settings_open = true;
+                    app.settings_section = sec;
+                }
+                View::Session(kind) => {
+                    let mut f = Form::new("");
+                    f.kind = kind;
+                    app.dialog = Some(f);
+                }
+                View::Tftp => app.tftp_open = true,
+                View::Palette => {
+                    app.palette = Some(crate::ui::palette::Palette::new(app.palette_items()));
+                }
+                View::Ai => app.ai.open = true,
+            }
+        }
         app
     }
 
@@ -1787,6 +1819,7 @@ impl FactermApp {
                     detail,
                     hint: "tab".into(),
                     target: Target::Tab { ws: wi, tab: ti },
+                    icon: None,
                 });
             }
         }
@@ -1802,6 +1835,7 @@ impl FactermApp {
                 detail,
                 hint: "Enter: tab · Shift: split".into(),
                 target: Target::Session(p.id.clone()),
+                icon: Some(crate::ui::icons::for_kind(&p.kind)),
             });
         }
         items.push(Item {
@@ -1809,6 +1843,7 @@ impl FactermApp {
             detail: "this computer".into(),
             hint: crate::shortcuts::label(AppCommand::NewLocalTab, self.os),
             target: Target::Local,
+            icon: None,
         });
         if self.state.workspaces.len() > 1 {
             for (i, w) in self.state.workspaces.iter().enumerate() {
@@ -1817,6 +1852,7 @@ impl FactermApp {
                     detail: format!("{} tabs", w.tabs.len()),
                     hint: String::new(),
                     target: Target::Workspace(i),
+                    icon: None,
                 });
             }
         }
@@ -1826,6 +1862,7 @@ impl FactermApp {
                 detail: String::new(),
                 hint: crate::shortcuts::label(*cmd, self.os),
                 target: Target::Command(*cmd),
+                icon: None,
             });
         }
         items
@@ -1885,7 +1922,15 @@ impl FactermApp {
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Refresh").clicked() {
+                        if crate::ui::kit::icon_button(
+                            ui,
+                            crate::ui::icons::REFRESH,
+                            "Refresh",
+                            false,
+                            &t,
+                        )
+                        .clicked()
+                        {
                             pick.ports = facterm_transports::serial::list_ports();
                             if pick
                                 .choice
@@ -1902,7 +1947,7 @@ impl FactermApp {
                             {
                                 outcome = Some(true);
                             }
-                            if ui.button("Cancel").clicked() {
+                            if crate::ui::kit::secondary_button(ui, "Cancel", &t).clicked() {
                                 outcome = Some(false);
                             }
                         });
@@ -2146,10 +2191,19 @@ impl FactermApp {
                         ui.add(egui::Label::new(&text).wrap());
                     });
                 ui.horizontal(|ui| {
-                    if ui.button("Copy").clicked() {
+                    if crate::ui::kit::secondary_button_icon(
+                        ui,
+                        crate::ui::icons::COPY,
+                        "Copy",
+                        &crate::ui::kit::tokens(ui),
+                    )
+                    .clicked()
+                    {
                         ctx.copy_text(text.clone());
                     }
-                    if ui.button("Close").clicked() {
+                    if crate::ui::kit::secondary_button(ui, "Close", &crate::ui::kit::tokens(ui))
+                        .clicked()
+                    {
                         close = true;
                     }
                 });
@@ -2472,6 +2526,12 @@ impl FactermApp {
                 }
             }
             PaneEvent::Close(p) => self.close_pane(p),
+            PaneEvent::ToggleZoom(p) => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.focused = p;
+                }
+                self.run(ctx, AppCommand::ToggleZoom);
+            }
             PaneEvent::Connect(p) => self.connect(p),
             PaneEvent::Input(p, bytes) => self.type_input(p, bytes),
             PaneEvent::Pointer(p, bytes) => self.sessions.input(p, bytes),
@@ -2677,13 +2737,43 @@ impl FactermApp {
                                 _ => String::new(),
                             };
                             ui.label(egui::RichText::new(count).small());
-                            if ui.small_button("▲").clicked() {
+                            if crate::ui::kit::icon_button_sized(
+                                ui,
+                                crate::ui::icons::CARET_UP,
+                                "Previous match",
+                                false,
+                                true,
+                                22.0,
+                                &crate::ui::kit::tokens(ui),
+                            )
+                            .clicked()
+                            {
                                 step = Some(true);
                             }
-                            if ui.small_button("▼").clicked() {
+                            if crate::ui::kit::icon_button_sized(
+                                ui,
+                                crate::ui::icons::CARET_DOWN,
+                                "Next match",
+                                false,
+                                true,
+                                22.0,
+                                &crate::ui::kit::tokens(ui),
+                            )
+                            .clicked()
+                            {
                                 step = Some(false);
                             }
-                            if ui.small_button("×").clicked() {
+                            if crate::ui::kit::icon_button_sized(
+                                ui,
+                                crate::ui::icons::X,
+                                "Close",
+                                false,
+                                true,
+                                22.0,
+                                &crate::ui::kit::tokens(ui),
+                            )
+                            .clicked()
+                            {
                                 close = true;
                             }
                         });
@@ -3025,18 +3115,38 @@ impl eframe::App for FactermApp {
             egui::Panel::top("notice")
                 .frame(
                     egui::Frame::new()
-                        .fill(t.card)
-                        .inner_margin(egui::Margin::symmetric(10, 6)),
+                        .fill(t.surface)
+                        .inner_margin(egui::Margin::symmetric(12, 8)),
                 )
                 .show(ui, |ui| {
+                    let full = ui.max_rect();
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(
+                            full.left_top() - vec2(12.0, 8.0),
+                            vec2(3.0, full.height() + 16.0),
+                        ),
+                        0.0,
+                        t.warning,
+                    );
                     // Button first (right-aligned) so long messages wrap instead of
                     // pushing it off-screen.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Dismiss").clicked() {
+                        if crate::ui::kit::icon_button(
+                            ui,
+                            crate::ui::icons::X,
+                            "Dismiss",
+                            false,
+                            &t,
+                        )
+                        .clicked()
+                        {
                             self.notice = None;
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.colored_label(t.warning, "●");
+                            ui.label(
+                                crate::ui::icons::rich(crate::ui::icons::WARNING, 15.0)
+                                    .color(t.warning),
+                            );
                             ui.add(egui::Label::new(msg).wrap());
                         });
                     });
@@ -3237,6 +3347,7 @@ impl eframe::App for FactermApp {
             let acts = crate::ui::settings::show(
                 &ctx,
                 &mut open,
+                &mut self.settings_section,
                 &mut self.settings,
                 self.library.secrets.kind(),
                 &hosts,
@@ -3262,6 +3373,7 @@ impl eframe::App for FactermApp {
                 match a {
                     crate::ui::settings::Action::RemoveHost(h, p) => self.known_hosts.remove(&h, p),
                     crate::ui::settings::Action::Import => self.import_from_electron(),
+                    crate::ui::settings::Action::AiSettings => self.open_ai_settings(),
                     crate::ui::settings::Action::ImportMobaxterm => self.import_mobaxterm(),
                     crate::ui::settings::Action::Agent(crate::ui::agent::SettingsAction::Copy(
                         text,

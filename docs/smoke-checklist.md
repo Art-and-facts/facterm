@@ -17,6 +17,14 @@ Run this on each OS (macOS, Windows, Linux) before a release, using the packaged
 - [ ] **Serial** with a USB console cable: the port is listed first, 9600 8N1 works, Send BREAK works. On Linux, a missing `dialout` group gives the explanation.
 - [ ] **Simulated Linux** (`ls`, `cat`, `ping`, Ctrl+C, Tab) and **simulated Cisco** (`en`, `conf t`, `int gi1/0/1`, `sh ip int br`, `| include`).
 
+## Window and Hosts screen
+- [ ] **macOS:** the tabs sit in the title bar beside the traffic lights; dragging empty space moves the window, double-click zooms, and nothing hides under the lights (also in full screen).
+- [ ] **Windows/Linux:** the native title bar is kept; the tab strip is the first row.
+- [ ] **Hosts:** cards by folder, breadcrumb, grid/list switch (remembered), search, and `admin@10.0.0.1:2222` + Enter connects. Arrows, Enter, F2, Delete and Backspace work.
+- [ ] **Rail:** every icon has a tooltip; Files is dimmed without SFTP; TFTP shows a green dot while running; Agent appears only with the connector on.
+- [ ] **Narrow window (900 px) with 12 tabs:** tabs shrink then scroll, the active tab stays visible, `+` never hides.
+- [ ] **Light and dark:** every screen is readable in both (Settings → Appearance).
+
 ## Terminal and layout
 - [ ] Split right and down, maximize, and close a pane. Drag tabs to reorder; the tab menu works.
 - [ ] Copy and paste: Cmd+C/V on macOS, Ctrl+Shift+C/V elsewhere. Ctrl+C still interrupts the shell.

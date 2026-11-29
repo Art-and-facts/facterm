@@ -74,17 +74,32 @@ pub fn show(ctx: &egui::Context, a: &Analysis, t: &Tokens) -> Option<AnalysisAct
         ui.horizontal(|ui| {
             if let Some(Ok(d)) = &a.result {
                 let json = serde_json::to_string_pretty(d).unwrap_or_default();
-                if ui.button("Export JSON…").clicked() {
+                if crate::ui::kit::secondary_button_icon(
+                    ui,
+                    crate::ui::icons::DOWNLOAD,
+                    "Export JSON…",
+                    &crate::ui::kit::tokens(ui),
+                )
+                .clicked()
+                {
                     out = Some(AnalysisAction::ExportJson {
                         name: file_name(d),
                         json: json.clone(),
                     });
                 }
-                if ui.button("Copy as JSON").clicked() {
+                if crate::ui::kit::secondary_button_icon(
+                    ui,
+                    crate::ui::icons::COPY,
+                    "Copy as JSON",
+                    &crate::ui::kit::tokens(ui),
+                )
+                .clicked()
+                {
                     out = Some(AnalysisAction::CopyJson(json));
                 }
             }
-            if ui.button("Close").clicked() {
+            if crate::ui::kit::secondary_button(ui, "Close", &crate::ui::kit::tokens(ui)).clicked()
+            {
                 out = Some(AnalysisAction::Close);
             }
         });

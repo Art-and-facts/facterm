@@ -56,6 +56,10 @@ pub const PLUG: char = '\u{e946}';
 pub const SIDEBAR: char = '\u{ec24}';
 pub const TAG: char = '\u{e478}';
 pub const PALETTE: char = '\u{e6c8}';
+pub const EYE: char = '\u{e220}';
+pub const EYE_SLASH: char = '\u{e224}';
+pub const PLAY: char = '\u{e3d0}';
+pub const STOP: char = '\u{e46c}';
 
 /// Every icon, by name (the coverage test checks each has a glyph).
 pub const ALL: &[(&str, char)] = &[
@@ -109,6 +113,10 @@ pub const ALL: &[(&str, char)] = &[
     ("SIDEBAR", SIDEBAR),
     ("TAG", TAG),
     ("PALETTE", PALETTE),
+    ("EYE", EYE),
+    ("EYE_SLASH", EYE_SLASH),
+    ("PLAY", PLAY),
+    ("STOP", STOP),
 ];
 
 /// The icon for a session's connection type.

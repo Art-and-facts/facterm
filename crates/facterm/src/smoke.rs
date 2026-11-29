@@ -4,10 +4,62 @@
 //!   (a literal `\r` in the value becomes Enter).
 //! - `FACTERM_SMOKE_SHOT=<file.png>`: after `FACTERM_SMOKE_DELAY` seconds
 //!   (default 3), save a screenshot of the window and exit.
+//! - `FACTERM_SMOKE_VIEW=home|home-list|settings[:<section>]|session:<kind>|tftp|palette|ai`:
+//!   open that screen first.
+//! - `FACTERM_SMOKE_THEME=light|dark`: force the theme.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// A screen to open for a screenshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Home,
+    HomeList,
+    Settings(crate::ui::settings::Section),
+    Session(crate::ui::session_dialog::FormKind),
+    Tftp,
+    Palette,
+    Ai,
+}
+
+pub fn parse_view(s: &str) -> Option<View> {
+    use crate::ui::session_dialog::FormKind as K;
+    use crate::ui::settings::Section as S;
+    let (head, arg) = match s.split_once(':') {
+        Some((h, a)) => (h, Some(a)),
+        None => (s, None),
+    };
+    Some(match (head, arg) {
+        ("home", None) => View::Home,
+        ("home-list", None) => View::HomeList,
+        ("tftp", None) => View::Tftp,
+        ("palette", None) => View::Palette,
+        ("ai", None) => View::Ai,
+        ("settings", None) => View::Settings(S::General),
+        ("settings", Some(a)) => View::Settings(match a {
+            "general" => S::General,
+            "appearance" => S::Appearance,
+            "terminal" => S::Terminal,
+            "ssh" => S::Ssh,
+            "logging" => S::Logging,
+            "ai" => S::Ai,
+            "agent" => S::Agent,
+            "import" => S::Import,
+            _ => return None,
+        }),
+        ("session", Some(a)) => View::Session(match a {
+            "ssh" => K::Ssh,
+            "telnet" => K::Telnet,
+            "serial" => K::Serial,
+            "local" => K::Local,
+            "sim" => K::Sim,
+            _ => return None,
+        }),
+        _ => return None,
+    })
+}
 
 pub struct Smoke {
     pub input: Option<String>,
@@ -23,6 +75,10 @@ pub struct Smoke {
     pub layout: Option<usize>,
     /// `FACTERM_SMOKE_TABS=n`: open n local tabs.
     pub tabs: Option<usize>,
+    /// `FACTERM_SMOKE_MULTI=1`: turn MultiExec on.
+    pub multi: bool,
+    pub view: Option<View>,
+    pub theme: Option<crate::settings::ThemePref>,
     /// `FACTERM_SMOKE_SIZE=WxH`: resize the window on the first frame.
     size: Option<(f32, f32)>,
     shot: Option<(PathBuf, Instant)>,
@@ -38,6 +94,9 @@ impl Smoke {
                 open: None,
                 layout: None,
                 tabs: None,
+                multi: false,
+                view: None,
+                theme: None,
                 size: None,
                 shot: None,
             };
@@ -56,6 +115,15 @@ impl Smoke {
             layout: std::env::var("FACTERM_SMOKE_SPLITS")
                 .ok()
                 .and_then(|s| s.parse().ok()),
+            multi: std::env::var("FACTERM_SMOKE_MULTI").is_ok_and(|v| v == "1"),
+            view: std::env::var("FACTERM_SMOKE_VIEW")
+                .ok()
+                .and_then(|v| parse_view(&v)),
+            theme: match std::env::var("FACTERM_SMOKE_THEME").ok().as_deref() {
+                Some("light") => Some(crate::settings::ThemePref::Light),
+                Some("dark") => Some(crate::settings::ThemePref::Dark),
+                _ => None,
+            },
             tabs: std::env::var("FACTERM_SMOKE_TABS")
                 .ok()
                 .and_then(|s| s.parse().ok()),
@@ -107,4 +175,43 @@ pub fn write_png(path: &std::path::Path, img: &egui::ColorImage) -> anyhow::Resu
     let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
     w.write_image_data(&bytes)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::session_dialog::FormKind;
+    use crate::ui::settings::Section;
+
+    #[test]
+    fn parse_view_variants() {
+        assert_eq!(parse_view("home"), Some(View::Home));
+        assert_eq!(parse_view("home-list"), Some(View::HomeList));
+        assert_eq!(
+            parse_view("settings"),
+            Some(View::Settings(Section::General))
+        );
+        assert_eq!(
+            parse_view("settings:agent"),
+            Some(View::Settings(Section::Agent))
+        );
+        assert_eq!(
+            parse_view("settings:ssh"),
+            Some(View::Settings(Section::Ssh))
+        );
+        assert_eq!(
+            parse_view("session:ssh"),
+            Some(View::Session(FormKind::Ssh))
+        );
+        assert_eq!(
+            parse_view("session:serial"),
+            Some(View::Session(FormKind::Serial))
+        );
+        assert_eq!(parse_view("tftp"), Some(View::Tftp));
+        assert_eq!(parse_view("palette"), Some(View::Palette));
+        assert_eq!(parse_view("ai"), Some(View::Ai));
+        assert_eq!(parse_view("settings:nope"), None);
+        assert_eq!(parse_view("garbage"), None);
+        assert_eq!(parse_view(""), None);
+    }
 }
