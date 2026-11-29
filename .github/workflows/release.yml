@@ -1,0 +1,104 @@
+name: release
+
+# Push a tag like v0.2.0 to build native packages and attach them to a
+# draft GitHub release. macOS builds are signed and notarized only when the
+# APPLE_* secrets exist; otherwise they are unsigned (see README).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-latest, formats: "app", arch: aarch64 }
+          - { name: macos-x86_64, os: macos-15-intel, formats: "app", arch: x64 }
+          - { name: windows-x86_64, os: windows-2022, formats: "nsis" }
+          - { name: linux-x86_64, os: ubuntu-22.04, formats: "deb,appimage", rpm: true }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev libfuse2
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.name }}
+      - name: Install packagers
+        shell: bash
+        run: |
+          cargo install cargo-packager --locked
+          if [ "${{ matrix.rpm }}" = "true" ]; then cargo install cargo-generate-rpm --locked; fi
+      - name: Package
+        shell: bash
+        working-directory: crates/facterm
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # Unset empty signing variables so unsigned builds do not try to sign.
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!v}" ]; then unset "$v"; fi
+          done
+          cargo packager --release --formats ${{ matrix.formats }}
+      - name: DMG (plain hdiutil; no Finder automation needed)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          tmp=$(mktemp -d)
+          cp -R dist/facterm.app "$tmp/" && ln -s /Applications "$tmp/Applications"
+          hdiutil create -volname facterm -srcfolder "$tmp" -ov -format UDZO "dist/facterm_${version}_${{ matrix.arch }}.dmg"
+      - name: RPM
+        if: matrix.rpm
+        run: |
+          cargo generate-rpm -p crates/facterm
+          mkdir -p dist && cp target/generate-rpm/*.rpm dist/
+      - name: Check the packaged binary answers `facterm mcp`
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          out=$(echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | FACTERM_DATA_DIR="$RUNNER_TEMP/fdata" target/release/facterm mcp)
+          echo "$out"; echo "$out" | grep -q 'not running'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: facterm-${{ matrix.name }}
+          path: |
+            dist/*.dmg
+            dist/*.exe
+            dist/*.deb
+            dist/*.rpm
+            dist/*.AppImage
+          if-no-files-found: error
+      - name: Attach to the draft release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            dist/*.dmg
+            dist/*.exe
+            dist/*.deb
+            dist/*.rpm
+            dist/*.AppImage

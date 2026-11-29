@@ -1,0 +1,73 @@
+[package]
+name = "facterm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Cross-platform terminal and network toolkit for network engineers"
+
+[[bin]]
+name = "facterm"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
+facterm-core.workspace = true
+facterm-transports.workspace = true
+facterm-mcp.workspace = true
+rand.workspace = true
+facterm-tftp.workspace = true
+facterm-term.workspace = true
+tokio.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+png.workspace = true
+arboard.workspace = true
+directories.workspace = true
+async-trait.workspace = true
+rfd.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# `cargo packager --release` (from this crate's directory): .app/.dmg, NSIS,
+# .deb and AppImage. Signing on macOS uses the APPLE_* environment variables
+# when they are set; otherwise the packages are unsigned (see README).
+[package.metadata.packager]
+product-name = "facterm"
+identifier = "fr.facterm.app"
+category = "DeveloperTool"
+publisher = "facterm"
+copyright = "MIT licensed"
+description = "Cross-platform terminal and network toolkit for network engineers"
+icons = ["assets/icon.png", "assets/icon.icns", "assets/icon.ico"]
+out-dir = "../../dist"
+binaries-dir = "../../target/release"
+binaries = [{ path = "facterm", main = true }, { path = "facterm-mcp", main = false }]
+before-packaging-command = "cargo build --release -p facterm -p facterm-mcp"
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"
+
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"
+
+[package.metadata.packager.deb]
+depends = ["libxkbcommon0", "libgl1", "libudev1"]
+desktop-template = "assets/facterm.desktop"
+
+[package.metadata.generate-rpm]
+name = "facterm"
+summary = "Terminal and network toolkit for network engineers"
+assets = [
+  { source = "target/release/facterm", dest = "/usr/bin/facterm", mode = "755" },
+  { source = "target/release/facterm-mcp", dest = "/usr/bin/facterm-mcp", mode = "755" },
+  { source = "crates/facterm/assets/facterm.desktop", dest = "/usr/share/applications/facterm.desktop", mode = "644" },
+  { source = "crates/facterm/assets/icon-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/facterm.png", mode = "644" },
+]
