@@ -49,8 +49,8 @@ description = "Cross-platform terminal and network toolkit for network engineers
 icons = ["assets/icon.png", "assets/icon.icns", "assets/icon.ico"]
 out-dir = "../../dist"
 binaries-dir = "../../target/release"
-binaries = [{ path = "facterm", main = true }]
-before-packaging-command = "cargo build --release -p facterm"
+binaries = [{ path = "facterm", main = true }, { path = "facterm-mcp", main = false }]
+before-packaging-command = "cargo build --release -p facterm -p facterm-mcp"
 
 [package.metadata.packager.macos]
 minimum-system-version = "11.0"
@@ -67,6 +67,7 @@ name = "facterm"
 summary = "Terminal and network toolkit for network engineers"
 assets = [
   { source = "target/release/facterm", dest = "/usr/bin/facterm", mode = "755" },
+  { source = "target/release/facterm-mcp", dest = "/usr/bin/facterm-mcp", mode = "755" },
   { source = "crates/facterm/assets/facterm.desktop", dest = "/usr/share/applications/facterm.desktop", mode = "644" },
   { source = "crates/facterm/assets/icon-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/facterm.png", mode = "644" },
 ]

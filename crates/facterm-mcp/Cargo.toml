@@ -7,6 +7,10 @@ rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[[bin]]
+name = "facterm-mcp"
+path = "src/main.rs"
+
 [dependencies]
 facterm-core.workspace = true
 serde.workspace = true

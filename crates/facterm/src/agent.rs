@@ -558,21 +558,45 @@ pub fn load_or_create_token(dir: &std::path::Path) -> String {
 }
 
 /// Copy-paste setup for common agents.
-pub fn snippets(exe: &str, url: &str, token: &str) -> Vec<(&'static str, String)> {
-    let quoted = if exe.contains(' ') {
-        format!("\"{exe}\"")
+/// The command an agent runs: `facterm mcp`, except on Windows, where the
+/// GUI exe cannot serve stdio and the console `facterm-mcp.exe` next to it
+/// is used.
+pub fn mcp_launch(exe: &str, windows: bool) -> (String, Vec<String>) {
+    if windows {
+        let dir = exe.rfind(['\\', '/']).map(|i| &exe[..=i]).unwrap_or("");
+        (format!("{dir}facterm-mcp.exe"), vec![])
     } else {
-        exe.to_string()
+        (exe.to_string(), vec!["mcp".to_string()])
+    }
+}
+
+/// Copy-paste setup for common agents.
+pub fn snippets(exe: &str, url: &str, token: &str) -> Vec<(&'static str, String)> {
+    snippets_for(exe, url, token, cfg!(windows))
+}
+
+pub fn snippets_for(
+    exe: &str,
+    url: &str,
+    token: &str,
+    windows: bool,
+) -> Vec<(&'static str, String)> {
+    let (cmd, args) = mcp_launch(exe, windows);
+    let quoted = if cmd.contains(' ') {
+        format!("\"{cmd}\"")
+    } else {
+        cmd.clone()
     };
+    let line: String = std::iter::once(quoted)
+        .chain(args.iter().cloned())
+        .collect::<Vec<_>>()
+        .join(" ");
     vec![
-        (
-            "Claude Code",
-            format!("claude mcp add facterm -- {quoted} mcp"),
-        ),
+        ("Claude Code", format!("claude mcp add facterm -- {line}")),
         (
             "Cursor / JSON config",
             serde_json::to_string_pretty(
-                &json!({"mcpServers": {"facterm": {"command": exe, "args": ["mcp"]}}}),
+                &json!({"mcpServers": {"facterm": {"command": cmd, "args": args}}}),
             )
             .unwrap_or_default(),
         ),
@@ -1086,11 +1110,34 @@ mod tests {
     }
 
     #[test]
+    fn windows_uses_the_console_shim() {
+        let (cmd, args) = mcp_launch(r"C:\Program Files\facterm\facterm.exe", true);
+        assert_eq!(cmd, r"C:\Program Files\facterm\facterm-mcp.exe");
+        assert!(args.is_empty());
+        let (cmd, args) = mcp_launch("/usr/bin/facterm", false);
+        assert_eq!(
+            (cmd.as_str(), args),
+            ("/usr/bin/facterm", vec!["mcp".to_string()])
+        );
+        let w = snippets_for(r"C:\Program Files\facterm\facterm.exe", "u", "t", true);
+        assert_eq!(
+            w[0].1,
+            r#"claude mcp add facterm -- "C:\Program Files\facterm\facterm-mcp.exe""#
+        );
+        assert!(
+            w[1].1.contains("facterm-mcp.exe") && !w[1].1.contains("\"mcp\""),
+            "{}",
+            w[1].1
+        );
+    }
+
+    #[test]
     fn snippets_use_current_exe() {
-        let s = snippets(
+        let s = snippets_for(
             "/Applications/facterm.app/Contents/MacOS/facterm",
             "http://127.0.0.1:39127/mcp",
             "tok",
+            false,
         );
         assert_eq!(
             s[0].1,
@@ -1098,7 +1145,7 @@ mod tests {
         );
         assert!(s[1].1.contains("\"args\": [\n") || s[1].1.contains("\"mcp\""));
         assert!(s[2].1.contains("Bearer tok"));
-        let w = snippets(r"C:\Program Files\facterm\facterm.exe", "u", "t");
+        let w = snippets_for(r"C:\Program Files\facterm\facterm.exe", "u", "t", false);
         assert!(
             w[0].1
                 .contains("\"C:\\Program Files\\facterm\\facterm.exe\" mcp"),

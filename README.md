@@ -102,6 +102,8 @@ facterm can let AI agents such as Claude Code or Cursor read and drive your term
    claude mcp add facterm -- /Applications/facterm.app/Contents/MacOS/facterm mcp
    ```
 
+   On Windows, agents run the console helper `facterm-mcp.exe` installed next to `facterm.exe`; the snippets in Settings already point at it.
+
 How it is kept safe:
 
 - **Local only:** the connector listens on 127.0.0.1, behind a token.
