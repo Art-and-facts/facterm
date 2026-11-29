@@ -9,7 +9,7 @@ use facterm_core::profile::{SessionKind, SessionProfile};
 use std::collections::{BTreeSet, HashMap};
 
 pub const HEADER_H: f32 = 32.0;
-pub const ROW_H: f32 = 22.0;
+pub const ROW_H: f32 = 28.0;
 pub const FOOTER_H: f32 = 24.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +33,11 @@ impl Row {
             Row::Folder { depth, .. } | Row::Session { depth, .. } => *depth,
         }
     }
+}
+
+/// The hover / selection fill of a row: inset, so it reads as a rounded pill.
+pub fn row_fill_rect(row: egui::Rect) -> egui::Rect {
+    row.shrink2(vec2(6.0, 1.0))
 }
 
 fn parent_of(path: &str) -> &str {
@@ -290,51 +295,34 @@ impl SidebarState {
         let mut actions = Vec::new();
         let small = FontId::new(10.5, FontFamily::Proportional);
         let font = FontId::new(12.5, FontFamily::Proportional);
-        let mono = FontId::new(10.5, FontFamily::Monospace);
 
         if !v.embedded {
             // Header.
             let (hdr, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), Sense::hover());
+                ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H + 4.0), Sense::hover());
             ui.painter().text(
-                hdr.left_center() + vec2(10.0, 0.0),
+                hdr.left_center() + vec2(14.0, 0.0),
                 Align2::LEFT_CENTER,
-                "SESSIONS",
-                small.clone(),
+                "HOSTS",
+                FontId::new(
+                    10.5,
+                    FontFamily::Name(crate::fonts::FAMILY_UI_SEMIBOLD.into()),
+                ),
                 t.text_dim,
             );
-            let btn = |ui: &mut egui::Ui, x: f32, folder: bool, tip: &str| {
+            let btn = |x: f32, icon: char, tip: &str| {
                 let r =
-                    egui::Rect::from_center_size(egui::pos2(x, hdr.center().y), vec2(22.0, 22.0));
+                    egui::Rect::from_center_size(egui::pos2(x, hdr.center().y), vec2(26.0, 26.0));
                 let resp = ui.interact(r, ui.scope_id().with(("hdr", tip)), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(r, 4.0, t.hover);
-                }
-                if folder {
-                    super::icons::paint(
-                        ui.painter(),
-                        r.center(),
-                        super::icons::FOLDER_PLUS,
-                        14.0,
-                        t.text_dim,
-                    );
-                } else {
-                    super::icons::paint(
-                        ui.painter(),
-                        r.center(),
-                        super::icons::PLUS,
-                        14.0,
-                        t.text_dim,
-                    );
-                }
+                super::kit::paint_icon_button(ui, r, &resp, icon, false, true, t);
                 resp.on_hover_text(tip).clicked()
             };
-            if btn(ui, hdr.right() - 16.0, false, "New session") {
+            if btn(hdr.right() - 20.0, super::icons::PLUS, "New session") {
                 actions.push(Action::NewSession {
                     folder: String::new(),
                 });
             }
-            if btn(ui, hdr.right() - 40.0, true, "New folder") {
+            if btn(hdr.right() - 48.0, super::icons::FOLDER_PLUS, "New folder") {
                 actions.push(Action::NewFolder {
                     parent: String::new(),
                 });
@@ -345,17 +333,23 @@ impl SidebarState {
         // Search.
         let rows_now = rows(v.lib, &self.filter, expanded_set(expanded).as_ref());
         if !v.embedded {
-            ui.add_space(2.0);
             let search = ui
                 .horizontal(|ui| {
-                    ui.add_space(8.0);
-                    let w = ui.available_width() - 8.0;
-                    ui.add_sized(
-                        [w, 24.0],
-                        egui::TextEdit::singleline(&mut self.filter)
-                            .id(egui::Id::unique("session-search"))
-                            .hint_text("Filter sessions"),
-                    )
+                    ui.add_space(10.0);
+                    let mut inner =
+                        ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                            ui.cursor().min,
+                            vec2(ui.available_width() - 10.0, 30.0),
+                        )));
+                    let r = super::kit::search_field(
+                        &mut inner,
+                        &mut self.filter,
+                        "Filter",
+                        egui::Id::unique("session-search"),
+                        t,
+                    );
+                    ui.allocate_space(vec2(ui.available_width() - 10.0, 30.0));
+                    r
                 })
                 .inner;
             if self.focus_search {
@@ -413,6 +407,7 @@ impl SidebarState {
             .id_salt("sessions-list")
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 if rows_now.is_empty() {
                     ui.add_space(12.0);
                     ui.horizontal_wrapped(|ui| {
@@ -443,22 +438,22 @@ impl SidebarState {
                             open,
                         } => {
                             let hovering_drop = resp.dnd_hover_payload::<SessionDrag>().is_some();
+                            let fill = row_fill_rect(rect);
+                            let r = crate::theme::RADIUS_S;
                             if hovering_drop {
-                                ui.painter()
-                                    .rect_filled(rect, 3.0, t.accent.gamma_multiply(0.25));
+                                ui.painter().rect_filled(fill, r, t.accent.gamma_multiply(0.25));
                                 ui.painter().rect_stroke(
-                                    rect,
-                                    3.0,
+                                    fill,
+                                    r,
                                     egui::Stroke::new(1.0, t.accent),
                                     egui::StrokeKind::Inside,
                                 );
                             } else if selected {
-                                ui.painter()
-                                    .rect_filled(rect, 0.0, t.selected());
+                                ui.painter().rect_filled(fill, r, t.selected());
                             } else if resp.hovered() {
-                                ui.painter().rect_filled(rect, 0.0, t.hover);
+                                ui.painter().rect_filled(fill, r, t.hover);
                             }
-                            let x = rect.left() + 8.0 + *depth as f32 * 14.0;
+                            let x = rect.left() + 12.0 + *depth as f32 * 16.0;
                             super::icons::paint(
                                 ui.painter(),
                                 egui::pos2(x + 4.0, rect.center().y),
@@ -466,18 +461,25 @@ impl SidebarState {
                                 11.0,
                                 t.text_dim,
                             );
+                            super::icons::paint_fill(
+                                ui.painter(),
+                                egui::pos2(x + 20.0, rect.center().y),
+                                super::icons::FOLDER,
+                                14.0,
+                                t.accent.gamma_multiply(0.85),
+                            );
                             ui.painter().text(
-                                egui::pos2(x + 14.0, rect.center().y),
+                                egui::pos2(x + 32.0, rect.center().y),
                                 Align2::LEFT_CENTER,
                                 name,
                                 font.clone(),
                                 t.text,
                             );
                             ui.painter().text(
-                                rect.right_center() - vec2(8.0, 0.0),
+                                rect.right_center() - vec2(14.0, 0.0),
                                 Align2::RIGHT_CENTER,
                                 count.to_string(),
-                                mono.clone(),
+                                small.clone(),
                                 t.text_dim,
                             );
                             if let Some(d) = resp.dnd_release_payload::<SessionDrag>() {
@@ -496,68 +498,69 @@ impl SidebarState {
                             }
                             let path_c = path.clone();
                             resp.context_menu(|ui| {
-                                if ui.button("New session here…").clicked() {
+                                use super::{icons as ic, kit::menu_item};
+                                if menu_item(ui, Some(ic::PLUS), "New session here…", None, t).clicked() {
                                     actions.push(Action::NewSession {
                                         folder: path_c.clone(),
                                     });
-                                    ui.close();
                                 }
-                                if ui.button("New subfolder…").clicked() {
+                                if menu_item(ui, Some(ic::FOLDER_PLUS), "New subfolder…", None, t).clicked() {
                                     actions.push(Action::NewFolder {
                                         parent: path_c.clone(),
                                     });
-                                    ui.close();
                                 }
-                                if ui.button("Rename…").clicked() {
+                                if menu_item(ui, Some(ic::PENCIL), "Rename…", Some("F2"), t).clicked() {
                                     actions.push(Action::RenameFolder(path_c.clone()));
-                                    ui.close();
                                 }
                                 ui.separator();
-                                if ui
-                                    .button(
-                                        egui::RichText::new("Delete folder…").color(t.danger),
-                                    )
-                                    .clicked()
-                                {
+                                if menu_item(ui, Some(ic::TRASH), "Delete folder…", None, t).clicked() {
                                     actions.push(Action::DeleteFolder(path_c.clone()));
-                                    ui.close();
                                 }
                             });
                         }
                         Row::Session { id, depth } => {
                             let Some(p) = v.lib.get(id) else { continue };
                             let active = v.active == Some(id.as_str());
+                            let fill = row_fill_rect(rect);
                             if selected || active {
-                                ui.painter()
-                                    .rect_filled(rect, 0.0, t.selected());
+                                ui.painter().rect_filled(fill, crate::theme::RADIUS_S, t.selected());
                             } else if resp.hovered() {
-                                ui.painter().rect_filled(rect, 0.0, t.hover);
-                            }
-                            if active {
-                                ui.painter().rect_filled(
-                                    egui::Rect::from_min_size(rect.left_top(), vec2(2.0, ROW_H)),
-                                    0.0,
-                                    t.accent,
-                                );
+                                ui.painter().rect_filled(fill, crate::theme::RADIUS_S, t.hover);
                             }
                             if let Some(c) = p.color {
                                 let [r, g, b] = c.rgb();
                                 ui.painter().rect_filled(
                                     egui::Rect::from_min_max(
-                                        egui::pos2(rect.left() + 3.0, rect.top() + 4.0),
-                                        egui::pos2(rect.left() + 6.0, rect.bottom() - 4.0),
+                                        egui::pos2(fill.left() + 3.0, fill.top() + 6.0),
+                                        egui::pos2(fill.left() + 6.0, fill.bottom() - 6.0),
                                     ),
-                                    1.0,
+                                    1.5,
                                     egui::Color32::from_rgb(r, g, b),
                                 );
                             }
-                            let x = rect.left() + 8.0 + *depth as f32 * 14.0 + 12.0;
-                            super::kit::status_dot(
+                            let x = rect.left() + 12.0 + *depth as f32 * 16.0 + 14.0;
+                            super::icons::paint(
                                 ui.painter(),
-                                egui::pos2(x + 3.0, rect.center().y),
-                                v.statuses.get(id),
-                                t,
+                                egui::pos2(x + 4.0, rect.center().y),
+                                super::icons::for_kind(&p.kind),
+                                14.0,
+                                if active { t.accent } else { t.text_dim },
                             );
+                            if let Some(st) = v.statuses.get(id)
+                                && !matches!(st, PaneStatus::Idle | PaneStatus::Closed)
+                            {
+                                let c = egui::pos2(x + 9.0, rect.center().y + 5.0);
+                                let ring = if selected || active {
+                                    t.surface
+                                } else if resp.hovered() {
+                                    t.hover
+                                } else {
+                                    t.surface
+                                };
+                                ui.painter().circle_filled(c, 5.0, ring);
+                                super::kit::status_dot(ui.painter(), c, Some(st), t);
+                            }
+                            let x = x + 8.0;
                             let (badge, badge_color) = match &p.kind {
                                 SessionKind::Ssh(s) => (s.host.clone(), t.text_dim),
                                 SessionKind::Telnet(s) => (s.host.clone(), t.text_dim),
@@ -566,17 +569,17 @@ impl SidebarState {
                                     t.text_dim,
                                 ),
                                 SessionKind::Local { .. } => ("local".to_string(), t.text_dim),
-                                SessionKind::Sim { .. } => ("SIM".to_string(), t.warning),
+                                SessionKind::Sim { .. } => ("sim".to_string(), t.warning),
                                 SessionKind::Unsupported { kind_name, .. } => {
                                     (kind_name.clone(), t.text_dim.gamma_multiply(0.6))
                                 }
                             };
                             let badge_w = ui.fonts_mut(|f| {
-                                f.layout_no_wrap(badge.clone(), mono.clone(), badge_color)
+                                f.layout_no_wrap(badge.clone(), small.clone(), badge_color)
                                     .size()
                                     .x
                             });
-                            let name_max = (rect.right() - 10.0 - badge_w - 8.0) - (x + 12.0);
+                            let name_max = (rect.right() - 14.0 - badge_w - 8.0) - (x + 12.0);
                             let name = elide(ui, &p.name, &font, name_max);
                             ui.painter().text(
                                 egui::pos2(x + 12.0, rect.center().y),
@@ -586,10 +589,10 @@ impl SidebarState {
                                 t.text,
                             );
                             ui.painter().text(
-                                rect.right_center() - vec2(8.0, 0.0),
+                                rect.right_center() - vec2(14.0, 0.0),
                                 Align2::RIGHT_CENTER,
                                 badge,
-                                mono.clone(),
+                                small.clone(),
                                 badge_color,
                             );
                             resp.dnd_set_drag_payload(SessionDrag(id.clone()));
@@ -625,33 +628,33 @@ impl SidebarState {
                             let idc = id.clone();
                             resp.context_menu(|ui| {
                                 use facterm_core::layout::SplitDir;
-                                let mut item = |ui: &mut egui::Ui, label: &str, a: Action| {
-                                    if ui.button(label).clicked() {
+                                use super::icons as ic;
+                                let mut item = |ui: &mut egui::Ui, icon: char, label: &str, key: Option<&str>, a: Action| {
+                                    if super::kit::menu_item(ui, Some(icon), label, key, t).clicked() {
                                         actions.push(a);
-                                        ui.close();
                                     }
                                 };
-                                item(ui, "Connect", Action::Open(idc.clone()));
+                                item(ui, ic::PLUG, "Connect", Some("Enter"), Action::Open(idc.clone()));
                                 item(
                                     ui,
+                                    ic::SPLIT_H,
                                     "Open in split right",
+                                    None,
                                     Action::OpenSplit(idc.clone(), SplitDir::Row),
                                 );
                                 item(
                                     ui,
+                                    ic::SPLIT_V,
                                     "Open in split down",
+                                    None,
                                     Action::OpenSplit(idc.clone(), SplitDir::Col),
                                 );
                                 ui.separator();
-                                item(ui, "Edit…", Action::Edit(idc.clone()));
-                                item(ui, "Duplicate", Action::Duplicate(idc.clone()));
+                                item(ui, ic::PENCIL, "Edit…", Some("F2"), Action::Edit(idc.clone()));
+                                item(ui, ic::COPY, "Duplicate", None, Action::Duplicate(idc.clone()));
                                 ui.separator();
-                                if ui
-                                    .button(egui::RichText::new("Delete…").color(t.danger))
-                                    .clicked()
-                                {
+                                if super::kit::menu_item(ui, Some(ic::TRASH), "Delete…", Some("Delete"), t).clicked() {
                                     actions.push(Action::Delete(idc.clone()));
-                                    ui.close();
                                 }
                             });
                         }
@@ -754,10 +757,10 @@ impl SidebarState {
                 egui::Stroke::new(1.0, t.border),
             );
             ui.painter().text(
-                foot.left_center() + vec2(10.0, 0.0),
+                foot.left_center() + vec2(14.0, 0.0),
                 Align2::LEFT_CENTER,
                 format!("{} saved · {} open", v.lib.profiles.len(), v.open_panes),
-                mono,
+                small.clone(),
                 t.text_dim,
             );
         }
@@ -945,5 +948,20 @@ mod tests {
         assert_eq!(best_status(Some(&Error("e".into())), &Connected), Connected);
         assert_eq!(best_status(Some(&Connected), &Idle), Connected);
         assert_eq!(best_status(None, &Idle), Idle);
+    }
+}
+
+#[cfg(test)]
+mod style_tests {
+    use super::*;
+
+    #[test]
+    fn rows_are_28_and_fills_inset() {
+        assert_eq!(ROW_H, 28.0);
+        let r = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(200.0, 28.0));
+        let f = row_fill_rect(r);
+        assert_eq!(f.left(), 6.0);
+        assert_eq!(f.right(), 194.0);
+        assert_eq!(f.height(), 26.0);
     }
 }

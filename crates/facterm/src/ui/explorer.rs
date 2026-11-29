@@ -521,7 +521,17 @@ pub fn show(
     if let Some(e) = st.error.clone() {
         ui.horizontal(|ui| {
             ui.colored_label(t.danger, egui::RichText::new(e).size(11.0));
-            if ui.small_button("×").clicked() {
+            if crate::ui::kit::icon_button_sized(
+                ui,
+                crate::ui::icons::X,
+                "Close",
+                false,
+                true,
+                22.0,
+                &crate::ui::kit::tokens(ui),
+            )
+            .clicked()
+            {
                 st.error = None;
             }
         });
@@ -968,7 +978,17 @@ pub fn show(
                                 .on_hover_text(e);
                         }
                         (None, _) => {
-                            if ui.small_button("×").on_hover_text("Cancel").clicked() {
+                            if crate::ui::kit::icon_button_sized(
+                                ui,
+                                crate::ui::icons::X,
+                                "Cancel",
+                                false,
+                                true,
+                                22.0,
+                                &crate::ui::kit::tokens(ui),
+                            )
+                            .clicked()
+                            {
                                 tcmds.push(TransferCmd::Cancel(r.id));
                             }
                             let pct = (r.transferred * 100).checked_div(r.total).unwrap_or(0);
