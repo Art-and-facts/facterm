@@ -251,12 +251,21 @@ pub enum Action {
     Edit(String),
     Duplicate(String),
     Delete(String),
-    NewSession { folder: String },
-    NewFolder { parent: String },
+    NewSession {
+        folder: String,
+    },
+    NewFolder {
+        parent: String,
+    },
     RenameFolder(String),
     DeleteFolder(String),
-    Move { id: String, folder: String },
+    Move {
+        id: String,
+        folder: String,
+    },
     ExpandedChanged,
+    /// Close the sidebar.
+    Hide,
 }
 
 #[derive(Default)]
@@ -280,6 +289,14 @@ pub struct SidebarView<'a> {
 }
 
 impl SidebarState {
+    /// Select the first visible row and give the list the keyboard.
+    pub fn focus_first(&mut self, lib: &Library, expanded: &Option<Vec<String>>) {
+        self.selected = rows(lib, &self.filter, expanded_set(expanded).as_ref())
+            .first()
+            .cloned();
+        self.list_has_focus = true;
+    }
+
     /// True while the session list (not the search box) owns the keyboard.
     pub fn has_focus(&self) -> bool {
         self.list_has_focus
@@ -317,12 +334,15 @@ impl SidebarState {
                 super::kit::paint_icon_button(ui, r, &resp, icon, false, true, t);
                 resp.on_hover_text(tip).clicked()
             };
-            if btn(hdr.right() - 20.0, super::icons::PLUS, "New session") {
+            if btn(hdr.right() - 20.0, super::icons::SIDEBAR, "Hide sidebar") {
+                actions.push(Action::Hide);
+            }
+            if btn(hdr.right() - 48.0, super::icons::PLUS, "New session") {
                 actions.push(Action::NewSession {
                     folder: String::new(),
                 });
             }
-            if btn(hdr.right() - 48.0, super::icons::FOLDER_PLUS, "New folder") {
+            if btn(hdr.right() - 76.0, super::icons::FOLDER_PLUS, "New folder") {
                 actions.push(Action::NewFolder {
                     parent: String::new(),
                 });
@@ -963,5 +983,53 @@ mod style_tests {
         assert_eq!(f.left(), 6.0);
         assert_eq!(f.right(), 194.0);
         assert_eq!(f.height(), 26.0);
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+
+    fn click_header(x_from_right: f32, embedded: bool) -> Vec<Action> {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(240.0, 600.0));
+        let at = egui::pos2(rect.right() - x_from_right, (HEADER_H + 4.0) / 2.0);
+        let lib = Library::default();
+        let statuses = HashMap::new();
+        let mut state = SidebarState::default();
+        let mut expanded = None;
+        crate::ui::test_util::click_at(rect, at, |ui| {
+            let v = SidebarView {
+                lib: &lib,
+                statuses: &statuses,
+                active: None,
+                open_panes: 0,
+                t: &crate::theme::DARK,
+                embedded,
+            };
+            state.show(ui, &v, &mut expanded)
+        })
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    #[test]
+    fn header_has_a_hide_button() {
+        assert!(click_header(20.0, false).contains(&Action::Hide));
+    }
+
+    #[test]
+    fn header_new_buttons_still_work() {
+        assert!(click_header(48.0, false).contains(&Action::NewSession {
+            folder: String::new()
+        }));
+        assert!(click_header(76.0, false).contains(&Action::NewFolder {
+            parent: String::new()
+        }));
+    }
+
+    #[test]
+    fn embedded_list_has_no_hide_button() {
+        assert!(!click_header(20.0, true).contains(&Action::Hide));
     }
 }

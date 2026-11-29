@@ -18,9 +18,11 @@ Run this on each OS (macOS, Windows, Linux) before a release, using the packaged
 - [ ] **Simulated Linux** (`ls`, `cat`, `ping`, Ctrl+C, Tab) and **simulated Cisco** (`en`, `conf t`, `int gi1/0/1`, `sh ip int br`, `| include`).
 
 ## Window and Hosts screen
-- [ ] **macOS:** the tabs sit in the title bar beside the traffic lights; dragging empty space moves the window, double-click zooms, and nothing hides under the lights (also in full screen).
+- [ ] **macOS:** the tabs sit in the title bar beside the traffic lights; dragging empty space moves the window, double-click zooms, and nothing hides under the lights (also in full screen); the title row is one surface, with no line through it.
+- [ ] The sidebar button next to Home hides and shows the sessions sidebar, the button in the sidebar header hides it, and neither shows on Hosts.
+- [ ] With many tabs, shrinking the window keeps the active tab fully visible.
 - [ ] **Windows/Linux:** the native title bar is kept; the tab strip is the first row.
-- [ ] **Hosts:** cards by folder, breadcrumb, grid/list switch (remembered), search, and `admin@10.0.0.1:2222` + Enter connects. Arrows, Enter, F2, Delete and Backspace work.
+- [ ] **Hosts:** cards by folder, breadcrumb, grid/list switch (remembered), search, and `admin@10.0.0.1:2222` + Enter connects. Arrows, Enter, F2, Delete/⌫, Cmd+↑ (Ctrl+↑) and Escape work; with a dialog open, Home ignores keys.
 - [ ] **Rail:** every icon has a tooltip; Files is dimmed without SFTP; TFTP shows a green dot while running; Agent appears only with the connector on.
 - [ ] **Narrow window (900 px) with 12 tabs:** tabs shrink then scroll, the active tab stays visible, `+` never hides.
 - [ ] **Light and dark:** every screen is readable in both (Settings → Appearance).

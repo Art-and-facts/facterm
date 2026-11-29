@@ -253,6 +253,9 @@ pub struct HomeState {
     selected: Option<usize>,
     pub focus_search: bool,
     grid_focus: bool,
+    /// The search had the keyboard last frame (egui drops focus on Enter and
+    /// Escape before we see the key).
+    search_was_focused: bool,
 }
 
 pub struct HomeArgs<'a> {
@@ -262,6 +265,8 @@ pub struct HomeArgs<'a> {
     pub active: Option<&'a str>,
     pub open_panes: usize,
     pub t: &'a Tokens,
+    /// A dialog or window is open over Home: it gets the keyboard.
+    pub blocked: bool,
 }
 
 fn semibold(size: f32) -> FontId {
@@ -343,12 +348,41 @@ pub fn show(
         t,
     );
     let typing = ui.ctx().memory(|m| m.focused().is_some());
-    if st.focus_search || (!typing && ui.input(|i| i.key_pressed(Key::Slash))) {
+    let keys_ok = !a.blocked;
+    if keys_ok && (st.focus_search || (!typing && ui.input(|i| i.key_pressed(Key::Slash)))) {
         search.request_focus();
         st.focus_search = false;
     }
     if search.changed() {
         st.selected = None;
+    }
+    let search_keys = keys_ok && (search.has_focus() || st.search_was_focused);
+    st.search_was_focused = search.has_focus();
+    if search.has_focus() {
+        st.grid_focus = false;
+    }
+    let (s_enter, s_down, s_esc) = if search_keys {
+        ui.input(|i| {
+            (
+                i.key_pressed(Key::Enter),
+                i.key_pressed(Key::ArrowDown),
+                i.key_pressed(Key::Escape),
+            )
+        })
+    } else {
+        (false, false, false)
+    };
+    if s_esc {
+        if side.filter.is_empty() {
+            st.grid_focus = true;
+            st.search_was_focused = false;
+            ui.ctx().memory_mut(|m| m.surrender_focus(search_id));
+        } else {
+            side.filter.clear();
+            st.selected = None;
+            search.request_focus();
+            st.search_was_focused = true;
+        }
     }
     ui.add_space(14.0);
 
@@ -357,7 +391,51 @@ pub fn show(
         return out;
     }
 
+    let searching = !side.filter.trim().is_empty();
+    let list = if a.view == HomeView::Grid || searching {
+        entries(a.lib, &st.folder, &side.filter)
+    } else {
+        Vec::new()
+    };
+    let only_host = |list: &[Entry]| {
+        let mut hosts = list.iter().filter(|e| matches!(e, Entry::Host { .. }));
+        match (hosts.next(), hosts.next()) {
+            (Some(h), None) => Some(h.clone()),
+            _ => None,
+        }
+    };
+    // Enter in the search: connect to the address, or to the only match.
+    if s_enter {
+        let target = list
+            .first()
+            .filter(|e| matches!(e, Entry::Quick(_)))
+            .cloned()
+            .or_else(|| only_host(&list));
+        match target {
+            Some(e) => activate(&e, st, &mut out),
+            None if a.view == HomeView::Grid && !list.is_empty() => {
+                st.selected = Some(0);
+                st.grid_focus = true;
+            }
+            None => {}
+        }
+        st.search_was_focused = false;
+    }
+
     if a.view == HomeView::List {
+        if let Some(Entry::Quick(q)) = list.first() {
+            let w = ui.available_width() - 2.0 * PAD;
+            ui.horizontal(|ui| {
+                ui.add_space(0.0);
+                let e = Entry::Quick(q.clone());
+                card(ui, usize::MAX, &e, w.min(CARD_W * 2.0), st, a, &mut out);
+            });
+            ui.add_space(10.0);
+        }
+        if s_down {
+            side.focus_first(a.lib, expanded);
+            ui.ctx().memory_mut(|m| m.surrender_focus(search_id));
+        }
         let view = SidebarView {
             lib: a.lib,
             statuses: a.statuses,
@@ -366,13 +444,21 @@ pub fn show(
             t,
             embedded: true,
         };
-        let acts = side.show(ui, &view, expanded);
+        let acts = if a.blocked {
+            // Draw only: a dialog owns the keyboard.
+            let mut copy = Vec::new();
+            for act in side.show(ui, &view, expanded) {
+                if !matches!(act, sidebar::Action::ExpandedChanged) {
+                    copy.push(act);
+                }
+            }
+            copy
+        } else {
+            side.show(ui, &view, expanded)
+        };
         out.extend(acts.into_iter().map(Action::Session));
         return out;
     }
-
-    let list = entries(a.lib, &st.folder, &side.filter);
-    let searching = !side.filter.trim().is_empty();
 
     // Breadcrumb.
     if !searching {
@@ -410,39 +496,25 @@ pub fn show(
         ui.add_space(8.0);
     }
 
-    // Keyboard: Down from the search moves into the grid; arrows move there.
+    // Keyboard in the grid. Down from the search moves into it.
     let cols = columns(full.width());
-    if search.has_focus() {
-        let (down, enter, esc) = ui.input(|i| {
+    if s_down && !list.is_empty() {
+        st.selected = Some(0);
+        st.grid_focus = true;
+        st.search_was_focused = false;
+        ui.ctx().memory_mut(|m| m.surrender_focus(search_id));
+    } else if keys_ok && st.grid_focus && !typing && !s_esc {
+        let (cmd_up, keys) = ui.input(|i| {
+            let cmd = i.modifiers.command;
             (
-                i.key_pressed(Key::ArrowDown),
-                i.key_pressed(Key::Enter),
-                i.key_pressed(Key::Escape),
+                cmd && i.key_pressed(Key::ArrowUp),
+                [
+                    (!cmd && i.key_pressed(Key::ArrowUp), GridKey::Up),
+                    (i.key_pressed(Key::ArrowDown), GridKey::Down),
+                    (i.key_pressed(Key::ArrowLeft), GridKey::Left),
+                    (i.key_pressed(Key::ArrowRight), GridKey::Right),
+                ],
             )
-        });
-        if esc {
-            if side.filter.is_empty() {
-                search.surrender_focus();
-                st.grid_focus = true;
-            }
-            side.filter.clear();
-        }
-        if (down || enter) && !list.is_empty() {
-            st.selected = Some(0);
-            st.grid_focus = true;
-            search.surrender_focus();
-            if enter && (list.len() == 1 || matches!(list[0], Entry::Quick(_))) {
-                activate(&list[0], st, &mut out);
-            }
-        }
-    } else if st.grid_focus && !typing {
-        let keys = ui.input(|i| {
-            [
-                (i.key_pressed(Key::ArrowUp), GridKey::Up),
-                (i.key_pressed(Key::ArrowDown), GridKey::Down),
-                (i.key_pressed(Key::ArrowLeft), GridKey::Left),
-                (i.key_pressed(Key::ArrowRight), GridKey::Right),
-            ]
         });
         for (pressed, k) in keys {
             if pressed {
@@ -454,40 +526,38 @@ pub fn show(
                 });
             }
         }
-        let (enter, f2, del, back) = ui.input(|i| {
+        // Delete and Backspace delete, as in the tree (⌫ is the Mac delete key).
+        let (enter, f2, del) = ui.input(|i| {
             (
                 i.key_pressed(Key::Enter),
                 i.key_pressed(Key::F2),
-                i.key_pressed(Key::Delete),
-                i.key_pressed(Key::Backspace),
+                i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
             )
         });
-        if let Some(e) = st.selected.and_then(|i| list.get(i)) {
+        if let Some(e) = st.selected.and_then(|i| list.get(i)).cloned() {
             if enter {
-                activate(e, st, &mut out);
+                activate(&e, st, &mut out);
             } else if f2 {
                 match e {
-                    Entry::Host { id, .. } => {
-                        out.push(Action::Session(sidebar::Action::Edit(id.clone())))
-                    }
+                    Entry::Host { id, .. } => out.push(Action::Session(sidebar::Action::Edit(id))),
                     Entry::Folder { path, .. } => {
-                        out.push(Action::Session(sidebar::Action::RenameFolder(path.clone())))
+                        out.push(Action::Session(sidebar::Action::RenameFolder(path)))
                     }
                     Entry::Quick(_) => {}
                 }
             } else if del {
                 match e {
                     Entry::Host { id, .. } => {
-                        out.push(Action::Session(sidebar::Action::Delete(id.clone())))
+                        out.push(Action::Session(sidebar::Action::Delete(id)))
                     }
                     Entry::Folder { path, .. } => {
-                        out.push(Action::Session(sidebar::Action::DeleteFolder(path.clone())))
+                        out.push(Action::Session(sidebar::Action::DeleteFolder(path)))
                     }
                     Entry::Quick(_) => {}
                 }
             }
         }
-        if back && !searching && !st.folder.is_empty() {
+        if cmd_up && !searching && !st.folder.is_empty() {
             st.folder = parent(&st.folder).to_string();
             st.selected = None;
         }
@@ -734,6 +804,7 @@ fn card(
     if resp.clicked() {
         st.selected = Some(idx);
         st.grid_focus = true;
+        st.search_was_focused = false;
         ui.ctx().memory_mut(|m| {
             if let Some(f) = m.focused() {
                 m.surrender_focus(f);
@@ -1015,5 +1086,208 @@ mod tests {
         ] {
             assert!(!targets_terminal(c), "{c:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::*;
+    use crate::theme::DARK;
+    use egui::{Event, Modifiers, RawInput};
+    use facterm_core::profile::SessionProfile;
+
+    fn key(k: Key, m: Modifiers) -> Event {
+        Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: m,
+        }
+    }
+
+    fn lib() -> Library {
+        let mut l = Library::default();
+        for (id, name, folder) in [
+            ("a", "core-sw", "Lab"),
+            ("b", "edge", "Lab/Core"),
+            ("c", "web", ""),
+        ] {
+            let mut p = SessionProfile::local_default();
+            p.id = id.into();
+            p.name = name.into();
+            p.folder = folder.into();
+            l.upsert(p);
+        }
+        l
+    }
+
+    /// Runs Home for one frame per entry of `frames`; returns every action.
+    fn run(
+        frames: Vec<Vec<Event>>,
+        st: &mut HomeState,
+        side: &mut SidebarState,
+        view: HomeView,
+        blocked: bool,
+    ) -> Vec<Action> {
+        let ctx = egui::Context::default();
+        crate::fonts::install_fonts(&ctx);
+        let l = lib();
+        let statuses = HashMap::new();
+        let mut expanded = None;
+        let mut out = Vec::new();
+        for events in std::iter::once(Vec::new()).chain(frames) {
+            // Held modifiers come from ModifiersChanged, not from key events.
+            let modifiers = events
+                .iter()
+                .find_map(|e| match e {
+                    Event::Key { modifiers, .. } => Some(*modifiers),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let mut events = events;
+            events.insert(0, Event::ModifiersChanged(modifiers));
+            let input = RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut o = ctx.run_ui(input, |ui| {
+                let a = HomeArgs {
+                    lib: &l,
+                    statuses: &statuses,
+                    view,
+                    active: None,
+                    open_panes: 0,
+                    t: &DARK,
+                    blocked,
+                };
+                out.extend(show(ui, st, side, &a, &mut expanded));
+            });
+            o.textures_delta.clear();
+        }
+        out
+    }
+
+    fn quick_connect_by_enter(view: HomeView) -> Vec<Action> {
+        let mut st = HomeState {
+            focus_search: true,
+            ..Default::default()
+        };
+        let mut side = SidebarState::default();
+        run(
+            vec![
+                vec![],
+                vec![Event::Text("admin@10.0.0.1".into())],
+                vec![key(Key::Enter, Modifiers::NONE)],
+                vec![],
+            ],
+            &mut st,
+            &mut side,
+            view,
+            false,
+        )
+    }
+
+    fn is_quick(a: &[Action]) -> bool {
+        a.iter().any(|x| matches!(x, Action::Quick(q) if q.host == "10.0.0.1" && q.user.as_deref() == Some("admin")))
+    }
+
+    #[test]
+    fn enter_in_search_quick_connects_in_grid() {
+        assert!(is_quick(&quick_connect_by_enter(HomeView::Grid)));
+    }
+
+    #[test]
+    fn enter_in_search_quick_connects_in_list() {
+        assert!(is_quick(&quick_connect_by_enter(HomeView::List)));
+    }
+
+    #[test]
+    fn escape_clears_the_search_then_arrows_move_in_the_grid() {
+        let mut st = HomeState {
+            focus_search: true,
+            ..Default::default()
+        };
+        let mut side = SidebarState::default();
+        let acts = run(
+            vec![
+                vec![],
+                vec![Event::Text("zzz".into())],
+                vec![key(Key::Escape, Modifiers::NONE)],
+                vec![],
+                vec![key(Key::ArrowDown, Modifiers::NONE)],
+                vec![key(Key::ArrowRight, Modifiers::NONE)],
+                vec![key(Key::Enter, Modifiers::NONE)],
+                vec![],
+            ],
+            &mut st,
+            &mut side,
+            HomeView::Grid,
+            false,
+        );
+        assert_eq!(side.filter, "");
+        // Root: folder "Lab", then host "web": Down selects the first, Right the host.
+        assert!(
+            acts.iter()
+                .any(|a| *a == Action::Session(sidebar::Action::Open("c".into()))),
+            "{acts:?}"
+        );
+    }
+
+    #[test]
+    fn grid_keys_ignored_while_a_dialog_is_open() {
+        let mut st = HomeState {
+            selected: Some(1),
+            grid_focus: true,
+            ..Default::default()
+        };
+        let mut side = SidebarState::default();
+        let acts = run(
+            vec![
+                vec![key(Key::Enter, Modifiers::NONE)],
+                vec![key(Key::Delete, Modifiers::NONE)],
+                vec![Event::Text("/".into()), key(Key::Slash, Modifiers::NONE)],
+            ],
+            &mut st,
+            &mut side,
+            HomeView::Grid,
+            true,
+        );
+        assert!(acts.is_empty(), "{acts:?}");
+    }
+
+    #[test]
+    fn backspace_deletes_and_command_up_opens_the_parent() {
+        let mut st = HomeState {
+            selected: Some(1),
+            grid_focus: true,
+            ..Default::default()
+        };
+        let mut side = SidebarState::default();
+        let acts = run(
+            vec![vec![key(Key::Backspace, Modifiers::NONE)]],
+            &mut st,
+            &mut side,
+            HomeView::Grid,
+            false,
+        );
+        assert!(
+            acts.contains(&Action::Session(sidebar::Action::Delete("c".into()))),
+            "{acts:?}"
+        );
+
+        let mut st = HomeState {
+            folder: "Lab/Core".into(),
+            grid_focus: true,
+            ..Default::default()
+        };
+        run(
+            vec![vec![key(Key::ArrowUp, Modifiers::COMMAND)]],
+            &mut st,
+            &mut side,
+            HomeView::Grid,
+            false,
+        );
+        assert_eq!(st.folder, "Lab");
     }
 }

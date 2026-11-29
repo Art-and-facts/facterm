@@ -15,4 +15,6 @@ pub mod settings;
 pub mod sidebar;
 pub mod statusbar;
 pub mod tabbar;
+#[cfg(test)]
+pub mod test_util;
 pub mod tftp;

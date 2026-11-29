@@ -1238,6 +1238,10 @@ impl FactermApp {
                 }
                 A::Move { id, folder } => self.library.move_profile(&id, &folder),
                 A::ExpandedChanged => Ok(()),
+                A::Hide => {
+                    self.settings.sidebar = false;
+                    Ok(())
+                }
             };
             if let Err(e) = r {
                 self.note(e);
@@ -2649,6 +2653,24 @@ impl FactermApp {
             .collect()
     }
 
+    /// A dialog, the palette or a floating window is open: Home must not
+    /// act on the keys meant for it.
+    fn overlay_open(&self) -> bool {
+        self.modal.is_some()
+            || self.dialog.is_some()
+            || self.serial_pick.is_some()
+            || self.palette.is_some()
+            || self.settings_open
+            || self.tftp_open
+            || self.import_report.is_some()
+            || self.ai.settings.is_some()
+            || self.ai.confirm_run.is_some()
+            || self
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.queue_open || a.activity_open)
+    }
+
     fn home_screen(&mut self, ui: &mut egui::Ui) {
         use crate::ui::home::{self, Action as H};
         let t = self.tokens;
@@ -2662,6 +2684,7 @@ impl FactermApp {
             active: None,
             open_panes: open,
             t: &t,
+            blocked: self.overlay_open(),
         };
         let actions = home::show(
             ui,
@@ -2911,51 +2934,6 @@ impl eframe::App for FactermApp {
             None => {}
         }
 
-        // Icon rail.
-        let rail_view = crate::ui::rail::View {
-            top: if crate::ui::chrome::title_inset(self.os, crate::ui::chrome::fullscreen(&ctx))
-                > 0.0
-            {
-                crate::ui::chrome::TITLE_ROW_H
-            } else {
-                0.0
-            },
-            home: self.home,
-            files_on: explorer_on,
-            files_ok: explorer_ok,
-            tftp_running: self.tftp.is_some(),
-            tftp_open: self.tftp_open,
-            ai_on: self.ai.open,
-            settings_open: self.settings_open,
-            agent: self
-                .agent
-                .as_ref()
-                .filter(|a| a.running())
-                .map(|a| a.core.approvals.pending().len()),
-        };
-        let rail_item = egui::Panel::left("rail")
-            .exact_size(crate::ui::rail::WIDTH)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(t.rail))
-            .show(ui, |ui| crate::ui::rail::show(ui, &rail_view, &t, self.os))
-            .inner;
-        match rail_item {
-            Some(crate::ui::rail::Item::Agent) => {
-                if let Some(a) = &mut self.agent {
-                    a.activity_open = true;
-                }
-            }
-            Some(crate::ui::rail::Item::Settings) if self.settings_open => {
-                self.settings_open = false;
-            }
-            Some(it) => {
-                if let Some(cmd) = crate::ui::rail::item_command(it) {
-                    self.run(&ctx, cmd);
-                }
-            }
-            None => {}
-        }
-
         let infos = self.tab_infos();
         let active = self.ws().active_tab;
         let ws_names: Vec<String> = self
@@ -2996,6 +2974,7 @@ impl eframe::App for FactermApp {
                     pending: &pending,
                     term: term_state,
                     inset,
+                    sidebar: (!self.home).then_some(self.settings.sidebar),
                 };
                 match tabbar::show(ui, &view, &t, self.os) {
                     Some(TabBarAction::SwitchWorkspace(i)) => {
@@ -3052,6 +3031,9 @@ impl eframe::App for FactermApp {
                     Some(TabBarAction::Close(i)) => self.remove_tab(i),
                     Some(TabBarAction::New) => self.new_local_tab(),
                     Some(TabBarAction::Home) => self.run(&ctx, AppCommand::ShowHome),
+                    Some(TabBarAction::ToggleSidebar) => {
+                        self.run(&ctx, AppCommand::ToggleSidebar)
+                    }
                     Some(TabBarAction::NewKind(crate::ui::session_dialog::FormKind::Local)) => {
                         self.new_local_tab()
                     }
@@ -3075,6 +3057,44 @@ impl eframe::App for FactermApp {
                     None => {}
                 }
             });
+
+        // Icon rail, under the full-width strip so the title row has no seam.
+        let rail_view = crate::ui::rail::View {
+            home: self.home,
+            files_on: explorer_on,
+            files_ok: explorer_ok,
+            tftp_running: self.tftp.is_some(),
+            tftp_open: self.tftp_open,
+            ai_on: self.ai.open,
+            settings_open: self.settings_open,
+            agent: self
+                .agent
+                .as_ref()
+                .filter(|a| a.running())
+                .map(|a| a.core.approvals.pending().len()),
+        };
+        let rail_item = egui::Panel::left("rail")
+            .exact_size(crate::ui::rail::WIDTH)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(t.rail))
+            .show(ui, |ui| crate::ui::rail::show(ui, &rail_view, &t, self.os))
+            .inner;
+        match rail_item {
+            Some(crate::ui::rail::Item::Agent) => {
+                if let Some(a) = &mut self.agent {
+                    a.activity_open = true;
+                }
+            }
+            Some(crate::ui::rail::Item::Settings) if self.settings_open => {
+                self.settings_open = false;
+            }
+            Some(it) => {
+                if let Some(cmd) = crate::ui::rail::item_command(it) {
+                    self.run(&ctx, cmd);
+                }
+            }
+            None => {}
+        }
 
         // Sessions sidebar (Home already lists the hosts).
         if self.settings.sidebar && !self.home {

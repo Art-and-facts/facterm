@@ -38,9 +38,9 @@ cd crates/facterm && cargo packager --release --formats app   # macOS .app (the 
 - **Hosts screen** (the house at the left of the tabs, or the first icon of the rail):
   - your saved sessions as cards grouped by folder, or as a list (the default from 60 hosts);
   - search that doubles as quick connect: type `user@host[:port]` and press Enter;
-  - keyboard: `/` to search, arrows, Enter to connect, F2 to edit, Delete, Backspace for the parent folder.
+  - keyboard: `/` to search, arrows, Enter to connect, F2 to edit, Delete or ⌫ to delete, `Cmd+↑` / `Ctrl+↑` for the parent folder, Escape clears the search then returns to the grid.
 - **Icon rail:** Hosts, Files (SFTP), TFTP, AI assistant, Agent activity and Settings.
-- **Sessions sidebar** beside the terminals (`Cmd+B` / `Ctrl+Shift+S`):
+- **Sessions sidebar** beside the terminals; hide or show it with the sidebar button next to Home, the button in its header, or `Cmd+B` / `Ctrl+Shift+S`:
   - nested folders, filter, drag and drop into tabs or splits, colour tags, live status dots;
   - full keyboard navigation (arrows, Enter, F2, Delete, `/` to filter).
 - **SSH:**

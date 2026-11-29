@@ -15,6 +15,8 @@ pub enum TabBarAction {
     /// The `+` menu: a new session of this kind (Local opens a local tab).
     NewKind(FormKind),
     Home,
+    /// Show or hide the sessions sidebar.
+    ToggleSidebar,
     Terminal(TermAction),
     /// A sidebar session dropped on the strip.
     DropSession(String),
@@ -78,6 +80,8 @@ pub struct StripView<'a> {
     pub term: Option<TermState>,
     /// Room kept free on the left (macOS traffic lights).
     pub inset: f32,
+    /// Whether the sessions sidebar is open; `None` when it can't be (Home).
+    pub sidebar: Option<bool>,
 }
 
 const MAX_TAB_W: f32 = 220.0;
@@ -106,6 +110,28 @@ pub fn tab_widths(available: f32, n: usize) -> (f32, bool) {
     }
 }
 
+/// The Home button and the sidebar toggle at the start of the strip.
+pub fn lead_rects(bar: Rect, inset: f32) -> (Rect, Rect) {
+    let pill_h = (bar.height() - 10.0).min(28.0);
+    let x = bar.left() + inset + 6.0;
+    let home = Rect::from_center_size(egui::pos2(x + 16.0, bar.center().y), vec2(32.0, pill_h));
+    let side = home.translate(vec2(home.width() + 2.0, 0.0));
+    (home, side)
+}
+
+/// What the strip last scrolled into view for: the active tab, the tab
+/// count and the visible width. `None` on Home (no tab is active).
+type ScrollKey = Option<(usize, usize, i32)>;
+
+fn scroll_key(home: bool, active: usize, n: usize, width: f32) -> ScrollKey {
+    (!home).then_some((active, n, width.round() as i32))
+}
+
+/// Whether to scroll the active tab into view this frame.
+fn should_reveal(prev: Option<ScrollKey>, key: ScrollKey, pending: bool) -> bool {
+    prev != Some(key) || pending
+}
+
 fn tip(text: &str, cmd: AppCommand, os: Os) -> String {
     let l = label(cmd, os);
     if l.is_empty() {
@@ -129,10 +155,9 @@ pub fn show(ui: &mut egui::Ui, v: &StripView, t: &Tokens, os: Os) -> Option<TabB
     }
     let cy = bar.center().y;
     let pill_h = (bar.height() - 10.0).min(28.0);
-    let mut x = bar.left() + v.inset + 6.0;
+    let (home_rect, side_rect) = lead_rects(bar, v.inset);
 
     // Home.
-    let home_rect = Rect::from_center_size(egui::pos2(x + 16.0, cy), vec2(32.0, pill_h));
     let home_resp = ui.interact(home_rect, ui.scope_id().with("home"), Sense::click());
     if v.home {
         ui.painter()
@@ -155,7 +180,21 @@ pub fn show(ui: &mut egui::Ui, v: &StripView, t: &Tokens, os: Os) -> Option<TabB
     if home_resp.on_hover_text("Hosts").clicked() {
         action = Some(TabBarAction::Home);
     }
-    x = home_rect.right() + 6.0;
+    let mut x = home_rect.right() + 6.0;
+
+    // Sidebar toggle (not on Home, which lists the hosts itself).
+    if let Some(open) = v.sidebar {
+        let resp = ui.interact(side_rect, ui.scope_id().with("sidebar"), Sense::click());
+        kit::paint_icon_button(ui, side_rect, &resp, icons::SIDEBAR, false, true, t);
+        let text = if open { "Hide sidebar" } else { "Show sidebar" };
+        if resp
+            .on_hover_text(tip(text, AppCommand::ToggleSidebar, os))
+            .clicked()
+        {
+            action = Some(TabBarAction::ToggleSidebar);
+        }
+        x = side_rect.right() + 6.0;
+    }
 
     // Workspace switcher.
     let total_pending: usize = v.pending.iter().sum();
@@ -360,15 +399,16 @@ pub fn show(ui: &mut egui::Ui, v: &StripView, t: &Tokens, os: Os) -> Option<TabB
         .show(&mut child, |ui| {
             let total = w * v.tabs.len() as f32;
             let (area, _) = ui.allocate_exact_size(vec2(total, bar.height()), Sense::hover());
-            // Scroll the active tab into view when it changes.
+            // Scroll the active tab into view when it, the tab count or
+            // the strip's width changes.
             let seen_id = ui.scope_id().with("seen-active");
-            let target = (!v.home).then_some((v.active, v.tabs.len()));
+            let target = scroll_key(v.home, v.active, v.tabs.len(), tabs_w);
             let pending_id = ui.scope_id().with("scroll-pending");
             let changed = ui.data_mut(|d| {
-                let prev = d.get_temp::<Option<(usize, usize)>>(seen_id);
+                let prev = d.get_temp::<ScrollKey>(seen_id);
                 d.insert_temp(seen_id, target);
                 let pending = d.get_temp::<bool>(pending_id).unwrap_or(false);
-                let changed = prev != Some(target) || pending;
+                let changed = should_reveal(prev, target, pending);
                 d.insert_temp(pending_id, changed);
                 changed
             });
@@ -378,7 +418,7 @@ pub fn show(ui: &mut egui::Ui, v: &StripView, t: &Tokens, os: Os) -> Option<TabB
                     egui::pos2(area.left() + i as f32 * w, cy - pill_h / 2.0),
                     vec2(w - 4.0, pill_h),
                 );
-                if changed && target.is_some_and(|(a, _)| a == i) {
+                if changed && target.is_some_and(|(a, _, _)| a == i) {
                     if clip.contains_rect(rect) {
                         ui.data_mut(|d| d.insert_temp(pending_id, false));
                     } else {
@@ -606,5 +646,65 @@ mod tests {
     fn workspace_badge() {
         assert_eq!(with_badge("Lab", 0), "Lab");
         assert_eq!(with_badge("Lab", 2), "Lab ●2");
+    }
+
+    fn strip(home: bool, sidebar: Option<bool>) -> Vec<Option<&'static str>> {
+        let bar = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1000.0, 38.0));
+        let (_, side) = lead_rects(bar, 78.0);
+        let workspaces = vec!["Default".to_string()];
+        crate::ui::test_util::click_at(bar, side.center(), |ui| {
+            let v = StripView {
+                tabs: &[],
+                active: 0,
+                home,
+                workspaces: &workspaces,
+                active_ws: 0,
+                agent: (facterm_core::workspace::AgentAccess::Off, false),
+                pending: &[0],
+                term: None,
+                inset: 78.0,
+                sidebar,
+            };
+            show(ui, &v, &crate::theme::DARK, Os::Mac).map(|a| match a {
+                TabBarAction::ToggleSidebar => "toggle",
+                _ => "other",
+            })
+        })
+    }
+
+    #[test]
+    fn sidebar_button_toggles_the_sidebar() {
+        assert!(strip(false, Some(true)).contains(&Some("toggle")));
+        assert!(strip(false, Some(false)).contains(&Some("toggle")));
+    }
+
+    #[test]
+    fn no_sidebar_button_without_a_sidebar() {
+        assert!(!strip(true, None).contains(&Some("toggle")));
+    }
+
+    #[test]
+    fn active_tab_is_revealed_again_when_the_strip_narrows() {
+        let wide = scroll_key(false, 7, 8, 900.0);
+        let narrow = scroll_key(false, 7, 8, 715.0);
+        assert!(should_reveal(Some(wide), wide, true));
+        assert!(!should_reveal(Some(wide), wide, false));
+        assert!(should_reveal(Some(wide), narrow, false));
+        assert!(should_reveal(None, wide, false));
+        assert!(!should_reveal(
+            Some(scroll_key(false, 7, 8, 715.2)),
+            scroll_key(false, 7, 8, 715.4),
+            false
+        ));
+        assert_eq!(scroll_key(true, 3, 8, 500.0), None);
+    }
+
+    #[test]
+    fn sidebar_button_sits_right_of_home() {
+        let bar = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1000.0, 38.0));
+        let (home, side) = lead_rects(bar, 78.0);
+        assert!(home.left() >= 78.0);
+        assert!(side.left() > home.right());
+        assert!((side.center().y - bar.center().y).abs() < 0.5);
     }
 }
