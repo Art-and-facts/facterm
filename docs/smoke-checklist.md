@@ -3,7 +3,8 @@
 Run this on each OS (macOS, Windows, Linux) before a release, using the packaged build. Note the OS, version and any failure next to its line.
 
 ## Install and start
-- [ ] The package installs. The app starts from the Start menu, Launchpad or desktop entry, and shows the facterm icon.
+- [ ] The package installs. The app starts from the Start menu, Launchpad or desktop entry, and shows the facterm icon (the "&_" logo) in the Dock / taskbar / window list; on macOS it is a rounded tile with margins, like other apps.
+- [ ] **macOS:** facterm → About facterm opens the About panel with the icon, the version, the GitHub link (opens in the browser) and "Made with ♥".
 - [ ] Fresh install: the **Simulated Lab** folder holds 4 sample sessions.
 - [ ] Theme: System, Light and Dark all apply at once (Settings).
 

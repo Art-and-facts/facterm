@@ -352,6 +352,8 @@ fn local_user() -> String {
 impl FactermApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> FactermApp {
         crate::fonts::install_fonts(&cc.egui_ctx);
+        #[cfg(target_os = "macos")]
+        crate::about_panel::install();
         let store = Store::new(
             std::env::var_os("FACTERM_DATA_DIR")
                 .map(std::path::PathBuf::from)
@@ -573,6 +575,10 @@ impl FactermApp {
                     app.palette = Some(crate::ui::palette::Palette::new(app.palette_items()));
                 }
                 View::Ai => app.ai.open = true,
+                View::AboutPanel => {
+                    #[cfg(target_os = "macos")]
+                    crate::about_panel::press_menu_item();
+                }
             }
         }
         app
