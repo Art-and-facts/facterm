@@ -270,6 +270,8 @@ pub struct SidebarView<'a> {
     pub active: Option<&'a str>,
     pub open_panes: usize,
     pub t: &'a Tokens,
+    /// Drawn inside the Hosts screen, which has its own header and search.
+    pub embedded: bool,
 }
 
 impl SidebarState {
@@ -290,99 +292,107 @@ impl SidebarState {
         let font = FontId::new(12.5, FontFamily::Proportional);
         let mono = FontId::new(10.5, FontFamily::Monospace);
 
-        // Header.
-        let (hdr, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), Sense::hover());
-        ui.painter().text(
-            hdr.left_center() + vec2(10.0, 0.0),
-            Align2::LEFT_CENTER,
-            "SESSIONS",
-            small.clone(),
-            t.text_dim,
-        );
-        let btn = |ui: &mut egui::Ui, x: f32, folder: bool, tip: &str| {
-            let r = egui::Rect::from_center_size(egui::pos2(x, hdr.center().y), vec2(22.0, 22.0));
-            let resp = ui.interact(r, ui.scope_id().with(("hdr", tip)), Sense::click());
-            if resp.hovered() {
-                ui.painter().rect_filled(r, 4.0, t.hover);
+        if !v.embedded {
+            // Header.
+            let (hdr, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), Sense::hover());
+            ui.painter().text(
+                hdr.left_center() + vec2(10.0, 0.0),
+                Align2::LEFT_CENTER,
+                "SESSIONS",
+                small.clone(),
+                t.text_dim,
+            );
+            let btn = |ui: &mut egui::Ui, x: f32, folder: bool, tip: &str| {
+                let r =
+                    egui::Rect::from_center_size(egui::pos2(x, hdr.center().y), vec2(22.0, 22.0));
+                let resp = ui.interact(r, ui.scope_id().with(("hdr", tip)), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, 4.0, t.hover);
+                }
+                if folder {
+                    super::icons::paint(
+                        ui.painter(),
+                        r.center(),
+                        super::icons::FOLDER_PLUS,
+                        14.0,
+                        t.text_dim,
+                    );
+                } else {
+                    super::icons::paint(
+                        ui.painter(),
+                        r.center(),
+                        super::icons::PLUS,
+                        14.0,
+                        t.text_dim,
+                    );
+                }
+                resp.on_hover_text(tip).clicked()
+            };
+            if btn(ui, hdr.right() - 16.0, false, "New session") {
+                actions.push(Action::NewSession {
+                    folder: String::new(),
+                });
             }
-            if folder {
-                super::icons::paint(
-                    ui.painter(),
-                    r.center(),
-                    super::icons::FOLDER_PLUS,
-                    14.0,
-                    t.text_dim,
-                );
-            } else {
-                super::icons::paint(
-                    ui.painter(),
-                    r.center(),
-                    super::icons::PLUS,
-                    14.0,
-                    t.text_dim,
-                );
+            if btn(ui, hdr.right() - 40.0, true, "New folder") {
+                actions.push(Action::NewFolder {
+                    parent: String::new(),
+                });
             }
-            resp.on_hover_text(tip).clicked()
-        };
-        if btn(ui, hdr.right() - 16.0, false, "New session") {
-            actions.push(Action::NewSession {
-                folder: String::new(),
-            });
-        }
-        if btn(ui, hdr.right() - 40.0, true, "New folder") {
-            actions.push(Action::NewFolder {
-                parent: String::new(),
-            });
         }
 
+        let mut search_focused = false;
         // Search.
         let rows_now = rows(v.lib, &self.filter, expanded_set(expanded).as_ref());
-        ui.add_space(2.0);
-        let search = ui
-            .horizontal(|ui| {
-                ui.add_space(8.0);
-                let w = ui.available_width() - 8.0;
-                ui.add_sized(
-                    [w, 24.0],
-                    egui::TextEdit::singleline(&mut self.filter)
-                        .id(egui::Id::unique("session-search"))
-                        .hint_text("Filter sessions"),
-                )
-            })
-            .inner;
-        if self.focus_search {
-            search.request_focus();
-            self.focus_search = false;
-        }
-        if search.has_focus() {
-            let (esc, down, enter) = ui.input(|i| {
-                (
-                    i.key_pressed(Key::Escape),
-                    i.key_pressed(Key::ArrowDown),
-                    i.key_pressed(Key::Enter),
-                )
-            });
-            if esc {
-                self.filter.clear();
+        if !v.embedded {
+            ui.add_space(2.0);
+            let search = ui
+                .horizontal(|ui| {
+                    ui.add_space(8.0);
+                    let w = ui.available_width() - 8.0;
+                    ui.add_sized(
+                        [w, 24.0],
+                        egui::TextEdit::singleline(&mut self.filter)
+                            .id(egui::Id::unique("session-search"))
+                            .hint_text("Filter sessions"),
+                    )
+                })
+                .inner;
+            if self.focus_search {
+                search.request_focus();
+                self.focus_search = false;
             }
-            if down || enter {
-                let visible = rows(v.lib, &self.filter, expanded_set(expanded).as_ref());
-                self.selected = visible.first().cloned();
-                search.surrender_focus();
-                self.list_has_focus = true;
-                let sessions: Vec<&Row> = visible
-                    .iter()
-                    .filter(|r| matches!(r, Row::Session { .. }))
-                    .collect();
-                if enter
-                    && sessions.len() == 1
-                    && let Row::Session { id, .. } = sessions[0]
-                {
-                    actions.push(Action::Open(id.clone()));
+            search_focused = search.has_focus();
+            if search.has_focus() {
+                let (esc, down, enter) = ui.input(|i| {
+                    (
+                        i.key_pressed(Key::Escape),
+                        i.key_pressed(Key::ArrowDown),
+                        i.key_pressed(Key::Enter),
+                    )
+                });
+                if esc {
+                    self.filter.clear();
                 }
+                if down || enter {
+                    let visible = rows(v.lib, &self.filter, expanded_set(expanded).as_ref());
+                    self.selected = visible.first().cloned();
+                    search.surrender_focus();
+                    self.list_has_focus = true;
+                    let sessions: Vec<&Row> = visible
+                        .iter()
+                        .filter(|r| matches!(r, Row::Session { .. }))
+                        .collect();
+                    if enter
+                        && sessions.len() == 1
+                        && let Row::Session { id, .. } = sessions[0]
+                    {
+                        actions.push(Action::Open(id.clone()));
+                    }
+                }
+            } else if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                // Enter in an empty search box: nothing to do.
             }
-        } else if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            // Enter in an empty search box: nothing to do.
         }
         ui.add_space(4.0);
         let rows_now = if self.filter.is_empty() {
@@ -392,7 +402,8 @@ impl SidebarState {
         };
 
         // List.
-        let list_h = (ui.available_height() - FOOTER_H).max(0.0);
+        let footer_h = if v.embedded { 0.0 } else { FOOTER_H };
+        let list_h = (ui.available_height() - footer_h).max(0.0);
         let list_rect =
             egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), list_h));
         let list_resp = ui.interact(list_rect, ui.scope_id().with("list-bg"), Sense::click());
@@ -675,7 +686,7 @@ impl SidebarState {
         });
 
         // Keyboard while the list is focused (search box not focused).
-        if self.list_has_focus && !search.has_focus() && !ui.ctx().egui_wants_keyboard_input() {
+        if self.list_has_focus && !search_focused && !ui.ctx().egui_wants_keyboard_input() {
             let idx = self
                 .selected
                 .as_ref()
@@ -734,20 +745,22 @@ impl SidebarState {
             actions.push(Action::ExpandedChanged);
         }
 
-        // Footer.
-        let (foot, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), FOOTER_H), Sense::hover());
-        ui.painter().line_segment(
-            [foot.left_top(), foot.right_top()],
-            egui::Stroke::new(1.0, t.border),
-        );
-        ui.painter().text(
-            foot.left_center() + vec2(10.0, 0.0),
-            Align2::LEFT_CENTER,
-            format!("{} saved · {} open", v.lib.profiles.len(), v.open_panes),
-            mono,
-            t.text_dim,
-        );
+        if !v.embedded {
+            // Footer.
+            let (foot, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), FOOTER_H), Sense::hover());
+            ui.painter().line_segment(
+                [foot.left_top(), foot.right_top()],
+                egui::Stroke::new(1.0, t.border),
+            );
+            ui.painter().text(
+                foot.left_center() + vec2(10.0, 0.0),
+                Align2::LEFT_CENTER,
+                format!("{} saved · {} open", v.lib.profiles.len(), v.open_panes),
+                mono,
+                t.text_dim,
+            );
+        }
         actions
     }
 }
