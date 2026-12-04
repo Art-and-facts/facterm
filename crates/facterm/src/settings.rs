@@ -13,6 +13,10 @@ pub const FONT_DEFAULT: f32 = 13.0;
 pub struct Settings {
     pub version: u32,
     pub theme: ThemePref,
+    /// Neutral grey family of the interface.
+    pub tint: crate::theme::Tint,
+    /// Interface zoom (fonts and controls), 0.8 to 1.5.
+    pub ui_scale: f32,
     pub font_size: f32,
     pub sidebar: bool,
     pub sidebar_w: f32,
@@ -162,6 +166,8 @@ impl Default for Settings {
         Settings {
             version: Self::VERSION,
             theme: ThemePref::System,
+            tint: crate::theme::Tint::Graphite,
+            ui_scale: 1.0,
             font_size: FONT_DEFAULT,
             sidebar: true,
             sidebar_w: SIDEBAR_W.1,
@@ -185,6 +191,11 @@ impl Settings {
 
     /// Values clamped to their valid ranges.
     pub fn normalized(mut self) -> Settings {
+        self.ui_scale = if self.ui_scale.is_finite() {
+            self.ui_scale.clamp(0.8, 1.5)
+        } else {
+            1.0
+        };
         self.font_size = if self.font_size.is_finite() {
             self.font_size.clamp(FONT_MIN, FONT_MAX)
         } else {

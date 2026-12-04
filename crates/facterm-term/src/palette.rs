@@ -9,8 +9,8 @@ const fn hex(rgb: u32) -> Color32 {
 
 pub const BG: Color32 = hex(0x0b0c0d);
 pub const FG: Color32 = hex(0xd3d7dc);
-/// `#2f5f9a88`
-pub const SELECTION: Color32 = Color32::from_rgba_premultiplied(0x19, 0x33, 0x52, 0x88);
+/// Neutral grey selection (`#80808066`), readable on every ANSI colour.
+pub const SELECTION: Color32 = Color32::from_rgba_premultiplied(0x33, 0x33, 0x33, 0x66);
 pub const CURSOR: Color32 = FG;
 pub const FIND_MATCH_BG: Color32 = hex(0x5a4a1a);
 pub const FIND_ACTIVE_BG: Color32 = hex(0x9a7a1c);

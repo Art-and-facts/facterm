@@ -45,6 +45,8 @@ pub const SECTIONS: &[(Section, char, &str)] = &[
 pub const SECTION_FIELDS: &[(&str, Section)] = &[
     ("store", Section::General),
     ("theme", Section::Appearance),
+    ("tint", Section::Appearance),
+    ("ui_scale", Section::Appearance),
     ("font_size", Section::Appearance),
     ("osc52_clipboard", Section::Terminal),
     ("highlight", Section::Terminal),
@@ -228,6 +230,25 @@ fn section_body(
                         (ThemePref::Dark, None, "Dark"),
                     ],
                     t,
+                );
+            });
+            row(ui, "Neutral tint", |ui| {
+                let opts: Vec<(crate::theme::Tint, Option<char>, &str)> = crate::theme::Tint::ALL
+                    .iter()
+                    .map(|t| (*t, None, t.label()))
+                    .collect();
+                kit::segmented(ui, &mut s.tint, &opts, t);
+            });
+            help(
+                ui,
+                "Graphite is pure grey, Stone is warmer, Carbon is darker with more contrast. Status colours (green, orange, red) only mark states.",
+                t,
+            );
+            row(ui, "Interface size", |ui| {
+                ui.add(
+                    egui::Slider::new(&mut s.ui_scale, 0.8..=1.5)
+                        .step_by(0.05)
+                        .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
                 );
             });
             row(ui, "Terminal font size", |ui| {

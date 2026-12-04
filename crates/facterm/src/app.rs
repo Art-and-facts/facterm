@@ -440,6 +440,7 @@ impl FactermApp {
         }
         let notice = (!notices.is_empty()).then(|| notices.join(" "));
         let layout_json = serde_json::to_string(&state).unwrap_or_default();
+        theme::set_tint(settings.tint);
         let tokens = theme::tokens(theme::resolve(settings.theme, theme::os_dark(&cc.egui_ctx)));
         theme::apply(&cc.egui_ctx, &tokens);
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -2588,9 +2589,15 @@ impl FactermApp {
 
     fn update_theme(&mut self, ctx: &egui::Context) {
         let dark = theme::resolve(self.settings.theme, theme::os_dark(ctx));
-        if dark != self.tokens.dark {
-            self.tokens = theme::tokens(dark);
+        theme::set_tint(self.settings.tint);
+        let want = theme::tokens(dark);
+        if want != self.tokens {
+            self.tokens = want;
             theme::apply(ctx, &self.tokens);
+        }
+        let scale = self.settings.ui_scale.clamp(0.8, 1.5);
+        if (ctx.zoom_factor() - scale).abs() > 0.001 {
+            ctx.set_zoom_factor(scale);
         }
     }
 
