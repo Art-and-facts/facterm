@@ -1603,6 +1603,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "facterm-rdesk"
+version = "0.2.0"
+dependencies = [
+ "des",
+ "facterm-core",
+ "flate2",
+ "parking_lot 0.13.0",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "facterm-term"
 version = "0.2.0"
 dependencies = [
