@@ -80,6 +80,8 @@ pub struct SshConfig {
     pub compression: bool,
     /// Unanswered keepalives before the connection is dropped.
     pub keepalive_max: usize,
+    /// Unknown host keys: ask, trust on first use, or refuse.
+    pub host_key_policy: facterm_core::known_hosts::HostKeyPolicy,
 }
 
 impl SshConfig {
@@ -97,6 +99,7 @@ impl SshConfig {
             agent_forwarding: false,
             compression: false,
             keepalive_max: 3,
+            host_key_policy: facterm_core::known_hosts::HostKeyPolicy::AcceptNew,
         }
     }
 }
@@ -813,6 +816,41 @@ impl SshTransport {
             };
             io.step_limit = self.cfg.connect_timeout + Duration::from_secs(1);
             let (mut hop, state) = self.connect_hop(io, t, hops.last(), &err_prefix).await?;
+            // Decide on an unknown key before any credential is sent.
+            let pending = state.lock().pending.clone();
+            if let Some((alg, fp)) = pending {
+                use facterm_core::known_hosts::{HostKeyPolicy, is_yes};
+                match self.cfg.host_key_policy {
+                    HostKeyPolicy::AcceptNew => {}
+                    HostKeyPolicy::Strict => {
+                        let _ = hop.handle.disconnect(Disconnect::ByApplication, "", "en").await;
+                        return Err(Fail::Msg(format!(
+                            "{err_prefix}The host key of {} is not in the known-hosts list and strict checking is on ({alg} {fp}). Trust it in Settings → SSH, or change the host-key policy.",
+                            hostport(&t.host, t.port)
+                        )));
+                    }
+                    HostKeyPolicy::Ask => {
+                        let q = format!(
+                            "{prompt_prefix}The authenticity of {} can't be established.\r\n{alg} key fingerprint is {fp}.\r\nTrust this key and continue (yes/no)? ",
+                            hostport(&t.host, t.port)
+                        );
+                        let a = io.prompt(&q, true).await?;
+                        if !is_yes(&a) {
+                            let _ = hop.handle.disconnect(Disconnect::ByApplication, "", "en").await;
+                            return Err(Fail::Msg(format!(
+                                "{err_prefix}Host key not trusted; nothing was sent to {}.",
+                                hostport(&t.host, t.port)
+                            )));
+                        }
+                        state.lock().pending = None;
+                        self.host_keys.trust(&t.host, t.port, &alg, &fp);
+                        io.out(format!(
+                            "\x1b[33m{prompt_prefix}Host key trusted: {fp}\x1b[0m\r\n"
+                        ))
+                        .await;
+                    }
+                }
+            }
             io.step_limit = self.cfg.auth_timeout;
             // Prompts and notes carry "[jump host …] "; a failure is reported
             // once, with the "jump host …: " prefix.

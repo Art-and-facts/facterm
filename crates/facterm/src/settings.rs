@@ -37,6 +37,8 @@ pub struct Settings {
     pub highlight_scheme: facterm_core::highlight::Scheme,
     pub highlight_rules: Vec<facterm_core::highlight::Rule>,
     pub agent: AgentPrefs,
+    /// Unknown SSH host keys: ask (default), trust on first use, or refuse.
+    pub host_key_policy: facterm_core::known_hosts::HostKeyPolicy,
 }
 
 /// The MCP agent connector.
@@ -182,6 +184,7 @@ impl Default for Settings {
             highlight_scheme: facterm_core::highlight::Scheme::Network,
             highlight_rules: Vec::new(),
             agent: AgentPrefs::default(),
+            host_key_policy: Default::default(),
         }
     }
 }

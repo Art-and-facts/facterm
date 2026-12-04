@@ -664,6 +664,7 @@ impl FactermApp {
             secrets: self.library.secrets.as_ref(),
             host_keys: self.known_hosts.clone(),
             sims: &self.sims,
+            host_key_policy: self.settings.host_key_policy,
         };
         let transport = transport_for(&profile, &deps).unwrap_or_else(crate::session::failed);
         let log = self.settings.log.wants(&profile.id).then(|| {
@@ -2694,6 +2695,7 @@ impl FactermApp {
             secrets: self.library.secrets.as_ref(),
             host_keys: self.known_hosts.clone(),
             sims: &self.sims,
+            host_key_policy: self.settings.host_key_policy,
         }
     }
 
@@ -2785,6 +2787,7 @@ impl FactermApp {
                                         secrets: self.library.secrets.as_ref(),
                                         host_keys: self.known_hosts.clone(),
                                         sims: &self.sims,
+                                        host_key_policy: self.settings.host_key_policy,
                                     };
                                     self.headless.connect(&p, &deps);
                                 }

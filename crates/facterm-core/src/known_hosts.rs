@@ -38,6 +38,34 @@ impl Versioned for KnownHosts {
     }
 }
 
+/// What to do with a host key never seen before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HostKeyPolicy {
+    /// Show the fingerprint and ask before sending any credential.
+    #[default]
+    Ask,
+    /// Trust it on first use (and say so in the terminal).
+    AcceptNew,
+    /// Refuse: only keys already in the known-hosts list are accepted.
+    Strict,
+}
+
+impl HostKeyPolicy {
+    pub fn label(self) -> &'static str {
+        match self {
+            HostKeyPolicy::Ask => "Ask",
+            HostKeyPolicy::AcceptNew => "Trust on first use",
+            HostKeyPolicy::Strict => "Strict",
+        }
+    }
+}
+
+/// Whether an answer to the host-key question means yes.
+pub fn is_yes(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "yes" | "y" | "oui" | "o")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostCheck {
     Trusted,

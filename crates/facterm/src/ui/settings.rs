@@ -53,6 +53,7 @@ pub const SECTION_FIELDS: &[(&str, Section)] = &[
     ("highlight_scheme", Section::Terminal),
     ("highlight_rules", Section::Terminal),
     ("known_hosts", Section::Ssh),
+    ("host_key_policy", Section::Ssh),
     ("log.enabled", Section::Logging),
     ("log.folder", Section::Logging),
     ("log.template", Section::Logging),
@@ -327,12 +328,27 @@ fn section_body(
             }
         }
         Section::Ssh => {
-            kit::section_header(ui, "Known hosts", t);
+            kit::section_header(ui, "Host key checking", t);
+            row(ui, "Unknown host keys", |ui| {
+                use facterm_core::known_hosts::HostKeyPolicy as P;
+                kit::segmented(
+                    ui,
+                    &mut s.host_key_policy,
+                    &[
+                        (P::Ask, None, P::Ask.label()),
+                        (P::AcceptNew, None, P::AcceptNew.label()),
+                        (P::Strict, None, P::Strict.label()),
+                    ],
+                    t,
+                );
+            });
             help(
                 ui,
-                "Host keys are trusted the first time you connect; a changed key is refused.",
+                "Ask shows the fingerprint before any password or key is sent (protects against man-in-the-middle). Strict refuses every host not listed below. A changed key is always refused.",
                 t,
             );
+            ui.add_space(8.0);
+            kit::section_header(ui, "Known hosts", t);
             ui.add_space(4.0);
             if hosts.is_empty() {
                 ui.label(egui::RichText::new("No host keys saved yet.").color(t.text_dim));
@@ -483,6 +499,9 @@ mod tests {
         "log.timestamps",
         "store",
         "known_hosts",
+        "host_key_policy",
+        "tint",
+        "ui_scale",
         "agent",
         "import",
     ];

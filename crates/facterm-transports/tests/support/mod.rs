@@ -419,6 +419,7 @@ pub fn config(target: SshTarget) -> SshConfig {
         agent_forwarding: false,
         compression: false,
         keepalive_max: 3,
+        host_key_policy: facterm_core::known_hosts::HostKeyPolicy::AcceptNew,
     }
 }
 

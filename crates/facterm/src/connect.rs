@@ -81,6 +81,7 @@ pub struct ConnectDeps<'a> {
     pub secrets: &'a dyn SecretStore,
     pub host_keys: Arc<dyn HostKeys>,
     pub sims: &'a SimStore,
+    pub host_key_policy: facterm_core::known_hosts::HostKeyPolicy,
 }
 
 /// One simulated filesystem per profile id, kept for the app's lifetime so
@@ -170,6 +171,7 @@ pub fn ssh_config(p: &SessionProfile, d: &ConnectDeps) -> Result<SshConfig, Stri
     cfg.forwards = s.forwards.clone();
     cfg.agent_forwarding = s.agent_forwarding;
     cfg.compression = s.compression;
+    cfg.host_key_policy = d.host_key_policy;
     Ok(cfg)
 }
 
@@ -250,6 +252,7 @@ mod tests {
             secrets,
             host_keys: Arc::new(KnownHostsFile::load(Store::new(dir)).0),
             sims: SIMS.get_or_init(SimStore::default),
+            host_key_policy: Default::default(),
         }
     }
 
