@@ -1,0 +1,48 @@
+# Main client config (anonymised: RFC 5737 / RFC 3849 addresses, example.com)
+Include conf.d/*.conf
+Include missing-file
+
+Host bastion
+    HostName bastion.example.com
+    User jump
+    Port 2222
+    IdentityFile ~/.ssh/id_bastion
+
+Host web1 web2
+    HostName %h.internal.example.com
+    ProxyJump bastion
+    User deploy
+
+Host db
+    HostName 192.0.2.20
+    ProxyJump ops@198.51.100.7:2200,bastion
+    LocalForward 5433 localhost:5432
+    LocalForward [::1]:8080 [2001:db8::10]:80
+    RemoteForward 0.0.0.0:9000 localhost:9000
+    DynamicForward 127.0.0.1:1080
+    LocalForward 6000:intranet.example.com:6000
+
+Host inner
+    HostName 10.0.0.5
+    ProxyJump web1
+
+Host legacy-sw
+    HostName 203.0.113.9
+    User admin
+    KexAlgorithms +diffie-hellman-group1-sha1
+    HostKeyAlgorithms=+ssh-rsa
+    Ciphers aes128-ctr
+
+Host * !bastion
+    ForwardAgent yes
+
+Host web*
+    User nobody
+    Compression yes
+
+Host *
+    User defaultuser
+    ServerAliveInterval 30
+    ServerAliveCountMax 5
+    IdentityFile ~/.ssh/id_default
+    IdentityFile ~/.ssh/id_second
