@@ -132,6 +132,47 @@ pub fn proxy_target(
     }
 }
 
+/// The SSH settings of a saved SSH session: jump hosts resolved from the
+/// library, secrets from the store, forwards and options from the profile.
+pub fn ssh_config(p: &SessionProfile, d: &ConnectDeps) -> Result<SshConfig, String> {
+    let s = p
+        .ssh()
+        .ok_or_else(|| format!("“{}” is not an SSH session.", p.name))?;
+    if s.host.trim().is_empty() {
+        return Err(format!("“{}” has no host address.", p.name));
+    }
+    let mut jumps = Vec::new();
+    for j in &s.jumps {
+        if *j == p.id {
+            return Err("A session cannot be its own jump host.".into());
+        }
+        let jp = d.library.get(j).ok_or_else(|| {
+            format!(
+                "“{}” uses a jump host session that was deleted. Edit it to choose another jump host.",
+                p.name
+            )
+        })?;
+        let js = jp
+            .ssh()
+            .ok_or_else(|| format!("Jump host “{}” is not an SSH session.", jp.name))?;
+        jumps.push(target(jp, js, d.secrets));
+    }
+    let mut cfg = SshConfig::new(target(p, s, d.secrets));
+    cfg.jumps = jumps;
+    cfg.keepalive = Duration::from_secs(u64::from(s.keepalive_secs));
+    if s.keepalive_count_max > 0 {
+        cfg.keepalive_max = s.keepalive_count_max as usize;
+    }
+    cfg.proxy = s
+        .proxy
+        .as_ref()
+        .map(|pc| proxy_target(&p.id, pc, d.secrets));
+    cfg.forwards = s.forwards.clone();
+    cfg.agent_forwarding = s.agent_forwarding;
+    cfg.compression = s.compression;
+    Ok(cfg)
+}
+
 pub fn transport_for(p: &SessionProfile, d: &ConnectDeps) -> Result<Box<dyn Transport>, String> {
     match &p.kind {
         SessionKind::Local { shell } => Ok(Box::new(LocalTransport::new(shell.clone()))),
@@ -188,35 +229,10 @@ pub fn transport_for(p: &SessionProfile, d: &ConnectDeps) -> Result<Box<dyn Tran
                 },
             )))
         }
-        SessionKind::Ssh(s) => {
-            if s.host.trim().is_empty() {
-                return Err(format!("“{}” has no host address.", p.name));
-            }
-            let mut jumps = Vec::new();
-            for j in &s.jumps {
-                if *j == p.id {
-                    return Err("A session cannot be its own jump host.".into());
-                }
-                let jp = d.library.get(j).ok_or_else(|| {
-                    format!(
-                        "“{}” uses a jump host session that was deleted. Edit it to choose another jump host.",
-                        p.name
-                    )
-                })?;
-                let js = jp
-                    .ssh()
-                    .ok_or_else(|| format!("Jump host “{}” is not an SSH session.", jp.name))?;
-                jumps.push(target(jp, js, d.secrets));
-            }
-            let mut cfg = SshConfig::new(target(p, s, d.secrets));
-            cfg.jumps = jumps;
-            cfg.keepalive = Duration::from_secs(u64::from(s.keepalive_secs));
-            cfg.proxy = s
-                .proxy
-                .as_ref()
-                .map(|pc| proxy_target(&p.id, pc, d.secrets));
-            Ok(Box::new(SshTransport::new(cfg, d.host_keys.clone())))
-        }
+        SessionKind::Ssh(_) => Ok(Box::new(SshTransport::new(
+            ssh_config(p, d)?,
+            d.host_keys.clone(),
+        ))),
     }
 }
 

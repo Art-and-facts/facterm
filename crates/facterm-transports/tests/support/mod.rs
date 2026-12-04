@@ -215,6 +215,70 @@ impl russh::server::Handler for Srv {
         Ok(())
     }
 
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        // A tiny "shell": `fail` exits 3 with stderr, `big N` prints N bytes,
+        // anything else is echoed back.
+        let cmd = String::from_utf8_lossy(data).into_owned();
+        session.channel_success(channel)?;
+        if cmd == "fail" {
+            session.extended_data(channel, 1, b"boom\n".to_vec())?;
+            session.exit_status_request(channel, 3)?;
+        } else if let Some(n) = cmd.strip_prefix("big ") {
+            let n: usize = n.parse().unwrap_or(0);
+            session.data(channel, vec![b'x'; n])?;
+            session.exit_status_request(channel, 0)?;
+        } else {
+            session.data(channel, format!("exec:{cmd}\n").into_bytes())?;
+            session.exit_status_request(channel, 0)?;
+        }
+        session.eof(channel)?;
+        session.close(channel)?;
+        Ok(())
+    }
+
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", *port as u16)).await else {
+            return Ok(false);
+        };
+        let Ok(local) = listener.local_addr() else {
+            return Ok(false);
+        };
+        *port = u32::from(local.port());
+        let handle = session.handle();
+        let (address, bound) = (address.to_string(), *port);
+        tokio::spawn(async move {
+            while let Ok((mut sock, peer)) = listener.accept().await {
+                let handle = handle.clone();
+                let address = address.clone();
+                tokio::spawn(async move {
+                    if let Ok(ch) = handle
+                        .channel_open_forwarded_tcpip(
+                            address,
+                            bound,
+                            peer.ip().to_string(),
+                            u32::from(peer.port()),
+                        )
+                        .await
+                    {
+                        let mut stream = ch.into_stream();
+                        let _ = tokio::io::copy_bidirectional(&mut sock, &mut stream).await;
+                    }
+                });
+            }
+        });
+        Ok(true)
+    }
+
     async fn pty_request(
         &mut self,
         channel: ChannelId,
@@ -351,6 +415,10 @@ pub fn config(target: SshTarget) -> SshConfig {
         agent_override: None,
         auth_timeout: Duration::from_secs(30),
         proxy: None,
+        forwards: Vec::new(),
+        agent_forwarding: false,
+        compression: false,
+        keepalive_max: 3,
     }
 }
 
@@ -361,6 +429,7 @@ pub struct Running {
     pub seen: Vec<u8>,
     pub connected: bool,
     pub files: Option<facterm_core::files::Files>,
+    pub tunnels: Option<facterm_core::tunnel::Tunnels>,
 }
 
 pub fn start(cfg: SshConfig, keys: Arc<dyn HostKeys>) -> Running {
@@ -375,6 +444,7 @@ pub fn start(cfg: SshConfig, keys: Arc<dyn HostKeys>) -> Running {
         seen: Vec::new(),
         connected: false,
         files: None,
+        tunnels: None,
     }
 }
 
@@ -408,6 +478,7 @@ impl Running {
                     self.connected = true
                 }
                 Ok(Some(Event::Files(f))) => self.files = Some(f),
+                Ok(Some(Event::Tunnels(t))) => self.tunnels = Some(t),
                 Ok(Some(Event::Exited { error })) => return Waited::Exited(error),
                 Ok(Some(_)) => {}
                 Ok(None) => return Waited::Exited(None),

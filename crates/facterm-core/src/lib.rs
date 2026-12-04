@@ -17,4 +17,5 @@ pub mod redact;
 pub mod secrets;
 pub mod store;
 pub mod transport;
+pub mod tunnel;
 pub mod workspace;

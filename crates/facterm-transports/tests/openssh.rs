@@ -209,3 +209,120 @@ async fn real_openssh_sftp() {
     fs.remove(&base).await.unwrap();
     assert!(!dir.exists());
 }
+
+async fn headless(sshd: &Sshd) -> facterm_transports::ssh::conn::SshConnection {
+    let addr = format!("127.0.0.1:{}", sshd.port).parse().unwrap();
+    let mut t = target(addr, &me());
+    t.auth = SshAuth::Key;
+    t.key_path = Some("~/.ssh/id_ed25519".into());
+    let mut cfg = config(t);
+    cfg.home = Some(sshd.home.clone());
+    cfg.compression = true;
+    facterm_transports::ssh::conn::SshConnection::connect(
+        cfg,
+        Arc::new(MemHostKeys::default()),
+        None,
+    )
+    .await
+    .expect("headless connect")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn real_openssh_exec_and_exit_status() {
+    let Some(sshd) = start_sshd("") else {
+        eprintln!("NOTICE: sshd not available, real OpenSSH test skipped");
+        return;
+    };
+    let c = headless(&sshd).await;
+    let o = c
+        .exec("echo out; echo err >&2; exit 7", Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(o.stdout_text(), "out\n");
+    assert_eq!(o.stderr_text(), "err\n");
+    assert_eq!(o.exit, Some(7));
+    let script = c
+        .shell_script(
+            &["echo scripted-$((20+22))".to_string()],
+            Duration::from_millis(400),
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+    assert!(script.contains("scripted-42"), "{script}");
+    c.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn real_openssh_local_and_remote_forwards() {
+    use facterm_core::profile::{ForwardKind, PortForward};
+    use facterm_core::tunnel::TunnelState;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Some(sshd) = start_sshd("AllowTcpForwarding yes\nGatewayPorts no") else {
+        eprintln!("NOTICE: sshd not available, real OpenSSH test skipped");
+        return;
+    };
+    // A local service that answers "pong".
+    let svc = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let svc_port = svc.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = svc.accept().await {
+            let _ = s.write_all(b"pong").await;
+        }
+    });
+    let c = headless(&sshd).await;
+    let free = |_: ()| {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    };
+    let (lport, rport) = (free(()), free(()));
+    let t = c.tunnels().0;
+    let l = t.start(PortForward {
+        kind: ForwardKind::Local,
+        bind_port: lport,
+        dest_host: "127.0.0.1".into(),
+        dest_port: svc_port,
+        ..PortForward::default()
+    });
+    let r = t.start(PortForward {
+        kind: ForwardKind::Remote,
+        bind_address: "127.0.0.1".into(),
+        bind_port: rport,
+        dest_host: "127.0.0.1".into(),
+        dest_port: svc_port,
+        ..PortForward::default()
+    });
+    for _ in 0..100 {
+        let rows = t.rows();
+        if rows
+            .iter()
+            .all(|x| matches!(x.state, TunnelState::Listening(_)))
+        {
+            break;
+        }
+        if let Some(f) = rows
+            .iter()
+            .find(|x| matches!(x.state, TunnelState::Failed(_)))
+        {
+            panic!("{:?}", f.state);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for port in [lport, rport] {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let mut buf = [0u8; 4];
+        tokio::time::timeout(Duration::from_secs(5), s.read_exact(&mut buf))
+            .await
+            .expect("timeout")
+            .unwrap();
+        assert_eq!(&buf, b"pong", "through port {port}");
+    }
+    t.stop(l);
+    t.stop(r);
+    c.close().await;
+}
