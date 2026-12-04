@@ -1,0 +1,4 @@
+[remmina]
+name=reverse vnc
+protocol=VNCI
+listenport=5500

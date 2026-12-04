@@ -1,0 +1,16 @@
+# Remmina 1.2-style profile: resolution=WxH, sharefolder, ssh_* tunnel keys
+[remmina]
+name=legacy rdp
+protocol=RDP
+server=203.0.113.40
+username=jdoe
+resolution=1280x800
+sharefolder=/srv/share
+colordepth=99
+sound=off
+ssh_enabled=1
+ssh_server=bastion.example.com:2022
+ssh_username=jump
+ssh_auth=0
+ssh_password=
+password=

@@ -1,0 +1,5 @@
+[remmina]
+name=wiki
+group=Web
+protocol=WWW
+server=https://wiki.example.com/start
