@@ -58,15 +58,19 @@ impl ImportFile {
         let b = &self.bytes;
         if let Some(rest) = b.strip_prefix(b"\xff\xfe") {
             let u: Vec<u16> = rest
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
                 .collect();
             return (String::from_utf16_lossy(&u), true);
         }
         if let Some(rest) = b.strip_prefix(b"\xfe\xff") {
             let u: Vec<u16> = rest
-                .chunks_exact(2)
-                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_be_bytes(*c))
                 .collect();
             return (String::from_utf16_lossy(&u), true);
         }
