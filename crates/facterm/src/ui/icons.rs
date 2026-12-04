@@ -127,7 +127,8 @@ pub fn for_kind(kind: &SessionKind) -> char {
         SessionKind::Telnet(_) => PLUGS,
         SessionKind::Serial(_) => USB,
         SessionKind::Sim { .. } => FLASK,
-        SessionKind::Unsupported { .. } => DESKTOP,
+        SessionKind::Rdp(_) | SessionKind::Vnc(_) | SessionKind::Unsupported { .. } => DESKTOP,
+        SessionKind::Web(_) => GLOBE,
     }
 }
 

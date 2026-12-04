@@ -55,6 +55,16 @@ pub fn endpoint(p: &SessionProfile) -> String {
             s.summary()
         ),
         SessionKind::Sim { host, .. } => host.clone(),
+        SessionKind::Rdp(r) => {
+            let user = match (r.domain.is_empty(), r.username.is_empty()) {
+                (_, true) => String::new(),
+                (true, false) => format!("{}@", r.username),
+                (false, false) => format!("{}\\{}@", r.domain, r.username),
+            };
+            format!("{user}{}:{}", r.host, r.port)
+        }
+        SessionKind::Vnc(v) => format!("{}:{}", v.host, v.port),
+        SessionKind::Web(w) => w.url.clone(),
         SessionKind::Unsupported { host, port, .. } => format!("{host}:{port}"),
     }
 }
@@ -66,6 +76,9 @@ pub fn kind_label(p: &SessionProfile) -> &'static str {
         SessionKind::Telnet(_) => "TELNET · real connection",
         SessionKind::Serial(_) => "SERIAL · real connection",
         SessionKind::Sim { .. } => "SIMULATED, no network",
+        SessionKind::Rdp(_) => "RDP · remote desktop",
+        SessionKind::Vnc(_) => "VNC · remote desktop",
+        SessionKind::Web(_) => "WEB · opens in the browser",
         SessionKind::Unsupported { .. } => "not supported by facterm",
     }
 }
@@ -234,6 +247,7 @@ mod tests {
                 port: 2222,
                 ..SshProfile::default()
             }),
+            ..Default::default()
         }
     }
 

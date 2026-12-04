@@ -165,6 +165,12 @@ pub fn matches_filter(p: &SessionProfile, filter: &str) -> bool {
         SessionKind::Local { .. } => format!("{} localhost  {} local", p.name, p.folder),
         SessionKind::Ssh(s) => format!("{} {} {} {} ssh", p.name, s.host, s.username, p.folder),
         SessionKind::Telnet(t) => format!("{} {} {} telnet", p.name, t.host, p.folder),
+        SessionKind::Rdp(r) => format!(
+            "{} {} {} {} {} rdp remote desktop",
+            p.name, r.host, r.username, r.domain, p.folder
+        ),
+        SessionKind::Vnc(v) => format!("{} {} {} {} vnc", p.name, v.host, v.username, p.folder),
+        SessionKind::Web(w) => format!("{} {} {} web http", p.name, w.url, p.folder),
         SessionKind::Serial(s) => format!(
             "{} {} {} serial",
             p.name,
@@ -194,6 +200,7 @@ pub fn matches_filter(p: &SessionProfile, filter: &str) -> bool {
         }
     }
     .to_lowercase();
+    let hay = format!("{hay} {}", p.notes.to_lowercase());
     filter
         .split_whitespace()
         .all(|w| hay.contains(&w.to_lowercase()))

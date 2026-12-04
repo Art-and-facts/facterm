@@ -150,6 +150,7 @@ impl LibraryState {
                     }
                     .into(),
                 },
+                ..Default::default()
             });
         }
         let _ = self.save();
@@ -300,6 +301,7 @@ mod tests {
                 jumps: jumps.iter().map(|s| s.to_string()).collect(),
                 ..SshProfile::default()
             }),
+            ..Default::default()
         }
     }
 

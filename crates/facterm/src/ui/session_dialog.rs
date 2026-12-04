@@ -5,8 +5,9 @@ use crate::library::SecretEdit;
 use crate::theme::Tokens;
 use facterm_core::library::{Library, normalize_folder};
 use facterm_core::profile::{
-    Flow, Newline, Parity, ProxyConfig, ProxyKind, SerialProfile, SessionKind, SessionProfile,
-    SimFlavor, SshAuth, SshProfile, TagColor, TelnetProfile,
+    Flow, ForwardKind, Newline, Parity, PortForward, ProxyConfig, ProxyKind, RdpProfile,
+    SerialProfile, SessionKind, SessionProfile, SimFlavor, SshAuth, SshProfile, TagColor,
+    TelnetProfile, VncProfile, WebProfile,
 };
 use facterm_core::secrets::StoreKind;
 
@@ -17,6 +18,9 @@ pub enum FormKind {
     Serial,
     Local,
     Sim,
+    Rdp,
+    Vnc,
+    Web,
 }
 
 pub const BAUDS: [u32; 11] = [
@@ -81,6 +85,17 @@ pub struct Form {
     pub proxy_command: String,
     /// Log to file: `None` follows the global setting.
     pub log: Option<bool>,
+    /// The profile being edited: fields the form does not show are kept.
+    pub original: Option<SessionProfile>,
+    pub notes: String,
+    pub forwards: Vec<PortForward>,
+    pub agent_forwarding: bool,
+    pub compression: bool,
+    pub rdp: RdpProfile,
+    pub rdp_port: String,
+    pub vnc: VncProfile,
+    pub vnc_port: String,
+    pub url: String,
 }
 
 impl Form {
@@ -118,6 +133,16 @@ impl Form {
             proxy_password: SecretField::default(),
             proxy_command: String::new(),
             log: None,
+            original: None,
+            notes: String::new(),
+            forwards: Vec::new(),
+            agent_forwarding: false,
+            compression: false,
+            rdp: RdpProfile::default(),
+            rdp_port: "3389".into(),
+            vnc: VncProfile::default(),
+            vnc_port: "5900".into(),
+            url: String::new(),
         }
     }
 
@@ -126,6 +151,8 @@ impl Form {
         f.id = Some(p.id.clone());
         f.name = p.name.clone();
         f.color = p.color;
+        f.notes = p.notes.clone();
+        f.original = Some(p.clone());
         match &p.kind {
             SessionKind::Ssh(s) => {
                 f.kind = FormKind::Ssh;
@@ -138,6 +165,27 @@ impl Form {
                 f.keepalive = s.keepalive_secs.to_string();
                 f.legacy = s.legacy_algorithms;
                 f.set_proxy(s.proxy.as_ref());
+                f.forwards = s.forwards.clone();
+                f.agent_forwarding = s.agent_forwarding;
+                f.compression = s.compression;
+            }
+            SessionKind::Rdp(r) => {
+                f.kind = FormKind::Rdp;
+                f.host = r.host.clone();
+                f.username = r.username.clone();
+                f.rdp = r.clone();
+                f.rdp_port = r.port.to_string();
+            }
+            SessionKind::Vnc(v) => {
+                f.kind = FormKind::Vnc;
+                f.host = v.host.clone();
+                f.username = v.username.clone();
+                f.vnc = v.clone();
+                f.vnc_port = v.port.to_string();
+            }
+            SessionKind::Web(w) => {
+                f.kind = FormKind::Web;
+                f.url = w.url.clone();
             }
             SessionKind::Telnet(t) => {
                 f.kind = FormKind::Telnet;
@@ -250,6 +298,33 @@ impl Form {
             }
             self.validate_proxy()?;
         }
+        if self.kind == FormKind::Ssh {
+            for fw in &self.forwards {
+                if let Some(e) = fw.validate().first() {
+                    let _ = e;
+                    return Err("A port forward is incomplete: check its ports and destination.");
+                }
+            }
+        }
+        if matches!(self.kind, FormKind::Rdp | FormKind::Vnc) {
+            if self.host.trim().is_empty() {
+                return Err("Host is required.");
+            }
+            let port = if self.kind == FormKind::Rdp {
+                &self.rdp_port
+            } else {
+                &self.vnc_port
+            };
+            if !matches!(port.trim().parse::<u16>(), Ok(p) if p > 0) {
+                return Err("Port must be a number from 1 to 65535.");
+            }
+        }
+        if self.kind == FormKind::Web {
+            let u = self.url.trim();
+            if !(u.starts_with("http://") || u.starts_with("https://")) {
+                return Err("The address must start with http:// or https://.");
+            }
+        }
         if self.kind == FormKind::Serial {
             if !matches!(self.serial_baud.trim().parse::<u32>(), Ok(b) if b > 0) {
                 return Err("Speed must be a number of bits per second.");
@@ -268,6 +343,11 @@ impl Form {
 
     /// The profile to save. Call [`Form::validate`] first.
     pub fn to_profile(&self, id: String) -> SessionProfile {
+        let old_ssh = self
+            .original
+            .as_ref()
+            .and_then(|p| p.ssh().cloned())
+            .unwrap_or_default();
         let kind = if let Some(k) = &self.keep {
             k.clone()
         } else {
@@ -287,6 +367,27 @@ impl Form {
                     keepalive_secs: self.keepalive.trim().parse().unwrap_or(15),
                     legacy_algorithms: self.legacy,
                     proxy: self.proxy(),
+                    forwards: self.forwards.clone(),
+                    agent_forwarding: self.agent_forwarding,
+                    compression: self.compression,
+                    keepalive_count_max: old_ssh.keepalive_count_max,
+                }),
+                FormKind::Rdp => SessionKind::Rdp(RdpProfile {
+                    host: self.host.trim().to_string(),
+                    port: self.rdp_port.trim().parse().unwrap_or(3389),
+                    username: self.username.trim().to_string(),
+                    domain: self.rdp.domain.trim().to_string(),
+                    gateway: self.rdp.gateway.trim().to_string(),
+                    ..self.rdp.clone()
+                }),
+                FormKind::Vnc => SessionKind::Vnc(VncProfile {
+                    host: self.host.trim().to_string(),
+                    port: self.vnc_port.trim().parse().unwrap_or(5900),
+                    username: self.username.trim().to_string(),
+                    ..self.vnc.clone()
+                }),
+                FormKind::Web => SessionKind::Web(WebProfile {
+                    url: self.url.trim().to_string(),
                 }),
                 FormKind::Telnet => SessionKind::Telnet(TelnetProfile {
                     host: self.host.trim().to_string(),
@@ -305,12 +406,15 @@ impl Form {
                 },
             }
         };
+        let base = self.original.clone().unwrap_or_default();
         SessionProfile {
             id,
             name: self.name.trim().to_string(),
             folder: normalize_folder(&self.folder),
             color: self.color,
             kind,
+            notes: self.notes.trim().to_string(),
+            ..base
         }
     }
 }
@@ -372,6 +476,80 @@ fn secret_row(ui: &mut egui::Ui, label: &str, f: &mut SecretField, t: &Tokens) {
     });
 }
 
+/// Edits a list of SSH port forwards in place.
+pub fn forwards_editor(ui: &mut egui::Ui, list: &mut Vec<PortForward>, t: &Tokens) {
+    ui.label(
+        egui::RichText::new(
+            "Local: a port here reaches a host through the server. Remote: a port on the server reaches a host through this computer. Dynamic: a SOCKS4/5 proxy here.",
+        )
+        .color(t.text_dim)
+        .size(11.0),
+    );
+    let mut remove = None;
+    for (i, fw) in list.iter_mut().enumerate() {
+        ui.push_id(("fw", i), |ui| {
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("kind")
+                    .width(84.0)
+                    .selected_text(match fw.kind {
+                        ForwardKind::Local => "Local",
+                        ForwardKind::Remote => "Remote",
+                        ForwardKind::Dynamic => "Dynamic",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut fw.kind, ForwardKind::Local, "Local");
+                        ui.selectable_value(&mut fw.kind, ForwardKind::Remote, "Remote");
+                        ui.selectable_value(&mut fw.kind, ForwardKind::Dynamic, "Dynamic");
+                    });
+                ui.add_sized(
+                    [88.0, 22.0],
+                    egui::TextEdit::singleline(&mut fw.bind_address).hint_text("127.0.0.1"),
+                )
+                .on_hover_text("Listen address (empty: loopback only)");
+                ui.add(egui::DragValue::new(&mut fw.bind_port).range(0..=65535))
+                    .on_hover_text("Listen port");
+                if fw.kind != ForwardKind::Dynamic {
+                    ui.label("→");
+                    ui.add_sized(
+                        [110.0, 22.0],
+                        egui::TextEdit::singleline(&mut fw.dest_host).hint_text("host"),
+                    );
+                    ui.add(egui::DragValue::new(&mut fw.dest_port).range(0..=65535));
+                }
+                if crate::ui::kit::icon_button_sized(
+                    ui,
+                    crate::ui::icons::X,
+                    "Remove",
+                    false,
+                    true,
+                    22.0,
+                    t,
+                )
+                .clicked()
+                {
+                    remove = Some(i);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [200.0, 20.0],
+                    egui::TextEdit::singleline(&mut fw.label).hint_text("label (optional)"),
+                );
+                ui.checkbox(&mut fw.auto_start, "Start with the session");
+                if let Some(e) = fw.validate().first() {
+                    ui.colored_label(t.warning, e);
+                }
+            });
+        });
+    }
+    if let Some(i) = remove {
+        list.remove(i);
+    }
+    if crate::ui::kit::secondary_button(ui, "Add forward", t).clicked() {
+        list.push(PortForward::default());
+    }
+}
+
 /// Draw the dialog; returns what the user chose this frame.
 pub fn show(
     ctx: &egui::Context,
@@ -413,7 +591,10 @@ pub fn show(
                         (FormKind::Telnet, Some(ic::PLUGS), "Telnet"),
                         (FormKind::Serial, Some(ic::USB), "Serial"),
                         (FormKind::Local, Some(ic::TERMINAL), "Local shell"),
-                        (FormKind::Sim, Some(ic::FLASK), "Simulated"),
+                        (FormKind::Sim, Some(ic::FLASK), "Sim"),
+                        (FormKind::Rdp, Some(ic::DESKTOP), "RDP"),
+                        (FormKind::Vnc, Some(ic::DESKTOP), "VNC"),
+                        (FormKind::Web, Some(ic::GLOBE), "Web"),
                     ],
                     t,
                 );
@@ -432,6 +613,9 @@ pub fn show(
                     FormKind::Serial => "REAL · A serial console (USB or built-in port).",
                     FormKind::Local => "REAL · A shell on this computer.",
                     FormKind::Sim => "SIMULATED · A practice device inside facterm. Nothing is sent over the network.",
+                    FormKind::Rdp => "REAL · Remote Desktop, opened with the system's RDP client.",
+                    FormKind::Vnc => "REAL · A VNC (RFB) remote desktop, shown inside facterm.",
+                    FormKind::Web => "REAL · A web page (device admin UI), opened in your browser.",
                 })
                 .color(if form.kind == FormKind::Sim { t.warning } else { t.text_dim })
                 .size(11.0),
@@ -644,6 +828,102 @@ pub fn show(
                             );
                             ui.end_row();
                         }
+                        FormKind::Rdp | FormKind::Vnc => {
+                            let rdp = form.kind == FormKind::Rdp;
+                            ui.label("Host");
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [230.0, 24.0],
+                                    egui::TextEdit::singleline(&mut form.host)
+                                        .hint_text("10.0.0.20")
+                                        .font(egui::TextStyle::Monospace),
+                                );
+                                ui.label("Port");
+                                let port = if rdp { &mut form.rdp_port } else { &mut form.vnc_port };
+                                ui.add_sized([50.0, 24.0], egui::TextEdit::singleline(port));
+                            });
+                            ui.end_row();
+                            ui.label("Username");
+                            ui.add_sized(
+                                [320.0, 24.0],
+                                egui::TextEdit::singleline(&mut form.username)
+                                    .hint_text(if rdp { "Administrator" } else { "optional" }),
+                            );
+                            ui.end_row();
+                            if rdp {
+                                ui.label("Domain");
+                                ui.add_sized(
+                                    [320.0, 24.0],
+                                    egui::TextEdit::singleline(&mut form.rdp.domain).hint_text("optional"),
+                                );
+                                ui.end_row();
+                                ui.label("Gateway");
+                                ui.add_sized(
+                                    [320.0, 24.0],
+                                    egui::TextEdit::singleline(&mut form.rdp.gateway)
+                                        .hint_text("RD Gateway host (optional)"),
+                                );
+                                ui.end_row();
+                                ui.label("Display");
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut form.rdp.fullscreen, "Full screen");
+                                    let mut fixed = form.rdp.width.is_some();
+                                    if ui.checkbox(&mut fixed, "Fixed size").changed() {
+                                        form.rdp.width = fixed.then_some(1600);
+                                        form.rdp.height = fixed.then_some(900);
+                                    }
+                                    if let (Some(w), Some(h)) = (&mut form.rdp.width, &mut form.rdp.height) {
+                                        ui.add(egui::DragValue::new(w).range(640..=7680));
+                                        ui.label("×");
+                                        ui.add(egui::DragValue::new(h).range(480..=4320));
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("Redirect");
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut form.rdp.clipboard, "Clipboard");
+                                    ui.checkbox(&mut form.rdp.drives, "Drives");
+                                    ui.checkbox(&mut form.rdp.audio, "Audio");
+                                    ui.checkbox(&mut form.rdp.admin, "Admin session");
+                                });
+                                ui.end_row();
+                            } else {
+                                ui.label("Options");
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut form.vnc.view_only, "View only");
+                                    ui.checkbox(&mut form.vnc.shared, "Shared session");
+                                });
+                                ui.end_row();
+                                ui.label("Through SSH");
+                                let shown = form
+                                    .vnc
+                                    .ssh_tunnel
+                                    .as_deref()
+                                    .and_then(|id| lib.get(id))
+                                    .map(|p| p.name.clone())
+                                    .unwrap_or_else(|| "Direct connection".into());
+                                egui::ComboBox::from_id_salt("vnc-tunnel")
+                                    .width(230.0)
+                                    .selected_text(shown)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut form.vnc.ssh_tunnel, None, "Direct connection");
+                                        for c in jump_candidates(lib, form.id.as_deref()) {
+                                            ui.selectable_value(&mut form.vnc.ssh_tunnel, Some(c.id.clone()), &c.name);
+                                        }
+                                    });
+                                ui.end_row();
+                            }
+                        }
+                        FormKind::Web => {
+                            ui.label("Address");
+                            ui.add_sized(
+                                [320.0, 24.0],
+                                egui::TextEdit::singleline(&mut form.url)
+                                    .hint_text("https://10.0.0.1/")
+                                    .font(egui::TextStyle::Monospace),
+                            );
+                            ui.end_row();
+                        }
                         FormKind::Local => {
                             ui.label("Shell");
                             ui.add_sized(
@@ -656,6 +936,15 @@ pub fn show(
                         }
                     }
                 });
+            if matches!(form.kind, FormKind::Rdp | FormKind::Vnc) && form.keep.is_none() {
+                ui.add_space(4.0);
+                secret_row(
+                    ui,
+                    "Password (leave empty to be asked when connecting)",
+                    &mut form.password,
+                    t,
+                );
+            }
             if form.kind == FormKind::Ssh && form.keep.is_none() {
                 ui.add_space(4.0);
                 match form.auth {
@@ -764,7 +1053,16 @@ pub fn show(
                     });
                     ui.checkbox(&mut form.legacy, "Allow legacy algorithms (SHA-1, CBC)")
                         .on_hover_text("Only for old devices. Weaker security.");
+                    ui.checkbox(&mut form.agent_forwarding, "Forward the SSH agent")
+                        .on_hover_text("The server can use your agent's keys while you are connected. Only for hosts you trust.");
+                    ui.checkbox(&mut form.compression, "Compression (zlib)");
                 });
+                let title = if form.forwards.is_empty() {
+                    "Port forwarding".to_string()
+                } else {
+                    format!("Port forwarding ({})", form.forwards.len())
+                };
+                ui.collapsing(title, |ui| forwards_editor(ui, &mut form.forwards, t));
             }
             if matches!(form.kind, FormKind::Ssh | FormKind::Telnet) && form.keep.is_none() {
                 ui.collapsing("Proxy", |ui| {
@@ -814,6 +1112,12 @@ pub fn show(
                     }
                 });
             }
+            ui.collapsing("Notes", |ui| {
+                ui.add_sized(
+                    [ui.available_width(), 52.0],
+                    egui::TextEdit::multiline(&mut form.notes).hint_text("Description, rack, contract…"),
+                );
+            });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 crate::ui::kit::field_label(ui, "Log to file", 110.0);
@@ -980,6 +1284,7 @@ mod tests {
                 host: "10.20.0.1".into(),
                 username: "netops".into(),
             },
+            ..Default::default()
         };
         let mut f = Form::from_profile(&sim, false, false);
         f.name = "edge-renamed".into();
@@ -1025,6 +1330,7 @@ mod tests {
                 port: 3389,
                 username: "bob".into(),
             },
+            ..Default::default()
         };
         let mut f = Form::from_profile(&p, false, false);
         f.name = "rdp-renamed".into();

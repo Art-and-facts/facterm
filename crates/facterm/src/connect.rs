@@ -136,7 +136,11 @@ pub fn transport_for(p: &SessionProfile, d: &ConnectDeps) -> Result<Box<dyn Tran
     match &p.kind {
         SessionKind::Local { shell } => Ok(Box::new(LocalTransport::new(shell.clone()))),
         SessionKind::Unsupported { kind_name, .. } => Err(format!(
-            "This MobaXterm {kind_name} session cannot be opened by facterm."
+            "This imported {kind_name} session cannot be opened by facterm."
+        )),
+        SessionKind::Rdp(_) | SessionKind::Vnc(_) | SessionKind::Web(_) => Err(format!(
+            "{} sessions open in a remote-desktop viewer or the browser, not in a terminal.",
+            p.type_label()
         )),
         SessionKind::Sim {
             flavor,
@@ -245,6 +249,7 @@ mod tests {
                 jumps: jumps.iter().map(|s| s.to_string()).collect(),
                 ..SshProfile::default()
             }),
+            ..Default::default()
         }
     }
 
@@ -289,6 +294,7 @@ mod tests {
                     host: String::new(),
                     username: String::new(),
                 },
+                ..Default::default()
             };
             assert!(transport_for(&p, &deps(&lib, &m)).is_ok());
         }
@@ -309,10 +315,11 @@ mod tests {
                 port: 3389,
                 username: String::new(),
             },
+            ..Default::default()
         };
         assert_eq!(
             err(transport_for(&p, &deps(&lib, &m))),
-            "This MobaXterm RDP session cannot be opened by facterm."
+            "This imported RDP session cannot be opened by facterm."
         );
     }
 
@@ -355,6 +362,7 @@ mod tests {
             folder: String::new(),
             color: None,
             kind,
+            ..Default::default()
         };
         assert!(
             transport_for(

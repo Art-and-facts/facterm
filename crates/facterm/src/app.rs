@@ -1140,6 +1140,7 @@ impl FactermApp {
                 username: q.user.unwrap_or_else(local_user),
                 ..Default::default()
             }),
+            ..Default::default()
         };
         self.new_tab(profile);
     }
@@ -3603,6 +3604,9 @@ impl crate::agent::Host for FactermApp {
                             SessionKind::Telnet(_) => "telnet",
                             SessionKind::Serial(_) => "serial",
                             SessionKind::Sim { .. } => "simulated",
+                            SessionKind::Rdp(_) => "rdp",
+                            SessionKind::Vnc(_) => "vnc",
+                            SessionKind::Web(_) => "web",
                             SessionKind::Unsupported { .. } => "unsupported",
                         },
                         state: crate::ui::statusbar::status_word(&self.sessions.status(p)),

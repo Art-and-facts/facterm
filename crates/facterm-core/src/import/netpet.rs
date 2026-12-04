@@ -142,6 +142,7 @@ pub fn import(
                 .get("color")
                 .and_then(|c| serde_json::from_value::<TagColor>(c.clone()).ok()),
             kind,
+            ..Default::default()
         });
         r.added += 1;
 
@@ -208,6 +209,9 @@ fn host_of(p: &SessionProfile) -> String {
         SessionKind::Ssh(s) => s.host.clone(),
         SessionKind::Sim { host, .. } | SessionKind::Unsupported { host, .. } => host.clone(),
         SessionKind::Telnet(t) => t.host.clone(),
+        SessionKind::Rdp(r) => r.host.clone(),
+        SessionKind::Vnc(v) => v.host.clone(),
+        SessionKind::Web(w) => w.url.clone(),
         SessionKind::Local { .. } | SessionKind::Serial(_) => String::new(),
     }
 }

@@ -416,6 +416,7 @@ pub fn import(text: &str, existing: &Library) -> MobaImport {
                                 key_path: Some(gw_key).filter(|k| !k.is_empty()),
                                 ..SshProfile::default()
                             }),
+                            ..Default::default()
                         });
                     }
                 }
@@ -537,6 +538,7 @@ pub fn import(text: &str, existing: &Library) -> MobaImport {
             folder,
             color: None,
             kind,
+            ..Default::default()
         };
         // Skip what already exists (same fields, same jump target).
         let jump_key = jump.as_ref().and_then(|j| match &j.kind {
