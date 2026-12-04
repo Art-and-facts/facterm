@@ -1,7 +1,13 @@
 //! One-shot importers from other apps' data.
 
+pub mod framework;
 pub mod mobaxterm;
 pub mod netpet;
+
+pub use framework::{
+    Candidate, Confidence, Duplicate, ImportFile, Issue, MergeStrategy, Outcome, Parsed, Preview,
+    PreviewRow, Report, SecretState, Selection, SessionImporter, Severity,
+};
 
 /// What an import did, shown to the user afterwards.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
