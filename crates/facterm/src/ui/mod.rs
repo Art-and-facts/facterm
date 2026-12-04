@@ -5,6 +5,7 @@ pub mod chrome;
 pub mod dialogs;
 pub mod explorer;
 pub mod home;
+pub mod import;
 pub mod icons;
 pub mod kit;
 pub mod palette;
@@ -18,3 +19,4 @@ pub mod tabbar;
 #[cfg(test)]
 pub mod test_util;
 pub mod tftp;
+pub mod tunnels;

@@ -99,6 +99,13 @@ pub struct FactermApp {
     pending_jobs: Vec<Job>,
     /// Uploads whose remote conflicts are being checked.
     upload_checks: Arc<parking_lot::Mutex<Vec<UploadCheck>>>,
+    /// Background SSH connections (tunnels, monitoring, automation, backups).
+    headless: crate::headless::Pool,
+    /// Tool windows open now.
+    tools_open: Vec<crate::shortcuts::Tool>,
+    tunnels_ui: crate::ui::tunnels::TunnelsUi,
+    /// The authentication question shown now, with the typed answer.
+    question: Option<(crate::headless::Question, String)>,
 }
 
 /// "Which serial port?" for a session set to choose at connect time.
@@ -450,6 +457,7 @@ impl FactermApp {
             .build()
             .expect("tokio runtime");
         let sessions = SessionRuntime::new(rt.handle().clone(), cc.egui_ctx.clone());
+        let headless = crate::headless::Pool::new(rt.handle().clone(), cc.egui_ctx.clone());
         let transfers = TransferEngine::new(2, rt.handle().clone());
         let transfer_rx = transfers.subscribe();
         {
@@ -515,6 +523,10 @@ impl FactermApp {
             transfer_rows: Vec::new(),
             pending_jobs: Vec::new(),
             upload_checks: Arc::new(parking_lot::Mutex::new(Vec::new())),
+            headless,
+            tools_open: Vec::new(),
+            tunnels_ui: Default::default(),
+            question: None,
         };
         if let Some(name) = app.smoke.open.take() {
             let id = app
@@ -1094,6 +1106,13 @@ impl FactermApp {
             ShowHome => self.set_home(crate::ui::home::HomeEvent::ShowHome),
             ToggleHighlight => self.settings.highlight = !self.settings.highlight,
             ToggleTftp => self.tftp_open = !self.tftp_open,
+            OpenTool(tool) => {
+                if let Some(i) = self.tools_open.iter().position(|t| *t == tool) {
+                    self.tools_open.remove(i);
+                } else {
+                    self.tools_open.push(tool);
+                }
+            }
             OpenSettings => self.settings_open = true,
         }
     }
@@ -2669,6 +2688,173 @@ impl FactermApp {
 
     /// A dialog, the palette or a floating window is open: Home must not
     /// act on the keys meant for it.
+    fn connect_deps(&self) -> ConnectDeps<'_> {
+        ConnectDeps {
+            library: &self.library.lib,
+            secrets: self.library.secrets.as_ref(),
+            host_keys: self.known_hosts.clone(),
+            sims: &self.sims,
+        }
+    }
+
+    /// Live SSH panes: (pane, profile).
+    fn live_ssh_panes(&self) -> Vec<(PaneId, SessionProfile)> {
+        let mut out = Vec::new();
+        for w in &self.state.workspaces {
+            for tab in &w.tabs {
+                for p in tab.root.leaves() {
+                    if let Some(prof) = tab.root.profile(p)
+                        && prof.ssh().is_some()
+                        && self.sessions.status(p) == PaneStatus::Connected
+                    {
+                        out.push((p, prof.clone()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn tunnel_groups(&self) -> Vec<crate::ui::tunnels::Group> {
+        let mut groups = Vec::new();
+        for (pane, prof) in self.live_ssh_panes() {
+            if let Some(tn) = self.sessions.tunnels(pane) {
+                groups.push(crate::ui::tunnels::Group {
+                    key: format!("pane:{}/{}", pane.0, prof.id),
+                    title: prof.name.clone(),
+                    subtitle: "open tab".into(),
+                    background: None,
+                    link: None,
+                    tunnels: Some(tn),
+                });
+            }
+        }
+        for (id, name) in self.headless.sessions() {
+            let link = self.headless.link(&id);
+            let tunnels = link.as_ref().and_then(|l| l.ready()).map(|c| c.tunnels());
+            groups.push(crate::ui::tunnels::Group {
+                key: format!("bg:{id}"),
+                title: name,
+                subtitle: "background".into(),
+                background: Some(id),
+                link,
+                tunnels,
+            });
+        }
+        groups
+    }
+
+    fn active_tunnels(&self) -> usize {
+        self.tunnel_groups()
+            .iter()
+            .filter_map(|g| g.tunnels.as_ref())
+            .flat_map(|t| t.0.rows())
+            .filter(|r| r.state.is_active())
+            .count()
+    }
+
+    fn tool_windows(&mut self, ctx: &egui::Context) {
+        use crate::shortcuts::Tool;
+        let t = self.tokens;
+        for tool in self.tools_open.clone() {
+            let mut open = true;
+            match tool {
+                Tool::Tunnels => {
+                    let groups = self.tunnel_groups();
+                    let lib = self.library.lib.clone();
+                    let ssh: Vec<&SessionProfile> = {
+                        let mut v: Vec<&SessionProfile> =
+                            lib.profiles.iter().filter(|p| p.ssh().is_some()).collect();
+                        v.sort_by(|a, b| facterm_core::library::natural_cmp(&a.name, &b.name));
+                        v
+                    };
+                    let acts = crate::ui::tunnels::show(
+                        ctx,
+                        &mut open,
+                        &mut self.tunnels_ui,
+                        &groups,
+                        &ssh,
+                        &t,
+                    );
+                    for a in acts {
+                        match a {
+                            crate::ui::tunnels::Action::Connect(id) => {
+                                if let Some(p) = lib.get(&id).cloned() {
+                                    let deps = ConnectDeps {
+                                        library: &self.library.lib,
+                                        secrets: self.library.secrets.as_ref(),
+                                        host_keys: self.known_hosts.clone(),
+                                        sims: &self.sims,
+                                    };
+                                    self.headless.connect(&p, &deps);
+                                }
+                            }
+                            crate::ui::tunnels::Action::Disconnect(id) => {
+                                self.headless.disconnect(&id)
+                            }
+                            crate::ui::tunnels::Action::SaveToProfile(id, fws) => {
+                                if let Some(mut p) = self.library.lib.get(&id).cloned()
+                                    && let facterm_core::profile::SessionKind::Ssh(s) = &mut p.kind
+                                {
+                                    s.forwards = fws;
+                                    self.library.lib.upsert(p);
+                                    match self.library.save() {
+                                        Ok(()) => self.note("The forwards were saved in the session.".into()),
+                                        Err(e) => self.note(e),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ctx.request_repaint_after(std::time::Duration::from_millis(500));
+                }
+                _ => {}
+            }
+            if !open {
+                self.tools_open.retain(|x| *x != tool);
+            }
+        }
+    }
+
+    /// A password or code asked by a background connection.
+    fn question_dialog(&mut self, ctx: &egui::Context) {
+        if self.question.is_none() {
+            self.question = self.headless.take_question().map(|q| (q, String::new()));
+        }
+        let Some((q, answer)) = &mut self.question else {
+            return;
+        };
+        let t = self.tokens;
+        let mut done: Option<Option<String>> = None;
+        egui::Modal::new(egui::Id::unique("headless-question")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            crate::ui::kit::title(ui, &q.session);
+            ui.add_space(6.0);
+            ui.label(q.req.text.trim());
+            let r = ui.add(
+                egui::TextEdit::singleline(answer)
+                    .password(!q.req.echo)
+                    .desired_width(f32::INFINITY),
+            );
+            r.request_focus();
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if crate::ui::kit::primary_button(ui, "Continue", &t).clicked() || enter {
+                    done = Some(Some(std::mem::take(answer)));
+                }
+                if crate::ui::kit::secondary_button(ui, "Cancel", &t).clicked() {
+                    done = Some(None);
+                }
+            });
+        });
+        if let Some(a) = done
+            && let Some((q, _)) = self.question.take()
+        {
+            let _ = q.req.reply.send(a);
+        }
+    }
+
     fn overlay_open(&self) -> bool {
         self.modal.is_some()
             || self.dialog.is_some()
@@ -2676,6 +2862,8 @@ impl FactermApp {
             || self.palette.is_some()
             || self.settings_open
             || self.tftp_open
+            || !self.tools_open.is_empty()
+            || self.question.is_some()
             || self.import_report.is_some()
             || self.ai.settings.is_some()
             || self.ai.confirm_run.is_some()
@@ -3081,6 +3269,9 @@ impl eframe::App for FactermApp {
             tftp_open: self.tftp_open,
             ai_on: self.ai.open,
             settings_open: self.settings_open,
+            tools_open: self.tools_open.clone(),
+            tools: crate::tools::RAIL.to_vec(),
+            tunnels_active: self.active_tunnels(),
             agent: self
                 .agent
                 .as_ref()
@@ -3427,6 +3618,8 @@ impl eframe::App for FactermApp {
                 }
             }
         }
+        self.tool_windows(&ctx);
+        self.question_dialog(&ctx);
         self.dialogs(&ctx);
         self.persist(&ctx);
 

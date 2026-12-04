@@ -44,6 +44,19 @@ pub enum AppCommand {
     ToggleHighlight,
     ToggleTftp,
     OpenSettings,
+    OpenTool(Tool),
+}
+
+/// The tool windows of the left rail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tool {
+    Tunnels,
+    NetTools,
+    Monitoring,
+    Automation,
+    Backups,
+    Import,
+    Security,
 }
 
 /// Commands offered in the palette, with their labels (baseline §8 order).
@@ -77,6 +90,7 @@ pub const COMMANDS: &[(AppCommand, &str)] = &[
     (AppCommand::ToggleHighlight, "Toggle highlighting"),
     (AppCommand::ToggleTftp, "TFTP server…"),
     (AppCommand::OpenSettings, "Settings…"),
+    (AppCommand::OpenTool(Tool::Tunnels), "Tunnels (port forwarding)…"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,7 +258,7 @@ pub fn label(cmd: AppCommand, os: Os) -> String {
         MoveTabLeft => ("Cmd+Alt+Shift+[", "Ctrl+Shift+PageUp"),
         MoveTabRight => ("Cmd+Alt+Shift+]", "Ctrl+Shift+PageDown"),
         ExportOutput | QuickScan | AnalyzeDevice | ShowHome | ToggleHighlight | ToggleTftp
-        | OpenSettings => ("", ""),
+        | OpenSettings | OpenTool(_) => ("", ""),
         ToggleAi => ("Cmd+I", "Ctrl+Shift+I"),
     };
     match os {
@@ -498,6 +512,7 @@ mod tests {
                         | AppCommand::ToggleHighlight
                         | AppCommand::ToggleTftp
                         | AppCommand::OpenSettings
+                        | AppCommand::OpenTool(_)
                 ),
                 "{l}"
             );

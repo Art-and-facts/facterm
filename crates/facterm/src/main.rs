@@ -7,6 +7,7 @@ mod ai_client;
 mod app;
 mod connect;
 mod fonts;
+mod headless;
 mod icon;
 mod library;
 mod persist;
@@ -15,6 +16,7 @@ mod settings;
 mod shortcuts;
 mod smoke;
 mod theme;
+mod tools;
 mod ui;
 
 /// The app's data folder (`FACTERM_DATA_DIR` overrides it).
