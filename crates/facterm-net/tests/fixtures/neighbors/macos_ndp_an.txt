@@ -1,0 +1,4 @@
+Neighbor                                Linklayer Address  Netif Expire    1s 5s
+fe80::1%en0                             0:11:22:33:44:55     en0 23h59m58s S R
+2001:db8:1::1                           0:11:22:33:44:55     en0 4s        R R
+fe80::abcd%en0                          (incomplete)         en0 expired   I

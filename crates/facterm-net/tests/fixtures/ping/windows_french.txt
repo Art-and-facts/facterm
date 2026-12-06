@@ -1,0 +1,9 @@
+
+Envoi d'une requête 'Ping'  192.0.2.1 avec 32 octets de données :
+Réponse de 192.0.2.1 : octets=32 temps=10 ms TTL=117
+Réponse de 192.0.2.1 : octets=32 temps=11 ms TTL=117
+
+Statistiques Ping pour 192.0.2.1:
+    Paquets : envoyés = 2, reçus = 2, perdus = 0 (perte 0%),
+Durée approximative des boucles en millisecondes :
+    Minimum = 10ms, Maximum = 11ms, Moyenne = 10ms

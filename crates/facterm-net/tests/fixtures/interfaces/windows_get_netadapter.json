@@ -1,0 +1,1 @@
+[{"Name":"Ethernet","InterfaceIndex":12,"MacAddress":"00-11-22-33-44-66","Status":"Up","MtuSize":1500},{"Name":"Wi-Fi","InterfaceIndex":7,"MacAddress":"00-11-22-33-44-77","Status":"Disconnected","MtuSize":1500}]

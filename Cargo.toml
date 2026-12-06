@@ -16,6 +16,7 @@ facterm-transports = { path = "crates/facterm-transports" }
 facterm-term = { path = "crates/facterm-term" }
 facterm-tftp = { path = "crates/facterm-tftp" }
 facterm-mcp = { path = "crates/facterm-mcp" }
+facterm-net = { path = "crates/facterm-net" }
 facterm-rdesk = { path = "crates/facterm-rdesk" }
 des = "0.9"
 flate2 = "1.1"
@@ -46,6 +47,9 @@ rfd = "0.18"
 serialport = "4"
 regex = "1"
 ureq = { version = "3", features = ["platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-platform-verifier = "0.7"
+libc = "0.2"
 rmcp = { version = "3.12", features = ["server", "macros", "transport-streamable-http-server"] }
 schemars = "1"
 hyper = { version = "1", features = ["server", "http1"] }

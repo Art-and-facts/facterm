@@ -1607,6 +1607,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "facterm-net"
+version = "0.2.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "facterm-rdesk"
 version = "0.2.0"
 dependencies = [

@@ -1,0 +1,4 @@
+traceroute6 to 2001:db8::7 (2001:db8::7) from 2001:db8:1::10, 64 hops max, 20 byte packets
+ 1  2001:db8:1::1  1.204 ms
+ 2  *
+ 3  2001:db8::7  15.880 ms

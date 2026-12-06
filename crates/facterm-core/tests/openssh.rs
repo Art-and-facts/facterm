@@ -393,7 +393,7 @@ fn hostile_input_does_not_panic() {
 fn detect_and_registry() {
     let imps = all_importers();
     let ids: Vec<&str> = imps.iter().map(|i| i.id()).collect();
-    assert_eq!(ids, ["mobaxterm", "openssh"]);
+    assert_eq!(ids, ["mobaxterm", "remmina", "royalts", "openssh"]);
     let f = ImportFile::new("/h/.ssh/config", b"Host a\n HostName 192.0.2.1\n".to_vec());
     assert_eq!(OpenSshImporter.detect(&f), Confidence::Yes);
     assert_eq!(

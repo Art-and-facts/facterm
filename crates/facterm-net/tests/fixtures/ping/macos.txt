@@ -1,0 +1,8 @@
+PING 192.0.2.1 (192.0.2.1): 56 data bytes
+64 bytes from 192.0.2.1: icmp_seq=0 ttl=117 time=10.512 ms
+64 bytes from 192.0.2.1: icmp_seq=1 ttl=117 time=12.073 ms
+64 bytes from 192.0.2.1: icmp_seq=2 ttl=117 time=11.230 ms
+
+--- 192.0.2.1 ping statistics ---
+3 packets transmitted, 3 packets received, 0.0% packet loss
+round-trip min/avg/max/stddev = 10.512/11.272/12.073/0.638 ms
