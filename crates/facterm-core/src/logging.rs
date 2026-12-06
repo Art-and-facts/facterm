@@ -36,7 +36,7 @@ fn now() -> i64 {
 }
 
 /// `YYYY-MM-DD`, `HH:MM:SS` (UTC) for unix seconds.
-fn civil(secs: i64) -> (String, String) {
+pub(crate) fn civil(secs: i64) -> (String, String) {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
