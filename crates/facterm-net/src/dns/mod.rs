@@ -175,7 +175,11 @@ pub fn parse_server(s: &str) -> Result<SocketAddr> {
 
 /// Query `name` for `qtype` with default options. When `server` is `None`
 /// the system name servers are used (tried in order, at most three).
-pub async fn lookup(name: &str, qtype: RecordType, server: Option<SocketAddr>) -> Result<DnsResponse> {
+pub async fn lookup(
+    name: &str,
+    qtype: RecordType,
+    server: Option<SocketAddr>,
+) -> Result<DnsResponse> {
     lookup_with(name, qtype, server, &LookupOptions::default()).await
 }
 
@@ -334,7 +338,9 @@ async fn udp_exchange(
         loop {
             let n = sock.recv(&mut buf).await.map_err(|e| {
                 if e.kind() == std::io::ErrorKind::ConnectionRefused {
-                    NetError::Io(format!("{server}: port unreachable (no DNS server listening)"))
+                    NetError::Io(format!(
+                        "{server}: port unreachable (no DNS server listening)"
+                    ))
                 } else {
                     NetError::from(e)
                 }
@@ -478,9 +484,10 @@ pub fn parse_resolv_conf(text: &str) -> Vec<SocketAddr> {
         }
         let Some(addr) = it.next() else { continue };
         if let Some(sa) = parse_ns_addr(addr)
-            && !out.contains(&sa) {
-                out.push(sa);
-            }
+            && !out.contains(&sa)
+        {
+            out.push(sa);
+        }
     }
     out
 }
@@ -526,9 +533,10 @@ pub fn parse_windows_dns_servers(text: &str) -> Vec<SocketAddr> {
             continue;
         }
         if let Some(sa) = parse_ns_addr(t)
-            && !out.contains(&sa) {
-                out.push(sa);
-            }
+            && !out.contains(&sa)
+        {
+            out.push(sa);
+        }
     }
     out
 }

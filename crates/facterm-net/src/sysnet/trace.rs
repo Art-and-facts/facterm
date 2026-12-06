@@ -158,7 +158,9 @@ pub async fn traceroute(
 ) -> Result<TraceReport> {
     let host = validate_host(host)?;
     if !(1..=64).contains(&max_hops) {
-        return Err(NetError::InvalidInput("max hops must be between 1 and 64".into()));
+        return Err(NetError::InvalidInput(
+            "max hops must be between 1 and 64".into(),
+        ));
     }
     let (prog, args) = traceroute_args(Os::current(), &host, ipv6, max_hops);
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();

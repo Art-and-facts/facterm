@@ -5,9 +5,9 @@
 //! * Windows: PowerShell `Get-NetRoute` as JSON; `route print` raw output
 //!   as a fallback.
 
-use super::{jnum, json_items, jstr};
 #[cfg(any(unix, windows))]
 use super::run;
+use super::{jnum, json_items, jstr};
 use crate::{Report, Result};
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -53,7 +53,9 @@ impl Report for RouteTable {
                 r.destination,
                 r.gateway.as_deref().unwrap_or("-"),
                 r.interface.as_deref().unwrap_or("-"),
-                r.metric.map(|m| m.to_string()).unwrap_or_else(|| "-".into()),
+                r.metric
+                    .map(|m| m.to_string())
+                    .unwrap_or_else(|| "-".into()),
                 r.flags.as_deref().unwrap_or("")
             );
         }
@@ -136,7 +138,9 @@ pub fn parse_netstat_rn(text: &str) -> Vec<Route> {
 pub fn parse_windows_routes_json(json: &str) -> Result<Vec<Route>> {
     let mut out = Vec::new();
     for r in json_items(json)? {
-        let Some(dst) = jstr(&r, "DestinationPrefix") else { continue };
+        let Some(dst) = jstr(&r, "DestinationPrefix") else {
+            continue;
+        };
         let gw = jstr(&r, "NextHop").filter(|g| g != "0.0.0.0" && g != "::");
         out.push(Route {
             family: if dst.contains(':') { "inet6" } else { "inet" }.into(),
@@ -158,7 +162,12 @@ pub async fn routes() -> Result<RouteTable> {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 async fn platform() -> Result<RouteTable> {
     let v4 = run::capture("ip", &["-j", "route", "show"], Duration::from_secs(10)).await?;
-    let v6 = run::capture("ip", &["-j", "-6", "route", "show"], Duration::from_secs(10)).await?;
+    let v6 = run::capture(
+        "ip",
+        &["-j", "-6", "route", "show"],
+        Duration::from_secs(10),
+    )
+    .await?;
     let raw = format!("{}\n{}", v4.stdout, v6.stdout);
     match (
         parse_ip_route_json(&v4.stdout, "inet"),
@@ -222,5 +231,7 @@ async fn platform() -> Result<RouteTable> {
 
 #[cfg(not(any(unix, windows)))]
 async fn platform() -> Result<RouteTable> {
-    Err(crate::NetError::Unsupported("routes on this platform".into()))
+    Err(crate::NetError::Unsupported(
+        "routes on this platform".into(),
+    ))
 }

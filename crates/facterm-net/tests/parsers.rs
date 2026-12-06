@@ -40,7 +40,10 @@ fn ping_windows() {
     let s = parse_ping_summary(&fx("ping/windows.txt")).unwrap();
     assert_eq!((s.transmitted, s.received), (4, 3));
     assert_eq!(s.loss_percent, 25.0);
-    assert_eq!((s.min_ms, s.avg_ms, s.max_ms), (Some(10.0), Some(11.0), Some(12.0)));
+    assert_eq!(
+        (s.min_ms, s.avg_ms, s.max_ms),
+        (Some(10.0), Some(11.0), Some(12.0))
+    );
 }
 
 #[test]
@@ -99,7 +102,10 @@ fn traceroute_windows() {
 fn traceroute_command_lines() {
     let (p, a) = traceroute_args(Os::Linux, "h.example", true, 20);
     assert_eq!(p, "traceroute");
-    assert_eq!(a, ["-6", "-n", "-q", "1", "-w", "2", "-m", "20", "h.example"]);
+    assert_eq!(
+        a,
+        ["-6", "-n", "-q", "1", "-w", "2", "-m", "20", "h.example"]
+    );
     assert_eq!(traceroute_args(Os::MacOs, "h", true, 5).0, "traceroute6");
     let (p, a) = traceroute_args(Os::Windows, "h", false, 30);
     assert_eq!(p, "tracert");
@@ -110,7 +116,21 @@ fn traceroute_command_lines() {
 fn mtu_command_lines() {
     let (p, a) = mtu_ping_args(Os::Linux, "192.0.2.1", 1472, false).unwrap();
     assert_eq!(p, "ping");
-    assert_eq!(a, ["-M", "do", "-s", "1472", "-c", "1", "-W", "1", "-n", "192.0.2.1"]);
+    assert_eq!(
+        a,
+        [
+            "-M",
+            "do",
+            "-s",
+            "1472",
+            "-c",
+            "1",
+            "-W",
+            "1",
+            "-n",
+            "192.0.2.1"
+        ]
+    );
     let (_, a) = mtu_ping_args(Os::Linux, "2001:db8::1", 1452, true).unwrap();
     assert_eq!(a[0], "-6");
     let (p, a) = mtu_ping_args(Os::MacOs, "192.0.2.1", 1000, false).unwrap();
@@ -119,7 +139,20 @@ fn mtu_command_lines() {
     let (p, _) = mtu_ping_args(Os::MacOs, "2001:db8::1", 1000, true).unwrap();
     assert_eq!(p, "ping6");
     let (_, a) = mtu_ping_args(Os::Windows, "192.0.2.1", 1000, false).unwrap();
-    assert_eq!(a, ["-f", "-l", "1000", "-n", "1", "-w", "1000", "-4", "192.0.2.1"]);
+    assert_eq!(
+        a,
+        [
+            "-f",
+            "-l",
+            "1000",
+            "-n",
+            "1",
+            "-w",
+            "1000",
+            "-4",
+            "192.0.2.1"
+        ]
+    );
     assert!(mtu_ping_args(Os::Windows, "2001:db8::1", 1000, true).is_err());
 }
 
@@ -257,7 +290,11 @@ fn host_validation_blocks_injection() {
 async fn local_interfaces_have_loopback() {
     // Works without network: every Unix/Windows machine has a loopback.
     let l = interfaces().await.unwrap();
-    assert!(l.interfaces.iter().any(|i| i.loopback || i.ipv4.iter().any(|a| a.address.is_loopback())));
+    assert!(
+        l.interfaces
+            .iter()
+            .any(|i| i.loopback || i.ipv4.iter().any(|a| a.address.is_loopback()))
+    );
     assert!(!l.to_text().is_empty());
 }
 

@@ -15,29 +15,26 @@ pub fn fixture(path: &str) -> String {
 }
 
 pub fn ca_der() -> Vec<u8> {
-    facterm_net::x509::pem_certificates(&fixture("tls/ca_cert.pem"))
-        .remove(0)
+    facterm_net::x509::pem_certificates(&fixture("tls/ca_cert.pem")).remove(0)
 }
 
 /// Server config for `cert` (+ optional extra chain PEM) and `key`.
 pub fn server_config(cert: &str, chain: Option<&str>, key: &str) -> Arc<ServerConfig> {
-    let mut certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(fixture(cert).as_bytes())
-        .map(|c| c.unwrap())
-        .collect();
+    let mut certs: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_slice_iter(fixture(cert).as_bytes())
+            .map(|c| c.unwrap())
+            .collect();
     if let Some(ch) = chain {
-        certs.extend(
-            CertificateDer::pem_slice_iter(fixture(ch).as_bytes()).map(|c| c.unwrap()),
-        );
+        certs.extend(CertificateDer::pem_slice_iter(fixture(ch).as_bytes()).map(|c| c.unwrap()));
     }
     let key = PrivateKeyDer::from_pem_slice(fixture(key).as_bytes()).unwrap();
-    let mut cfg = ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(certs, key)
-    .unwrap();
+    let mut cfg =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     Arc::new(cfg)
 }
@@ -57,7 +54,9 @@ pub fn tls_server(
     let addr = l.local_addr().unwrap();
     std::thread::spawn(move || {
         for _ in 0..max_conns {
-            let Ok((mut sock, _)) = l.accept() else { return };
+            let Ok((mut sock, _)) = l.accept() else {
+                return;
+            };
             let cfg = cfg.clone();
             std::thread::spawn(move || {
                 sock.set_read_timeout(Some(Duration::from_secs(10))).ok();

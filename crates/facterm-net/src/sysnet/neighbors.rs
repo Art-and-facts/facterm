@@ -5,9 +5,9 @@
 //! * Windows: PowerShell `Get-NetNeighbor` as JSON (multicast/broadcast
 //!   entries dropped); `arp -a` as a fallback (IPv4 only).
 
-use super::{json_items, jstr, normalize_mac};
 #[cfg(any(unix, windows))]
 use super::run;
+use super::{json_items, jstr, normalize_mac};
 use crate::{Report, Result};
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -181,7 +181,9 @@ fn is_multicast_or_broadcast(ip: &str) -> bool {
 pub fn parse_windows_neighbors_json(json: &str) -> Result<Vec<Neighbor>> {
     let mut out = Vec::new();
     for n in json_items(json)? {
-        let Some(ip) = jstr(&n, "IPAddress") else { continue };
+        let Some(ip) = jstr(&n, "IPAddress") else {
+            continue;
+        };
         let ip = strip_zone(&ip);
         let mac = jstr(&n, "LinkLayerAddress").and_then(|m| normalize_mac(&m));
         if is_multicast_or_broadcast(&ip) || mac.as_deref() == Some(BROADCAST_MAC) {
@@ -293,5 +295,7 @@ async fn platform() -> Result<NeighborTable> {
 
 #[cfg(not(any(unix, windows)))]
 async fn platform() -> Result<NeighborTable> {
-    Err(crate::NetError::Unsupported("neighbours on this platform".into()))
+    Err(crate::NetError::Unsupported(
+        "neighbours on this platform".into(),
+    ))
 }

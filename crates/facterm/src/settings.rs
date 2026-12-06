@@ -39,6 +39,10 @@ pub struct Settings {
     pub agent: AgentPrefs,
     /// Unknown SSH host keys: ask (default), trust on first use, or refuse.
     pub host_key_policy: facterm_core::known_hosts::HostKeyPolicy,
+    /// App lock password hash (`None`: no lock).
+    pub lock_hash: Option<String>,
+    /// Lock after this many idle minutes (0 = only by hand).
+    pub lock_after_mins: u32,
 }
 
 /// The MCP agent connector.
@@ -185,6 +189,8 @@ impl Default for Settings {
             highlight_rules: Vec::new(),
             agent: AgentPrefs::default(),
             host_key_policy: Default::default(),
+            lock_hash: None,
+            lock_after_mins: 0,
         }
     }
 }

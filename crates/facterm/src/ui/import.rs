@@ -12,6 +12,8 @@ use facterm_core::import::framework::{
 };
 use facterm_core::library::Library;
 
+/// One instance lives in the app, so the size gap between steps is harmless.
+#[allow(clippy::large_enum_variant)]
 pub enum Step {
     Choose,
     Preview {
@@ -184,22 +186,15 @@ pub fn show(
                                 {
                                     chosen = Some((i, PickHow::File));
                                 }
-                                match imp.id() {
-                                    "remmina" => {
-                                        if kit::secondary_button_icon(ui, icons::FOLDER_SIMPLE, "Profile folder…", t)
-                                            .clicked()
-                                        {
-                                            chosen = Some((i, PickHow::Folder));
-                                        }
-                                    }
-                                    "openssh" => {
-                                        if kit::secondary_button_icon(ui, icons::KEY, "~/.ssh/config", t)
-                                            .clicked()
-                                        {
-                                            chosen = Some((i, PickHow::Default));
-                                        }
-                                    }
-                                    _ => {}
+                                if imp.id() == "remmina"
+                                    && kit::secondary_button_icon(ui, icons::FOLDER_SIMPLE, "Profile folder…", t).clicked()
+                                {
+                                    chosen = Some((i, PickHow::Folder));
+                                }
+                                if imp.id() == "openssh"
+                                    && kit::secondary_button_icon(ui, icons::KEY, "~/.ssh/config", t).clicked()
+                                {
+                                    chosen = Some((i, PickHow::Default));
                                 }
                             });
                         }

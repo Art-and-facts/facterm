@@ -88,7 +88,10 @@ fn classify_v4(ip: Ipv4Addr) -> AddressClass {
         AddressClass::Loopback
     } else if ip.is_broadcast() {
         AddressClass::Broadcast
-    } else if o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168) {
+    } else if o[0] == 10
+        || (o[0] == 172 && (16..=31).contains(&o[1]))
+        || (o[0] == 192 && o[1] == 168)
+    {
         AddressClass::Private
     } else if o[0] == 100 && (64..=127).contains(&o[1]) {
         AddressClass::Cgnat
@@ -207,15 +210,18 @@ pub fn subnet(input: &str) -> Result<SubnetInfo> {
             if let Ok(n) = p.parse::<u8>() {
                 n
             } else if let (true, Ok(m)) = (address.is_ipv4(), p.parse::<Ipv4Addr>()) {
-                netmask_to_prefix(m)
-                    .ok_or_else(|| NetError::InvalidInput(format!("{p} is not a contiguous netmask")))?
+                netmask_to_prefix(m).ok_or_else(|| {
+                    NetError::InvalidInput(format!("{p} is not a contiguous netmask"))
+                })?
             } else {
                 return Err(NetError::InvalidInput(format!("bad prefix {p:?}")));
             }
         }
     };
     if prefix > max {
-        return Err(NetError::InvalidInput(format!("prefix /{prefix} is larger than /{max}")));
+        return Err(NetError::InvalidInput(format!(
+            "prefix /{prefix} is larger than /{max}"
+        )));
     }
     Ok(match address {
         IpAddr::V4(a) => {
@@ -359,9 +365,15 @@ mod tests {
 
     #[test]
     fn netmask() {
-        assert_eq!(netmask_to_prefix("255.255.255.0".parse().unwrap()), Some(24));
+        assert_eq!(
+            netmask_to_prefix("255.255.255.0".parse().unwrap()),
+            Some(24)
+        );
         assert_eq!(netmask_to_prefix("0.0.0.0".parse().unwrap()), Some(0));
-        assert_eq!(netmask_to_prefix("255.255.255.255".parse().unwrap()), Some(32));
+        assert_eq!(
+            netmask_to_prefix("255.255.255.255".parse().unwrap()),
+            Some(32)
+        );
         assert_eq!(netmask_to_prefix("255.0.255.0".parse().unwrap()), None);
     }
 }

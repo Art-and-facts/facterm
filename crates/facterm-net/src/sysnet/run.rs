@@ -51,7 +51,9 @@ fn spawn_err(program: &str, e: std::io::Error) -> NetError {
 
 /// Run and capture stdout/stderr.
 pub async fn capture(program: &str, args: &[&str], limit: Duration) -> Result<CmdOutput> {
-    let child = command(program, args).spawn().map_err(|e| spawn_err(program, e))?;
+    let child = command(program, args)
+        .spawn()
+        .map_err(|e| spawn_err(program, e))?;
     with_timeout(limit, &format!("`{program}`"), async move {
         let out = child.wait_with_output().await?;
         Ok(CmdOutput {
@@ -71,7 +73,9 @@ pub async fn stream(
     limit: Duration,
     tx: Option<mpsc::Sender<String>>,
 ) -> Result<CmdOutput> {
-    let mut child = command(program, args).spawn().map_err(|e| spawn_err(program, e))?;
+    let mut child = command(program, args)
+        .spawn()
+        .map_err(|e| spawn_err(program, e))?;
     let stdout = child
         .stdout
         .take()
@@ -90,7 +94,9 @@ pub async fn stream(
             let mut lines = BufReader::new(stdout).split(b'\n');
             let mut all = String::new();
             while let Ok(Some(raw)) = lines.next_segment().await {
-                let l = String::from_utf8_lossy(&raw).trim_end_matches('\r').to_string();
+                let l = String::from_utf8_lossy(&raw)
+                    .trim_end_matches('\r')
+                    .to_string();
                 if let Some(tx) = &tx {
                     let _ = tx.send(l.clone()).await;
                 }

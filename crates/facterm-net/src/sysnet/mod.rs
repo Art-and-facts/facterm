@@ -143,8 +143,14 @@ mod tests {
 
     #[test]
     fn macs() {
-        assert_eq!(normalize_mac("0:1b:2:a:b:c").as_deref(), Some("00:1b:02:0a:0b:0c"));
-        assert_eq!(normalize_mac("AA-BB-CC-DD-EE-FF").as_deref(), Some("aa:bb:cc:dd:ee:ff"));
+        assert_eq!(
+            normalize_mac("0:1b:2:a:b:c").as_deref(),
+            Some("00:1b:02:0a:0b:0c")
+        );
+        assert_eq!(
+            normalize_mac("AA-BB-CC-DD-EE-FF").as_deref(),
+            Some("aa:bb:cc:dd:ee:ff")
+        );
         assert_eq!(normalize_mac("00:00:00:00:00:00"), None);
         assert_eq!(normalize_mac("(incomplete)"), None);
         assert_eq!(normalize_mac("1:2:3"), None);

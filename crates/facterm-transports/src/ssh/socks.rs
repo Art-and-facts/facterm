@@ -144,6 +144,8 @@ mod tests {
     async fn run(input: &[u8]) -> (Result<Request, String>, Vec<u8>) {
         let (mut a, mut b) = tokio::io::duplex(1024);
         b.write_all(input).await.unwrap();
+        // End of input: a truncated request must fail, not wait.
+        b.shutdown().await.unwrap();
         let r = accept(&mut a).await;
         drop(a);
         let mut out = Vec::new();

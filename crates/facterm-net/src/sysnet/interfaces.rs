@@ -80,7 +80,11 @@ impl Report for InterfaceList {
                 let _ = writeln!(
                     s,
                     "    {} {}/{}",
-                    if a.address.is_ipv4() { "inet " } else { "inet6" },
+                    if a.address.is_ipv4() {
+                        "inet "
+                    } else {
+                        "inet6"
+                    },
                     a.address,
                     a.prefix
                 );
@@ -92,7 +96,9 @@ impl Report for InterfaceList {
 
 /// List the interfaces of this machine.
 pub async fn interfaces() -> Result<InterfaceList> {
-    platform().await.map(|interfaces| InterfaceList { interfaces })
+    platform()
+        .await
+        .map(|interfaces| InterfaceList { interfaces })
 }
 
 #[cfg(unix)]
@@ -121,10 +127,15 @@ async fn platform() -> Result<Vec<Interface>> {
 }
 
 /// Merge the PowerShell `Get-NetAdapter` and `Get-NetIPAddress` JSON.
-pub fn parse_windows_interfaces(adapters_json: &str, addresses_json: &str) -> Result<Vec<Interface>> {
+pub fn parse_windows_interfaces(
+    adapters_json: &str,
+    addresses_json: &str,
+) -> Result<Vec<Interface>> {
     let mut out: Vec<(Option<u32>, Interface)> = Vec::new();
     for a in json_items(adapters_json)? {
-        let Some(name) = jstr(&a, "Name") else { continue };
+        let Some(name) = jstr(&a, "Name") else {
+            continue;
+        };
         let mut i = Interface::new(&name);
         i.mac = jstr(&a, "MacAddress").and_then(|m| normalize_mac(&m));
         i.up = jstr(&a, "Status")
@@ -134,10 +145,16 @@ pub fn parse_windows_interfaces(adapters_json: &str, addresses_json: &str) -> Re
         out.push((jnum(&a, "InterfaceIndex"), i));
     }
     for a in json_items(addresses_json)? {
-        let Some(ip_s) = jstr(&a, "IPAddress") else { continue };
+        let Some(ip_s) = jstr(&a, "IPAddress") else {
+            continue;
+        };
         let ip_s = ip_s.split('%').next().unwrap_or("");
-        let Ok(ip) = ip_s.parse::<IpAddr>() else { continue };
-        let prefix = jnum(&a, "PrefixLength").and_then(|p| u8::try_from(p).ok()).unwrap_or(0);
+        let Ok(ip) = ip_s.parse::<IpAddr>() else {
+            continue;
+        };
+        let prefix = jnum(&a, "PrefixLength")
+            .and_then(|p| u8::try_from(p).ok())
+            .unwrap_or(0);
         let idx = jnum(&a, "InterfaceIndex");
         let alias = jstr(&a, "InterfaceAlias").unwrap_or_else(|| format!("if{}", idx.unwrap_or(0)));
         let pos = out
@@ -151,10 +168,16 @@ pub fn parse_windows_interfaces(adapters_json: &str, addresses_json: &str) -> Re
                 i.up = true;
                 i.loopback = ip.is_loopback();
                 out.push((idx, i));
-                &mut out.last_mut().ok_or_else(|| NetError::Protocol("internal".into()))?.1
+                &mut out
+                    .last_mut()
+                    .ok_or_else(|| NetError::Protocol("internal".into()))?
+                    .1
             }
         };
-        entry.add(IfAddr { address: ip, prefix });
+        entry.add(IfAddr {
+            address: ip,
+            prefix,
+        });
     }
     Ok(out.into_iter().map(|(_, i)| i).collect())
 }
@@ -258,7 +281,10 @@ mod unix {
                 let sll = &*(ifa.ifa_addr as *const libc::sockaddr_ll);
                 let n = usize::from(sll.sll_halen).min(sll.sll_addr.len());
                 if n == 6 {
-                    let m: Vec<String> = sll.sll_addr[..6].iter().map(|b| format!("{b:02x}")).collect();
+                    let m: Vec<String> = sll.sll_addr[..6]
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect();
                     entry.mac = super::normalize_mac(&m.join(":"));
                 }
             }

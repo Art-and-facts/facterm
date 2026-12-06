@@ -173,7 +173,9 @@ pub async fn ping(
 ) -> Result<PingReport> {
     let host = validate_host(host)?;
     if !(1..=100).contains(&count) {
-        return Err(NetError::InvalidInput("count must be between 1 and 100".into()));
+        return Err(NetError::InvalidInput(
+            "count must be between 1 and 100".into(),
+        ));
     }
     let (prog, args) = ping_args(Os::current(), &host, count, ipv6);
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();

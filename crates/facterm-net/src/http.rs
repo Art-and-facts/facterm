@@ -120,7 +120,11 @@ pub fn parse_url(s: &str) -> Result<Url> {
     let https = match scheme.as_str() {
         "https" => true,
         "http" => false,
-        other => return Err(NetError::InvalidInput(format!("unsupported scheme {other:?}"))),
+        other => {
+            return Err(NetError::InvalidInput(format!(
+                "unsupported scheme {other:?}"
+            )));
+        }
     };
     let rest = rest.split('#').next().unwrap_or("");
     let (authority, path) = match rest.find(['/', '?']) {
@@ -133,10 +137,14 @@ pub fn parse_url(s: &str) -> Result<Url> {
         path.to_string()
     };
     if authority.contains('@') {
-        return Err(NetError::InvalidInput("credentials in URLs are not supported".into()));
+        return Err(NetError::InvalidInput(
+            "credentials in URLs are not supported".into(),
+        ));
     }
     if path.bytes().any(|b| b <= b' ' || b == 0x7F) {
-        return Err(NetError::InvalidInput("URL path contains spaces or control characters".into()));
+        return Err(NetError::InvalidInput(
+            "URL path contains spaces or control characters".into(),
+        ));
     }
     let default = if https { 443 } else { 80 };
     let (host, port) = if let Some(r) = authority.strip_prefix('[') {
@@ -144,7 +152,9 @@ pub fn parse_url(s: &str) -> Result<Url> {
             .split_once(']')
             .ok_or_else(|| NetError::InvalidInput("unterminated IPv6 literal".into()))?;
         let port = match after.strip_prefix(':') {
-            Some(p) => p.parse().map_err(|_| NetError::InvalidInput(format!("bad port {p:?}")))?,
+            Some(p) => p
+                .parse()
+                .map_err(|_| NetError::InvalidInput(format!("bad port {p:?}")))?,
             None if after.is_empty() => default,
             None => return Err(NetError::InvalidInput("garbage after IPv6 literal".into())),
         };
@@ -153,7 +163,8 @@ pub fn parse_url(s: &str) -> Result<Url> {
         match authority.rsplit_once(':') {
             Some((h, p)) => (
                 h.to_string(),
-                p.parse().map_err(|_| NetError::InvalidInput(format!("bad port {p:?}")))?,
+                p.parse()
+                    .map_err(|_| NetError::InvalidInput(format!("bad port {p:?}")))?,
             ),
             None => (authority.to_string(), default),
         }
@@ -177,7 +188,10 @@ pub fn resolve_location(base: &Url, loc: &str) -> Result<Url> {
         return parse_url(loc);
     }
     if let Some(r) = loc.strip_prefix("//") {
-        return parse_url(&format!("{}://{r}", if base.https { "https" } else { "http" }));
+        return parse_url(&format!(
+            "{}://{r}",
+            if base.https { "https" } else { "http" }
+        ));
     }
     let mut u = base.clone();
     let loc = loc.split('#').next().unwrap_or("");
@@ -280,7 +294,9 @@ impl Report for HttpReport {
                 "    dns {:.1} ms, connect {:.1} ms{}, first byte {:.1} ms, total {:.1} ms",
                 t.dns_ms,
                 t.connect_ms,
-                t.tls_ms.map(|x| format!(", tls {x:.1} ms")).unwrap_or_default(),
+                t.tls_ms
+                    .map(|x| format!(", tls {x:.1} ms"))
+                    .unwrap_or_default(),
                 t.ttfb_ms,
                 t.total_ms
             );
@@ -299,11 +315,7 @@ impl Report for HttpReport {
                 h.body_bytes,
                 if h.body_truncated { " (truncated)" } else { "" }
             );
-            let _ = writeln!(
-                s,
-                "    HSTS: {}",
-                h.hsts.as_deref().unwrap_or("(none)")
-            );
+            let _ = writeln!(s, "    HSTS: {}", h.hsts.as_deref().unwrap_or("(none)"));
             for (k, v) in &h.headers {
                 let _ = writeln!(s, "    {k}: {v}");
             }
@@ -364,7 +376,9 @@ impl Buffered {
                 return Err(NetError::Protocol("response header too large".into()));
             }
             if self.more().await? == 0 {
-                return Err(NetError::Protocol("connection closed before the response header".into()));
+                return Err(NetError::Protocol(
+                    "connection closed before the response header".into(),
+                ));
             }
         }
     }
@@ -379,7 +393,9 @@ impl Buffered {
                 return Err(NetError::Protocol("chunk header too long".into()));
             }
             if self.more().await? == 0 {
-                return Err(NetError::Protocol("connection closed inside chunked body".into()));
+                return Err(NetError::Protocol(
+                    "connection closed inside chunked body".into(),
+                ));
             }
         }
     }
@@ -420,7 +436,9 @@ pub fn parse_response_head(raw: &[u8]) -> Result<ResponseHead> {
     let mut parts = status_line.splitn(3, ' ');
     let version = parts.next().unwrap_or("").to_string();
     if !version.starts_with("HTTP/") {
-        return Err(NetError::Protocol(format!("not an HTTP response: {status_line:?}")));
+        return Err(NetError::Protocol(format!(
+            "not an HTTP response: {status_line:?}"
+        )));
     }
     let status: u16 = parts
         .next()
@@ -575,7 +593,9 @@ async fn one_hop(url: &Url, opts: &HttpOptions) -> Result<HttpHop> {
                 }
                 b.line().await?;
             }
-        } else if let Some(len) = get(&head.headers, "content-length").and_then(|v| v.parse::<u64>().ok()) {
+        } else if let Some(len) =
+            get(&head.headers, "content-length").and_then(|v| v.parse::<u64>().ok())
+        {
             let want = len.min(cap);
             body = b.skip(want).await?;
             truncated = len > cap;
@@ -623,7 +643,12 @@ pub async fn probe(url: &str, opts: &HttpOptions) -> Result<HttpReport> {
         error: None,
     };
     loop {
-        let hop = with_timeout(opts.timeout, &format!("HTTP {current}"), one_hop(&current, opts)).await;
+        let hop = with_timeout(
+            opts.timeout,
+            &format!("HTTP {current}"),
+            one_hop(&current, opts),
+        )
+        .await;
         match hop {
             Err(e) => {
                 report.error = Some(format!("{current}: {e}"));
@@ -708,11 +733,15 @@ mod tests {
             "https://a.example/dir/page?y=2"
         );
         assert_eq!(
-            resolve_location(&base, "//b.example/z").unwrap().to_string(),
+            resolve_location(&base, "//b.example/z")
+                .unwrap()
+                .to_string(),
             "https://b.example/z"
         );
         assert_eq!(
-            resolve_location(&base, "http://c.example:81").unwrap().to_string(),
+            resolve_location(&base, "http://c.example:81")
+                .unwrap()
+                .to_string(),
             "http://c.example:81/"
         );
     }

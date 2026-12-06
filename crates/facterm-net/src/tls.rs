@@ -17,7 +17,9 @@ use crate::{NetError, Report, Result};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use rustls::{
+    CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
+};
 use serde::Serialize;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
@@ -150,12 +152,7 @@ impl Report for TlsReport {
             self.alpn.as_deref().unwrap_or("(none)")
         );
         let v = &self.verification;
-        let _ = writeln!(
-            s,
-            "Verification: {} ({})",
-            v.verdict.label(),
-            v.verifier
-        );
+        let _ = writeln!(s, "Verification: {} ({})", v.verdict.label(), v.verifier);
         if let Some(e) = &v.error {
             let _ = writeln!(s, "  verifier says: {e}");
         }
@@ -397,7 +394,9 @@ async fn read_line(s: &mut TcpStream) -> Result<String> {
     loop {
         let n = s.read(&mut b).await?;
         if n == 0 {
-            return Err(NetError::Protocol("connection closed during STARTTLS".into()));
+            return Err(NetError::Protocol(
+                "connection closed during STARTTLS".into(),
+            ));
         }
         if b[0] == b'\n' {
             break;
@@ -436,23 +435,34 @@ async fn starttls(s: &mut TcpStream, proto: StartTls) -> Result<()> {
         StartTls::Smtp => {
             let (code, l) = smtp_reply(s).await?;
             if code != 220 {
-                return Err(NetError::Protocol(format!("SMTP greeting: {}", l.join(" | "))));
+                return Err(NetError::Protocol(format!(
+                    "SMTP greeting: {}",
+                    l.join(" | ")
+                )));
             }
             s.write_all(b"EHLO facterm.invalid\r\n").await?;
             let (code, l) = smtp_reply(s).await?;
             if code != 250 {
-                return Err(NetError::Protocol(format!("EHLO refused: {}", l.join(" | "))));
+                return Err(NetError::Protocol(format!(
+                    "EHLO refused: {}",
+                    l.join(" | ")
+                )));
             }
-            if !l
-                .iter()
-                .any(|x| x.get(4..).unwrap_or("").to_ascii_uppercase().starts_with("STARTTLS"))
-            {
+            if !l.iter().any(|x| {
+                x.get(4..)
+                    .unwrap_or("")
+                    .to_ascii_uppercase()
+                    .starts_with("STARTTLS")
+            }) {
                 return Err(NetError::Protocol("server does not offer STARTTLS".into()));
             }
             s.write_all(b"STARTTLS\r\n").await?;
             let (code, l) = smtp_reply(s).await?;
             if code != 220 {
-                return Err(NetError::Protocol(format!("STARTTLS refused: {}", l.join(" | "))));
+                return Err(NetError::Protocol(format!(
+                    "STARTTLS refused: {}",
+                    l.join(" | ")
+                )));
             }
         }
         StartTls::Imap => {

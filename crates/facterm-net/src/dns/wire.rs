@@ -285,8 +285,12 @@ pub fn encode_name(name: &str, out: &mut Vec<u8>) -> Result<()> {
                     "label longer than 63 bytes in {name:?}"
                 )));
             }
-            if b.iter().any(|c| c.is_ascii_whitespace() || c.is_ascii_control()) {
-                return Err(NetError::InvalidInput(format!("invalid character in {name:?}")));
+            if b.iter()
+                .any(|c| c.is_ascii_whitespace() || c.is_ascii_control())
+            {
+                return Err(NetError::InvalidInput(format!(
+                    "invalid character in {name:?}"
+                )));
             }
             out.push(b.len() as u8);
             out.extend_from_slice(b);
@@ -300,7 +304,12 @@ pub fn encode_name(name: &str, out: &mut Vec<u8>) -> Result<()> {
 }
 
 /// Build a standard query with one question and an EDNS(0) OPT record.
-pub fn build_query(id: u16, name: &str, qtype: RecordType, recursion_desired: bool) -> Result<Vec<u8>> {
+pub fn build_query(
+    id: u16,
+    name: &str,
+    qtype: RecordType,
+    recursion_desired: bool,
+) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(64);
     out.extend_from_slice(&id.to_be_bytes());
     let flags: u16 = if recursion_desired { 0x0100 } else { 0 };
@@ -346,7 +355,10 @@ impl<'a> Reader<'a> {
     }
     fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
         let end = self.pos.checked_add(n).ok_or_else(|| truncated("length"))?;
-        let s = self.buf.get(self.pos..end).ok_or_else(|| truncated("data"))?;
+        let s = self
+            .buf
+            .get(self.pos..end)
+            .ok_or_else(|| truncated("data"))?;
         self.pos = end;
         Ok(s)
     }
@@ -394,7 +406,9 @@ impl<'a> Reader<'a> {
                     }
                     pointers += 1;
                     if pointers > MAX_POINTERS {
-                        return Err(NetError::Protocol("too many DNS compression pointers".into()));
+                        return Err(NetError::Protocol(
+                            "too many DNS compression pointers".into(),
+                        ));
                     }
                     if !jumped {
                         self.pos = pos + 2;
@@ -613,10 +627,7 @@ mod tests {
         assert_eq!(&q[2..4], &[0x01, 0x00]);
         assert_eq!(&q[4..6], &[0, 1]);
         assert_eq!(&q[10..12], &[0, 1]);
-        assert_eq!(
-            &q[12..29],
-            b"\x03www\x07Example\x03com\x00".as_slice()
-        );
+        assert_eq!(&q[12..29], b"\x03www\x07Example\x03com\x00".as_slice());
         assert_eq!(&q[29..33], &[0, 28, 0, 1]);
         // OPT record
         assert_eq!(&q[33..], &[0, 0, 41, 0x04, 0xD0, 0, 0, 0, 0, 0, 0]);
@@ -646,14 +657,33 @@ mod tests {
         let mut m = header(7, 0x8180, 1, 3, 0, 0);
         m.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01"); // q at 12
         // answer 1: name = ptr to 12
-        m.extend_from_slice(&[0xC0, 12, 0, 1, 0, 1, 0, 0, 0x0E, 0x10, 0, 4, 93, 184, 216, 34]);
+        m.extend_from_slice(&[
+            0xC0, 12, 0, 1, 0, 1, 0, 0, 0x0E, 0x10, 0, 4, 93, 184, 216, 34,
+        ]);
         // answer 2: CNAME www.<ptr 12> -> target "cdn" + ptr to 12
         let www_off = m.len();
         m.extend_from_slice(b"\x03www\xC0\x0C");
         m.extend_from_slice(&[0, 5, 0, 1, 0, 0, 0, 60, 0, 6]);
         m.extend_from_slice(b"\x03cdn\xC0\x0C");
         // answer 3: MX at ptr to www (pointer to a name which itself has a pointer)
-        m.extend_from_slice(&[0xC0, www_off as u8, 0, 15, 0, 1, 0, 0, 0, 60, 0, 4, 0, 10, 0xC0, 12]);
+        m.extend_from_slice(&[
+            0xC0,
+            www_off as u8,
+            0,
+            15,
+            0,
+            1,
+            0,
+            0,
+            0,
+            60,
+            0,
+            4,
+            0,
+            10,
+            0xC0,
+            12,
+        ]);
         let msg = parse_message(&m).unwrap();
         assert!(msg.response);
         assert!(msg.recursion_available);
@@ -708,7 +738,9 @@ mod tests {
     fn truncated_packets_rejected() {
         let mut m = header(7, 0x8180, 1, 1, 0, 0);
         m.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01");
-        m.extend_from_slice(&[0xC0, 12, 0, 1, 0, 1, 0, 0, 0x0E, 0x10, 0, 4, 93, 184, 216, 34]);
+        m.extend_from_slice(&[
+            0xC0, 12, 0, 1, 0, 1, 0, 0, 0x0E, 0x10, 0, 4, 93, 184, 216, 34,
+        ]);
         assert!(parse_message(&m).is_ok());
         for cut in 0..m.len() {
             assert!(parse_message(&m[..cut]).is_err(), "cut at {cut} accepted");
@@ -768,7 +800,10 @@ mod tests {
     #[test]
     fn record_type_parsing() {
         assert_eq!("aaaa".parse::<RecordType>().unwrap(), RecordType::Aaaa);
-        assert_eq!("TYPE65".parse::<RecordType>().unwrap(), RecordType::Other(65));
+        assert_eq!(
+            "TYPE65".parse::<RecordType>().unwrap(),
+            RecordType::Other(65)
+        );
         assert!("BOGUS".parse::<RecordType>().is_err());
         for t in RecordType::QUERYABLE {
             assert_eq!(t.to_string().parse::<RecordType>().unwrap(), t);

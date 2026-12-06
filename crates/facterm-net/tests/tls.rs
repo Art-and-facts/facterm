@@ -75,12 +75,20 @@ fn x509_rsa_and_expired() {
 
 #[tokio::test]
 async fn trusted_chain() {
-    let cfg = server_config("tls/leaf_cert.pem", Some("tls/ca_cert.pem"), "tls/leaf_key.pem");
+    let cfg = server_config(
+        "tls/leaf_cert.pem",
+        Some("tls/ca_cert.pem"),
+        "tls/leaf_key.pem",
+    );
     let addr = tls_server(cfg, 1, None, ignore_after_handshake);
-    let r = inspect("127.0.0.1", addr.port(), &TlsOptions {
-        sni: Some("localhost".into()),
-        ..opts_with_ca()
-    })
+    let r = inspect(
+        "127.0.0.1",
+        addr.port(),
+        &TlsOptions {
+            sni: Some("localhost".into()),
+            ..opts_with_ca()
+        },
+    )
     .await
     .unwrap();
     assert!(r.verification.verified, "{:?}", r.verification);
@@ -99,20 +107,34 @@ async fn trusted_chain() {
 
 #[tokio::test]
 async fn ip_san_is_verified() {
-    let cfg = server_config("tls/leaf_cert.pem", Some("tls/ca_cert.pem"), "tls/leaf_key.pem");
+    let cfg = server_config(
+        "tls/leaf_cert.pem",
+        Some("tls/ca_cert.pem"),
+        "tls/leaf_key.pem",
+    );
     let addr = tls_server(cfg, 1, None, ignore_after_handshake);
-    let r = inspect("127.0.0.1", addr.port(), &opts_with_ca()).await.unwrap();
+    let r = inspect("127.0.0.1", addr.port(), &opts_with_ca())
+        .await
+        .unwrap();
     assert_eq!(r.verification.verdict, Verdict::Trusted);
 }
 
 #[tokio::test]
 async fn hostname_mismatch() {
-    let cfg = server_config("tls/leaf_cert.pem", Some("tls/ca_cert.pem"), "tls/leaf_key.pem");
+    let cfg = server_config(
+        "tls/leaf_cert.pem",
+        Some("tls/ca_cert.pem"),
+        "tls/leaf_key.pem",
+    );
     let addr = tls_server(cfg, 1, None, ignore_after_handshake);
-    let r = inspect("127.0.0.1", addr.port(), &TlsOptions {
-        sni: Some("wrong.example".into()),
-        ..opts_with_ca()
-    })
+    let r = inspect(
+        "127.0.0.1",
+        addr.port(),
+        &TlsOptions {
+            sni: Some("wrong.example".into()),
+            ..opts_with_ca()
+        },
+    )
     .await
     .unwrap();
     assert!(!r.verification.verified);
@@ -123,16 +145,24 @@ async fn hostname_mismatch() {
 
 #[tokio::test]
 async fn expired_certificate() {
-    let cfg = server_config("tls/expired_cert.pem", Some("tls/ca_cert.pem"), "tls/expired_key.pem");
+    let cfg = server_config(
+        "tls/expired_cert.pem",
+        Some("tls/ca_cert.pem"),
+        "tls/expired_key.pem",
+    );
     let addr = tls_server(cfg, 1, None, ignore_after_handshake);
     let r = inspect("localhost", addr.port(), &opts_with_ca()).await;
     // "localhost" may resolve to ::1 first where nothing listens; use IP.
     let r = match r {
         Ok(r) => r,
-        Err(_) => inspect("127.0.0.1", addr.port(), &TlsOptions {
-            sni: Some("localhost".into()),
-            ..opts_with_ca()
-        })
+        Err(_) => inspect(
+            "127.0.0.1",
+            addr.port(),
+            &TlsOptions {
+                sni: Some("localhost".into()),
+                ..opts_with_ca()
+            },
+        )
         .await
         .unwrap(),
     };
@@ -145,10 +175,14 @@ async fn expired_certificate() {
 async fn self_signed_certificate() {
     let cfg = server_config("tls/rsa_cert.pem", None, "tls/rsa_key.pem");
     let addr = tls_server(cfg, 1, None, ignore_after_handshake);
-    let r = inspect("127.0.0.1", addr.port(), &TlsOptions {
-        sni: Some("rsa.test".into()),
-        ..opts_with_ca()
-    })
+    let r = inspect(
+        "127.0.0.1",
+        addr.port(),
+        &TlsOptions {
+            sni: Some("rsa.test".into()),
+            ..opts_with_ca()
+        },
+    )
     .await
     .unwrap();
     assert!(!r.verification.verified);
@@ -159,13 +193,21 @@ async fn self_signed_certificate() {
 
 #[tokio::test]
 async fn platform_verifier_rejects_private_ca() {
-    let cfg = server_config("tls/leaf_cert.pem", Some("tls/ca_cert.pem"), "tls/leaf_key.pem");
+    let cfg = server_config(
+        "tls/leaf_cert.pem",
+        Some("tls/ca_cert.pem"),
+        "tls/leaf_key.pem",
+    );
     let addr = tls_server(cfg, 1, None, ignore_after_handshake);
-    let r = inspect("127.0.0.1", addr.port(), &TlsOptions {
-        sni: Some("localhost".into()),
-        timeout: Duration::from_secs(20),
-        ..TlsOptions::default()
-    })
+    let r = inspect(
+        "127.0.0.1",
+        addr.port(),
+        &TlsOptions {
+            sni: Some("localhost".into()),
+            timeout: Duration::from_secs(20),
+            ..TlsOptions::default()
+        },
+    )
     .await
     .unwrap();
     assert!(!r.verification.verified);
@@ -175,13 +217,21 @@ async fn platform_verifier_rejects_private_ca() {
 
 #[tokio::test]
 async fn smtp_starttls() {
-    let cfg = server_config("tls/leaf_cert.pem", Some("tls/ca_cert.pem"), "tls/leaf_key.pem");
+    let cfg = server_config(
+        "tls/leaf_cert.pem",
+        Some("tls/ca_cert.pem"),
+        "tls/leaf_key.pem",
+    );
     let addr = tls_server(cfg, 1, Some(smtp_pre), ignore_after_handshake);
-    let r = inspect("127.0.0.1", addr.port(), &TlsOptions {
-        sni: Some("localhost".into()),
-        starttls: Some(StartTls::Smtp),
-        ..opts_with_ca()
-    })
+    let r = inspect(
+        "127.0.0.1",
+        addr.port(),
+        &TlsOptions {
+            sni: Some("localhost".into()),
+            starttls: Some(StartTls::Smtp),
+            ..opts_with_ca()
+        },
+    )
     .await
     .unwrap();
     assert_eq!(r.verification.verdict, Verdict::Trusted);
@@ -197,10 +247,14 @@ async fn not_tls_times_out_or_fails() {
         let (_s, _) = l.accept().await.unwrap();
         tokio::time::sleep(Duration::from_secs(5)).await;
     });
-    let e = inspect("127.0.0.1", port, &TlsOptions {
-        timeout: Duration::from_millis(300),
-        ..opts_with_ca()
-    })
+    let e = inspect(
+        "127.0.0.1",
+        port,
+        &TlsOptions {
+            timeout: Duration::from_millis(300),
+            ..opts_with_ca()
+        },
+    )
     .await
     .unwrap_err();
     assert!(matches!(e, facterm_net::NetError::Timeout(_)), "{e}");

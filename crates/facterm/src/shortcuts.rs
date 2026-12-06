@@ -98,6 +98,17 @@ pub const COMMANDS: &[(AppCommand, &str)] = &[
         AppCommand::OpenTool(Tool::Import),
         "Import sessions (MobaXterm, Remmina, Royal TS, OpenSSH)…",
     ),
+    (AppCommand::OpenTool(Tool::NetTools), "Network tools…"),
+    (AppCommand::OpenTool(Tool::Monitoring), "Server monitoring…"),
+    (
+        AppCommand::OpenTool(Tool::Automation),
+        "Snippets and automation…",
+    ),
+    (
+        AppCommand::OpenTool(Tool::Backups),
+        "Configuration backups…",
+    ),
+    (AppCommand::OpenTool(Tool::Security), "Security center…"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

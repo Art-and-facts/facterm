@@ -1539,6 +1539,7 @@ dependencies = [
  "egui",
  "facterm-core",
  "facterm-mcp",
+ "facterm-net",
  "facterm-rdesk",
  "facterm-term",
  "facterm-tftp",

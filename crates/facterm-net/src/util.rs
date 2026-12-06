@@ -92,10 +92,14 @@ pub fn validate_host(host: &str) -> Result<String> {
         return Ok(ip.to_string());
     }
     if h.len() > 253 {
-        return Err(NetError::InvalidInput("host name longer than 253 characters".into()));
+        return Err(NetError::InvalidInput(
+            "host name longer than 253 characters".into(),
+        ));
     }
     if h.starts_with('-') {
-        return Err(NetError::InvalidInput("host must not start with '-'".into()));
+        return Err(NetError::InvalidInput(
+            "host must not start with '-'".into(),
+        ));
     }
     if !h
         .bytes()
@@ -106,7 +110,9 @@ pub fn validate_host(host: &str) -> Result<String> {
         )));
     }
     if h.split('.').any(|l| l.len() > 63) {
-        return Err(NetError::InvalidInput("DNS label longer than 63 characters".into()));
+        return Err(NetError::InvalidInput(
+            "DNS label longer than 63 characters".into(),
+        ));
     }
     Ok(h.to_string())
 }

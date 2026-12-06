@@ -114,10 +114,14 @@ impl Report for WhoisReport {
 fn validate_query(q: &str) -> Result<String> {
     let q = q.trim();
     if q.is_empty() || q.len() > 253 {
-        return Err(NetError::InvalidInput("query must be 1-253 characters".into()));
+        return Err(NetError::InvalidInput(
+            "query must be 1-253 characters".into(),
+        ));
     }
     if q.starts_with('-') {
-        return Err(NetError::InvalidInput("query must not start with '-'".into()));
+        return Err(NetError::InvalidInput(
+            "query must not start with '-'".into(),
+        ));
     }
     if !q
         .bytes()
@@ -163,10 +167,9 @@ pub fn parse_referral(text: &str) -> Option<String> {
             "refer" | "whois" | "registrar whois server" | "whois server" => {
                 return strip_scheme(v);
             }
-            "referralserver"
-                if (v.starts_with("whois://") || !v.contains("://")) => {
-                    return strip_scheme(v);
-                }
+            "referralserver" if (v.starts_with("whois://") || !v.contains("://")) => {
+                return strip_scheme(v);
+            }
             _ => {}
         }
     }
@@ -224,11 +227,16 @@ pub fn extract_fields(text: &str) -> WhoisFields {
             | "expires on" => set(&mut f.expires, v),
             "netname" => set(&mut f.netname, v),
             "country" | "registrant country" => set(&mut f.country, v),
-            "orgname" | "org-name" | "organization" | "organisation" | "registrant organization"
+            "orgname"
+            | "org-name"
+            | "organization"
+            | "organisation"
+            | "registrant organization"
             | "owner" => set(&mut f.org, v),
-            "orgabuseemail" | "abuse-mailbox" | "registrar abuse contact email" | "abuse-c-email" => {
-                set(&mut f.abuse_email, v)
-            }
+            "orgabuseemail"
+            | "abuse-mailbox"
+            | "registrar abuse contact email"
+            | "abuse-c-email" => set(&mut f.abuse_email, v),
             _ => {}
         }
     }
@@ -347,7 +355,8 @@ mod tests {
     #[test]
     fn referrals() {
         assert_eq!(
-            parse_referral("% IANA\nrefer:        whois.verisign-grs.com\n\ndomain: COM\n").as_deref(),
+            parse_referral("% IANA\nrefer:        whois.verisign-grs.com\n\ndomain: COM\n")
+                .as_deref(),
             Some("whois.verisign-grs.com")
         );
         assert_eq!(
@@ -371,7 +380,10 @@ mod tests {
 
     #[test]
     fn server_split() {
-        assert_eq!(split_server("whois.ripe.net"), ("whois.ripe.net".into(), 43));
+        assert_eq!(
+            split_server("whois.ripe.net"),
+            ("whois.ripe.net".into(), 43)
+        );
         assert_eq!(split_server("127.0.0.1:4343"), ("127.0.0.1".into(), 4343));
         assert_eq!(split_server("[::1]:44"), ("::1".into(), 44));
         assert_eq!(split_server("2001:db8::1"), ("2001:db8::1".into(), 43));

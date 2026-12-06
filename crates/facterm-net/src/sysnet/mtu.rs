@@ -74,7 +74,12 @@ fn overhead(ipv6: bool) -> u32 {
 }
 
 /// Command line for one DF probe of `payload` bytes.
-pub fn mtu_ping_args(os: Os, host: &str, payload: u32, ipv6: bool) -> Result<(String, Vec<String>)> {
+pub fn mtu_ping_args(
+    os: Os,
+    host: &str,
+    payload: u32,
+    ipv6: bool,
+) -> Result<(String, Vec<String>)> {
     let n = payload.to_string();
     let h = host.to_string();
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<String>>();
@@ -91,7 +96,10 @@ pub fn mtu_ping_args(os: Os, host: &str, payload: u32, ipv6: bool) -> Result<(St
             if ipv6 {
                 ("ping6".into(), v(&["-D", "-s", &n, "-c", "1", "-n", &h]))
             } else {
-                ("ping".into(), v(&["-D", "-s", &n, "-c", "1", "-t", "1", "-n", &h]))
+                (
+                    "ping".into(),
+                    v(&["-D", "-s", &n, "-c", "1", "-t", "1", "-n", &h]),
+                )
             }
         }
         Os::Windows => {
@@ -101,7 +109,10 @@ pub fn mtu_ping_args(os: Os, host: &str, payload: u32, ipv6: bool) -> Result<(St
                         .into(),
                 ));
             }
-            ("ping".into(), v(&["-f", "-l", &n, "-n", "1", "-w", "1000", "-4", &h]))
+            (
+                "ping".into(),
+                v(&["-f", "-l", &n, "-n", "1", "-w", "1000", "-4", &h]),
+            )
         }
     })
 }

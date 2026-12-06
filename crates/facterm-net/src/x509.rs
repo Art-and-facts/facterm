@@ -66,10 +66,13 @@ impl CertInfo {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         let mut names: Vec<String> = self.dns_names().map(|n| n.to_ascii_lowercase()).collect();
         if self.sans.is_empty()
-            && let Some(cn) = &self.common_name {
-                names.push(cn.to_ascii_lowercase());
-            }
-        names.iter().any(|pat| dns_match(pat.trim_end_matches('.'), &host))
+            && let Some(cn) = &self.common_name
+        {
+            names.push(cn.to_ascii_lowercase());
+        }
+        names
+            .iter()
+            .any(|pat| dns_match(pat.trim_end_matches('.'), &host))
     }
 }
 
@@ -117,11 +120,17 @@ impl<'a> Der<'a> {
 
     fn next(&mut self) -> Result<Tlv<'a>> {
         let start = self.pos;
-        let tag = *self.buf.get(self.pos).ok_or_else(|| bad("unexpected end"))?;
+        let tag = *self
+            .buf
+            .get(self.pos)
+            .ok_or_else(|| bad("unexpected end"))?;
         if tag & 0x1F == 0x1F {
             return Err(bad("high tag numbers are not supported"));
         }
-        let first = *self.buf.get(self.pos + 1).ok_or_else(|| bad("missing length"))?;
+        let first = *self
+            .buf
+            .get(self.pos + 1)
+            .ok_or_else(|| bad("missing length"))?;
         let mut p = self.pos + 2;
         let len = if first & 0x80 == 0 {
             usize::from(first)
@@ -215,7 +224,9 @@ fn decode_string(t: &Tlv<'_>) -> String {
         0x1E => {
             let units: Vec<u16> = t
                 .content
-                .as_chunks::<2>().0.iter()
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_be_bytes([c[0], c[1]]))
                 .collect();
             String::from_utf16_lossy(&units)
@@ -223,7 +234,9 @@ fn decode_string(t: &Tlv<'_>) -> String {
         // UniversalString: UTF-32BE
         0x1C => t
             .content
-            .as_chunks::<4>().0.iter()
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter_map(|c| char::from_u32(u32::from_be_bytes([c[0], c[1], c[2], c[3]])))
             .collect(),
         _ => String::from_utf8_lossy(t.content).into_owned(),
