@@ -35,6 +35,8 @@ cd crates/facterm && cargo packager --release --formats app   # macOS .app (the 
 
 ## Features
 
+New in 0.3 (details in [docs/GUIDE.md](docs/GUIDE.md), changes in [CHANGELOG.md](CHANGELOG.md)): neutral graphite theme, session import from MobaXterm / Remmina / Royal TS / OpenSSH with preview, SSH tunnels (local, remote, SOCKS), RDP / VNC / web sessions, network tools, agentless monitoring, snippets and multi-host automation, configuration backups with diff, and a security center (host-key policy, app lock, audit log, encrypted export).
+
 - **Hosts screen** (the house at the left of the tabs, or the first icon of the rail):
   - your saved sessions as cards grouped by folder, or as a list (the default from 60 hosts);
   - search that doubles as quick connect: type `user@host[:port]` and press Enter;
@@ -73,19 +75,7 @@ cd crates/facterm && cargo packager --release --formats app   # macOS .app (the 
   - **Quick scan** (offline) and **Analyze** turn `show` output into an interface/neighbour summary.
   - Terminal text is redacted before it leaves your computer (public IPs, passwords, secrets, keys, SNMP communities). Only the last 400 lines are sent.
 - **AI agents over MCP:** see below.
-- **Import:**
-  - the previous facterm (Electron) app's sessions, passwords and AI settings, on first run or from Settings;
-  - MobaXterm sessions (`.mxtsessions` or `MobaXterm.ini`), from Settings.
-
-### Importing from MobaXterm
-
-In MobaXterm, export your sessions (**Sessions → Export**) or locate `MobaXterm.ini`. Then in facterm choose **Settings → Import MobaXterm sessions…**:
-
-- SSH (and SFTP), Telnet and serial sessions are imported with their folders, under **MobaXterm/**.
-- SSH gateways become jump-host sessions. SOCKS, HTTP and local-command proxies are kept. Telnet gateways and other proxy types are listed in the report.
-- Other types (RDP, VNC, FTP…) are kept as grey placeholders, so nothing is lost.
-- **Passwords are not imported** (MobaXterm encrypts them with its master password).
-- The importer is new: the report lists everything it could not map. Please check the imported sessions.
+- **Import:** the previous facterm (Electron) app (Settings → Import), and MobaXterm, Remmina, Royal TS / TSX and OpenSSH through the import wizard — see [docs/GUIDE.md](docs/GUIDE.md#importing-sessions).
 
 ## AI agents (MCP)
 
@@ -146,7 +136,8 @@ macOS uses `Cmd`. Windows and Linux use `Ctrl+Shift`, so bare `Ctrl+letter` stay
 
 - **Files there:**
   - `sessions.json`, `workspaces.json` and `settings.json`;
-  - `known_hosts.json`;
+  - `known_hosts.json`, `snippets.json`, `snippet-runs.json`, `confbackup.json`, `audit.log`;
+  - `config-backups/` (versioned device configurations);
   - `agent-token`, plus `agent-endpoint.json` while the agent connector runs.
 - **Passwords and AI keys** are in the system keychain (macOS Keychain, Windows Credential Manager, Secret Service on Linux). Where no keychain exists they go to an encrypted file in the same folder, and Settings says so.
 - **Session logs** go to `Documents/facterm logs` unless you choose another folder.
@@ -155,11 +146,15 @@ macOS uses `Cmd`. Windows and Linux use `Ctrl+Shift`, so bare `Ctrl+letter` stay
 
 ```
 crates/
-  facterm-core        profiles, library, secrets, import (Electron, MobaXterm), redaction,
+  facterm-core        profiles, library, secrets, importers (Electron, MobaXterm, Remmina,
+                      Royal TS, OpenSSH), monitoring, snippets, config backups, backup
+                      encryption, audit log, redaction,
                       parsers, AI request building, highlighting, logging, workspaces
   facterm-term        terminal model and egui view (alacritty_terminal)
   facterm-transports  local PTY, SSH/SFTP (russh), Telnet, serial, proxies, sims
   facterm-tftp        TFTP server
+  facterm-net         network toolkit backend (DNS, TLS, HTTP, whois, ping, routes…)
+  facterm-rdesk       VNC client (RFB) and RDP client launcher
   facterm-mcp         agent connector: access gate, MCP server, stdio shim
   facterm             the app (egui UI)
 docs/superpowers/     design spec, baseline spec of the Electron app, stage plans
