@@ -14,6 +14,8 @@ pub enum Action {
     Agent(crate::ui::agent::SettingsAction),
     OpenLogFolder,
     AiSettings,
+    ExportBackup,
+    RestoreBackup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -45,12 +47,15 @@ pub const SECTIONS: &[(Section, char, &str)] = &[
 pub const SECTION_FIELDS: &[(&str, Section)] = &[
     ("store", Section::General),
     ("theme", Section::Appearance),
+    ("tint", Section::Appearance),
+    ("ui_scale", Section::Appearance),
     ("font_size", Section::Appearance),
     ("osc52_clipboard", Section::Terminal),
     ("highlight", Section::Terminal),
     ("highlight_scheme", Section::Terminal),
     ("highlight_rules", Section::Terminal),
     ("known_hosts", Section::Ssh),
+    ("host_key_policy", Section::Ssh),
     ("log.enabled", Section::Logging),
     ("log.folder", Section::Logging),
     ("log.template", Section::Logging),
@@ -230,6 +235,25 @@ fn section_body(
                     t,
                 );
             });
+            row(ui, "Neutral tint", |ui| {
+                let opts: Vec<(crate::theme::Tint, Option<char>, &str)> = crate::theme::Tint::ALL
+                    .iter()
+                    .map(|t| (*t, None, t.label()))
+                    .collect();
+                kit::segmented(ui, &mut s.tint, &opts, t);
+            });
+            help(
+                ui,
+                "Graphite is pure grey, Stone is warmer, Carbon is darker with more contrast. Status colours (green, orange, red) only mark states.",
+                t,
+            );
+            row(ui, "Interface size", |ui| {
+                ui.add(
+                    egui::Slider::new(&mut s.ui_scale, 0.8..=1.5)
+                        .step_by(0.05)
+                        .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
+                );
+            });
             row(ui, "Terminal font size", |ui| {
                 ui.add(
                     egui::Slider::new(&mut s.font_size, FONT_MIN..=FONT_MAX)
@@ -306,12 +330,27 @@ fn section_body(
             }
         }
         Section::Ssh => {
-            kit::section_header(ui, "Known hosts", t);
+            kit::section_header(ui, "Host key checking", t);
+            row(ui, "Unknown host keys", |ui| {
+                use facterm_core::known_hosts::HostKeyPolicy as P;
+                kit::segmented(
+                    ui,
+                    &mut s.host_key_policy,
+                    &[
+                        (P::Ask, None, P::Ask.label()),
+                        (P::AcceptNew, None, P::AcceptNew.label()),
+                        (P::Strict, None, P::Strict.label()),
+                    ],
+                    t,
+                );
+            });
             help(
                 ui,
-                "Host keys are trusted the first time you connect; a changed key is refused.",
+                "Ask shows the fingerprint before any password or key is sent (protects against man-in-the-middle). Strict refuses every host not listed below. A changed key is always refused.",
                 t,
             );
+            ui.add_space(8.0);
+            kit::section_header(ui, "Known hosts", t);
             ui.add_space(4.0);
             if hosts.is_empty() {
                 ui.label(egui::RichText::new("No host keys saved yet.").color(t.text_dim));
@@ -430,16 +469,33 @@ fn section_body(
                 out.push(Action::Import);
             }
             ui.add_space(12.0);
+            kit::section_header(ui, "Other clients", t);
             help(
                 ui,
-                "SSH, Telnet and serial sessions with their folders from a .mxtsessions or MobaXterm.ini file. Passwords are not imported.",
+                "MobaXterm (.mxtsessions / MobaXterm.ini), Remmina (.remmina profiles), Royal TS / Royal TSX exports and OpenSSH (~/.ssh/config), with a preview before anything is saved.",
                 t,
             );
-            if kit::secondary_button_icon(ui, icons::DOWNLOAD, "Import MobaXterm sessions…", t)
-                .clicked()
-            {
+            if kit::primary_button_icon(ui, icons::IMPORT, "Import sessions…", t).clicked() {
                 out.push(Action::ImportMobaxterm);
             }
+            ui.add_space(12.0);
+            kit::section_header(ui, "Export", t);
+            help(
+                ui,
+                "An encrypted copy of your sessions (and, if you choose, their passwords), protected by a passphrase. Restore it here on another computer.",
+                t,
+            );
+            ui.horizontal(|ui| {
+                if kit::secondary_button_icon(ui, icons::EXPORT, "Export encrypted backup…", t)
+                    .clicked()
+                {
+                    out.push(Action::ExportBackup);
+                }
+                if kit::secondary_button_icon(ui, icons::DOWNLOAD, "Restore a backup…", t).clicked()
+                {
+                    out.push(Action::RestoreBackup);
+                }
+            });
         }
     }
 }
@@ -462,6 +518,9 @@ mod tests {
         "log.timestamps",
         "store",
         "known_hosts",
+        "host_key_policy",
+        "tint",
+        "ui_scale",
         "agent",
         "import",
     ];

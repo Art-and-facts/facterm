@@ -153,25 +153,11 @@ fn focus_ring(p: &Painter, rect: Rect, t: Tokens) {
 
 /// The main action of a screen or dialog.
 pub fn primary_button(ui: &mut Ui, label: &str, t: &Tokens) -> Response {
-    filled_button(
-        ui,
-        None,
-        label,
-        t.accent,
-        Color32::WHITE,
-        t.accent.gamma_multiply(0.85),
-    )
+    filled_button(ui, None, label, t.accent, t.on_accent, t.accent_hover)
 }
 
 pub fn primary_button_icon(ui: &mut Ui, icon: char, label: &str, t: &Tokens) -> Response {
-    filled_button(
-        ui,
-        Some(icon),
-        label,
-        t.accent,
-        Color32::WHITE,
-        t.accent.gamma_multiply(0.85),
-    )
+    filled_button(ui, Some(icon), label, t.accent, t.on_accent, t.accent_hover)
 }
 
 pub fn secondary_button(ui: &mut Ui, label: &str, t: &Tokens) -> Response {
@@ -346,11 +332,12 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, t: &Tokens) -> Response {
     }
     let k = ui.ctx().animate_bool_with_time(resp.id, *on, ANIM);
     let track = lerp(t.text_dim.gamma_multiply(0.45), t.accent, k);
+    let knob = lerp(Color32::WHITE, t.on_accent, k);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(10), track);
     let x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), k);
     ui.painter()
-        .circle_filled(egui::pos2(x, rect.center().y), 8.0, Color32::WHITE);
+        .circle_filled(egui::pos2(x, rect.center().y), 8.0, knob);
     if resp.has_focus() {
         focus_ring(ui.painter(), rect, *t);
     }

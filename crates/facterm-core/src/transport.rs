@@ -69,6 +69,8 @@ pub enum Event {
     State(ConnState),
     /// A file view for this session (SSH sends it once the shell is open).
     Files(crate::files::Files),
+    /// The port forwards of this session (SSH sends it once connected).
+    Tunnels(crate::tunnel::Tunnels),
     /// The session ended. `error` is `None` for a normal close.
     Exited {
         error: Option<String>,

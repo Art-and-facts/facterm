@@ -99,9 +99,40 @@ pub struct FactermApp {
     pending_jobs: Vec<Job>,
     /// Uploads whose remote conflicts are being checked.
     upload_checks: Arc<parking_lot::Mutex<Vec<UploadCheck>>>,
+    /// Background SSH connections (tunnels, monitoring, automation, backups).
+    headless: crate::headless::Pool,
+    /// Tool windows open now.
+    tools_open: Vec<crate::shortcuts::Tool>,
+    tunnels_ui: crate::ui::tunnels::TunnelsUi,
+    import_ui: crate::ui::import::ImportUi,
+    nettools_ui: crate::ui::nettools::NetToolsUi,
+    monitor_ui: crate::ui::monitoring::MonitorUi,
+    automation_ui: crate::ui::automation::AutomationUi,
+    backups_ui: crate::ui::backups::BackupsUi,
+    audit: facterm_core::security::AuditLog,
+    locked: bool,
+    unlock_input: String,
+    unlock_error: Option<String>,
+    last_activity: std::time::Instant,
+    security_ui: (String, String, Option<String>),
+    backup: Option<BackupDialog>,
+    /// The authentication question shown now, with the typed answer.
+    question: Option<(crate::headless::Question, String)>,
+    remote: crate::remote::Remote,
+    /// VNC viewers waiting for their SSH tunnel connection.
+    pending_vnc: Vec<(SessionProfile, Option<String>)>,
 }
 
 /// "Which serial port?" for a session set to choose at connect time.
+/// Passphrase entry for an encrypted export or a restore.
+pub struct BackupDialog {
+    restore: Option<(String, Vec<u8>)>,
+    with_secrets: bool,
+    pass: String,
+    pass2: String,
+    error: Option<String>,
+}
+
 pub struct SerialPick {
     pane: PaneId,
     profile: SessionProfile,
@@ -440,6 +471,7 @@ impl FactermApp {
         }
         let notice = (!notices.is_empty()).then(|| notices.join(" "));
         let layout_json = serde_json::to_string(&state).unwrap_or_default();
+        theme::set_tint(settings.tint);
         let tokens = theme::tokens(theme::resolve(settings.theme, theme::os_dark(&cc.egui_ctx)));
         theme::apply(&cc.egui_ctx, &tokens);
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -449,6 +481,32 @@ impl FactermApp {
             .build()
             .expect("tokio runtime");
         let sessions = SessionRuntime::new(rt.handle().clone(), cc.egui_ctx.clone());
+        let headless = crate::headless::Pool::new(rt.handle().clone(), cc.egui_ctx.clone());
+        let automation_ui = {
+            let mut a = crate::ui::automation::AutomationUi::default();
+            a.lib = store
+                .load::<facterm_core::snippets::SnippetLibrary>(
+                    facterm_core::snippets::SnippetLibrary::FILE,
+                )
+                .into_value();
+            a.history = store
+                .load::<facterm_core::snippets::RunHistory>(
+                    facterm_core::snippets::RunHistory::FILE,
+                )
+                .into_value();
+            a
+        };
+        let store_dir = store.dir().to_path_buf();
+        let settings_lock_on_start = settings.lock_hash.is_some();
+        let backups_ui = crate::ui::backups::BackupsUi::new(
+            store
+                .load::<facterm_core::confbackup::BackupConfig>(
+                    facterm_core::confbackup::BackupConfig::FILE,
+                )
+                .into_value(),
+            store.dir().join("config-backups"),
+        );
+        let remote = crate::remote::Remote::new(rt.handle().clone(), cc.egui_ctx.clone());
         let transfers = TransferEngine::new(2, rt.handle().clone());
         let transfer_rx = transfers.subscribe();
         {
@@ -514,6 +572,24 @@ impl FactermApp {
             transfer_rows: Vec::new(),
             pending_jobs: Vec::new(),
             upload_checks: Arc::new(parking_lot::Mutex::new(Vec::new())),
+            headless,
+            tools_open: Vec::new(),
+            tunnels_ui: Default::default(),
+            import_ui: Default::default(),
+            nettools_ui: Default::default(),
+            monitor_ui: Default::default(),
+            automation_ui,
+            backups_ui,
+            audit: facterm_core::security::AuditLog::new(&store_dir),
+            locked: settings_lock_on_start,
+            unlock_input: String::new(),
+            unlock_error: None,
+            last_activity: std::time::Instant::now(),
+            security_ui: Default::default(),
+            backup: None,
+            question: None,
+            remote,
+            pending_vnc: Vec::new(),
         };
         if let Some(name) = app.smoke.open.take() {
             let id = app
@@ -651,6 +727,7 @@ impl FactermApp {
             secrets: self.library.secrets.as_ref(),
             host_keys: self.known_hosts.clone(),
             sims: &self.sims,
+            host_key_policy: self.settings.host_key_policy,
         };
         let transport = transport_for(&profile, &deps).unwrap_or_else(crate::session::failed);
         let log = self.settings.log.wants(&profile.id).then(|| {
@@ -683,6 +760,9 @@ impl FactermApp {
     }
 
     pub fn new_tab(&mut self, profile: SessionProfile) {
+        if self.open_remote(&profile) {
+            return;
+        }
         let pane = PaneId(self.state.alloc_id());
         let id = self.state.alloc_id();
         self.start(pane, &profile);
@@ -1093,6 +1173,14 @@ impl FactermApp {
             ShowHome => self.set_home(crate::ui::home::HomeEvent::ShowHome),
             ToggleHighlight => self.settings.highlight = !self.settings.highlight,
             ToggleTftp => self.tftp_open = !self.tftp_open,
+            OpenTool(tool) if !self.tools_open.contains(&tool) => self.open_tool(tool),
+            OpenTool(tool) => {
+                if let Some(i) = self.tools_open.iter().position(|t| *t == tool) {
+                    self.tools_open.remove(i);
+                } else {
+                    self.tools_open.push(tool);
+                }
+            }
             OpenSettings => self.settings_open = true,
         }
     }
@@ -1109,6 +1197,9 @@ impl FactermApp {
         let Some(profile) = self.library.lib.get(id).cloned() else {
             return;
         };
+        if self.open_remote(&profile) {
+            return;
+        }
         let Some(target) = target.or_else(|| self.focused_pane()) else {
             self.new_tab(profile);
             return;
@@ -1140,6 +1231,7 @@ impl FactermApp {
                 username: q.user.unwrap_or_else(local_user),
                 ..Default::default()
             }),
+            ..Default::default()
         };
         self.new_tab(profile);
     }
@@ -2163,28 +2255,6 @@ impl FactermApp {
         }
     }
 
-    fn import_mobaxterm(&mut self) {
-        let Some(file) = rfd::FileDialog::new()
-            .set_title("Choose a MobaXterm sessions file")
-            .add_filter("MobaXterm sessions", &["mxtsessions", "ini"])
-            .add_filter("All files", &["*"])
-            .pick_file()
-        else {
-            return;
-        };
-        match self.library.import_mobaxterm(&file) {
-            Ok(r) => {
-                let mut text = crate::library::mobaxterm_summary(&r);
-                for p in &r.problems {
-                    text.push_str("\n• ");
-                    text.push_str(p);
-                }
-                self.import_report = Some(text);
-            }
-            Err(e) => self.note(format!("MobaXterm import failed: {e}")),
-        }
-    }
-
     fn import_report_window(&mut self, ctx: &egui::Context) {
         let Some(text) = self.import_report.clone() else {
             return;
@@ -2587,9 +2657,15 @@ impl FactermApp {
 
     fn update_theme(&mut self, ctx: &egui::Context) {
         let dark = theme::resolve(self.settings.theme, theme::os_dark(ctx));
-        if dark != self.tokens.dark {
-            self.tokens = theme::tokens(dark);
+        theme::set_tint(self.settings.tint);
+        let want = theme::tokens(dark);
+        if want != self.tokens {
+            self.tokens = want;
             theme::apply(ctx, &self.tokens);
+        }
+        let scale = self.settings.ui_scale.clamp(0.8, 1.5);
+        if (ctx.zoom_factor() - scale).abs() > 0.001 {
+            ctx.set_zoom_factor(scale);
         }
     }
 
@@ -2661,6 +2737,968 @@ impl FactermApp {
 
     /// A dialog, the palette or a floating window is open: Home must not
     /// act on the keys meant for it.
+    /// RDP, VNC and web sessions open outside the terminal panes. Returns
+    /// false for terminal sessions.
+    fn open_remote(&mut self, p: &SessionProfile) -> bool {
+        use facterm_core::profile::SessionKind;
+        use facterm_core::secrets::Secret;
+        match &p.kind {
+            SessionKind::Web(w) => {
+                if let Err(e) = crate::remote::open_url(&w.url) {
+                    self.note(e);
+                }
+                true
+            }
+            SessionKind::Rdp(r) => {
+                let pw = self.library.secret(&p.id, Secret::Password);
+                match self.remote.launch_rdp(&p.name, r, pw.as_deref()) {
+                    Ok(_) => {}
+                    Err(e) => self.note(e),
+                }
+                true
+            }
+            SessionKind::Vnc(v) => {
+                let pw = self.library.secret(&p.id, Secret::Password);
+                match &v.ssh_tunnel {
+                    None => self.remote.open_vnc(p, v, pw, None),
+                    Some(tid) => match self.library.lib.get(tid).cloned() {
+                        Some(tp) => {
+                            let deps = ConnectDeps {
+                                library: &self.library.lib,
+                                secrets: self.library.secrets.as_ref(),
+                                host_keys: self.known_hosts.clone(),
+                                sims: &self.sims,
+                                host_key_policy: self.settings.host_key_policy,
+                            };
+                            let link = self.headless.ensure(&tp, &deps);
+                            if let crate::headless::Link::Failed(e) = link {
+                                self.note(format!("SSH tunnel for “{}”: {e}", p.name));
+                            } else {
+                                self.pending_vnc.push((p.clone(), pw));
+                            }
+                        }
+                        None => self.note(format!(
+                            "“{}” goes through an SSH session that was deleted. Edit it.",
+                            p.name
+                        )),
+                    },
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn poll_remote(&mut self, ctx: &egui::Context) {
+        use facterm_core::profile::SessionKind;
+        let mut keep = Vec::new();
+        for (p, pw) in std::mem::take(&mut self.pending_vnc) {
+            let SessionKind::Vnc(v) = &p.kind else {
+                continue;
+            };
+            let tid = v.ssh_tunnel.clone().unwrap_or_default();
+            match self.headless.link(&tid) {
+                Some(crate::headless::Link::Ready(c)) => self.remote.open_vnc(&p, v, pw, Some(c)),
+                Some(crate::headless::Link::Failed(e)) => {
+                    self.note(format!("SSH tunnel for “{}”: {e}", p.name))
+                }
+                Some(crate::headless::Link::Connecting) => keep.push((p, pw)),
+                None => self.note(format!("SSH tunnel for “{}” was closed.", p.name)),
+            }
+        }
+        if !keep.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        self.pending_vnc = keep;
+        for n in self.remote.poll_rdp() {
+            self.note(n);
+        }
+        let t = self.tokens;
+        for n in self.remote.show(ctx, &t) {
+            self.note(n);
+        }
+    }
+
+    /// Live SSH panes: (pane, profile).
+    fn live_ssh_panes(&self) -> Vec<(PaneId, SessionProfile)> {
+        let mut out = Vec::new();
+        for w in &self.state.workspaces {
+            for tab in &w.tabs {
+                for p in tab.root.leaves() {
+                    if let Some(prof) = tab.root.profile(p)
+                        && prof.ssh().is_some()
+                        && self.sessions.status(p) == PaneStatus::Connected
+                    {
+                        out.push((p, prof.clone()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn tunnel_groups(&self) -> Vec<crate::ui::tunnels::Group> {
+        let mut groups = Vec::new();
+        for (pane, prof) in self.live_ssh_panes() {
+            if let Some(tn) = self.sessions.tunnels(pane) {
+                groups.push(crate::ui::tunnels::Group {
+                    key: format!("pane:{}/{}", pane.0, prof.id),
+                    title: prof.name.clone(),
+                    subtitle: "open tab".into(),
+                    background: None,
+                    link: None,
+                    tunnels: Some(tn),
+                });
+            }
+        }
+        for (id, name) in self.headless.sessions() {
+            let link = self.headless.link(&id);
+            let tunnels = link.as_ref().and_then(|l| l.ready()).map(|c| c.tunnels());
+            groups.push(crate::ui::tunnels::Group {
+                key: format!("bg:{id}"),
+                title: name,
+                subtitle: "background".into(),
+                background: Some(id),
+                link,
+                tunnels,
+            });
+        }
+        groups
+    }
+
+    fn active_tunnels(&self) -> usize {
+        self.tunnel_groups()
+            .iter()
+            .filter_map(|g| g.tunnels.as_ref())
+            .flat_map(|t| t.0.rows())
+            .filter(|r| r.state.is_active())
+            .count()
+    }
+
+    fn export_backup(&mut self) {
+        self.backup = Some(BackupDialog {
+            restore: None,
+            with_secrets: false,
+            pass: String::new(),
+            pass2: String::new(),
+            error: None,
+        });
+    }
+
+    fn restore_backup(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Choose a facterm backup")
+            .add_filter("facterm backup", &["fctbak"])
+            .add_filter("All files", &["*"])
+            .pick_file()
+        else {
+            return;
+        };
+        match std::fs::read(&path) {
+            Ok(b) => {
+                self.backup = Some(BackupDialog {
+                    restore: Some((path.to_string_lossy().into_owned(), b)),
+                    with_secrets: true,
+                    pass: String::new(),
+                    pass2: String::new(),
+                    error: None,
+                })
+            }
+            Err(e) => self.note(format!("{}: {e}", path.display())),
+        }
+    }
+
+    fn backup_dialog(&mut self, ctx: &egui::Context) {
+        use facterm_core::backup;
+        let Some(d) = &mut self.backup else { return };
+        let t = self.tokens;
+        let mut close = false;
+        let mut go = false;
+        egui::Modal::new(egui::Id::unique("backup-dialog")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            let restoring = d.restore.is_some();
+            crate::ui::kit::title(
+                ui,
+                if restoring {
+                    "Restore a backup"
+                } else {
+                    "Export an encrypted backup"
+                },
+            );
+            ui.add_space(6.0);
+            if let Some((p, _)) = &d.restore {
+                ui.label(egui::RichText::new(p).monospace().color(t.text_dim));
+            } else {
+                crate::ui::kit::toggle_row(
+                    ui,
+                    &mut d.with_secrets,
+                    "Include saved passwords and passphrases",
+                    Some("They are encrypted with the backup passphrase."),
+                    &t,
+                );
+            }
+            ui.label("Passphrase");
+            ui.add(
+                egui::TextEdit::singleline(&mut d.pass)
+                    .password(true)
+                    .desired_width(f32::INFINITY),
+            );
+            if !restoring {
+                ui.label("Repeat the passphrase");
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.pass2)
+                        .password(true)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label(
+                    egui::RichText::new("There is no way to recover a forgotten passphrase.")
+                        .size(11.0)
+                        .color(t.text_dim),
+                );
+            }
+            if let Some(e) = &d.error {
+                ui.colored_label(t.danger, e);
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if crate::ui::kit::primary_button(
+                    ui,
+                    if restoring { "Restore" } else { "Export…" },
+                    &t,
+                )
+                .clicked()
+                {
+                    go = true;
+                }
+                if crate::ui::kit::secondary_button(ui, "Cancel", &t).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if close {
+            self.backup = None;
+            return;
+        }
+        if !go {
+            return;
+        }
+        let Some(d) = self.backup.take() else { return };
+        if let Some((path, bytes)) = &d.restore {
+            match backup::decrypt(bytes, &d.pass) {
+                Err(e) => {
+                    self.backup = Some(BackupDialog {
+                        error: Some(e),
+                        ..d
+                    });
+                }
+                Ok(payload) => {
+                    use facterm_core::import::framework::{
+                        Candidate, SecretState, Selection, apply,
+                    };
+                    let mut cands: Vec<Candidate> = payload
+                        .library
+                        .profiles
+                        .iter()
+                        .map(|p| {
+                            let mut c = Candidate::new(p.id.clone(), p.clone());
+                            c.secrets = payload
+                                .secrets
+                                .iter()
+                                .filter(|s| s.profile == p.id)
+                                .filter_map(|s| {
+                                    backup::secret_from_name(&s.which)
+                                        .map(|w| (w, SecretState::Available(s.value.clone())))
+                                })
+                                .collect();
+                            c
+                        })
+                        .collect();
+                    for c in &mut cands {
+                        c.profile.id.clear();
+                    }
+                    let sel = Selection {
+                        keys: cands.iter().map(|c| c.key.clone()).collect(),
+                        import_secrets: true,
+                        ..Selection::default()
+                    };
+                    let out = apply("facterm backup", &cands, &[], &sel, &self.library.lib);
+                    match self.library.apply_import(out) {
+                        Ok(r) => {
+                            self.note(format!(
+                                "Backup restored from {path}: {} added, {} already present.",
+                                r.added.len(),
+                                r.skipped.len()
+                            ));
+                            self.import_ui.step = crate::ui::import::Step::Report(r.text());
+                            self.open_tool(crate::shortcuts::Tool::Import);
+                        }
+                        Err(e) => self.note(e),
+                    }
+                }
+            }
+            return;
+        }
+        if let Err(e) = backup::check_passphrase(&d.pass) {
+            self.backup = Some(BackupDialog {
+                error: Some(e),
+                ..d
+            });
+            return;
+        }
+        if d.pass != d.pass2 {
+            self.backup = Some(BackupDialog {
+                error: Some("The two passphrases differ.".into()),
+                ..d
+            });
+            return;
+        }
+        let mut secrets = Vec::new();
+        if d.with_secrets {
+            use facterm_core::secrets::Secret;
+            for p in &self.library.lib.profiles {
+                for w in [Secret::Password, Secret::Passphrase, Secret::ProxyPassword] {
+                    if let Some(v) = self.library.secret(&p.id, w) {
+                        secrets.push(backup::SecretEntry {
+                            profile: p.id.clone(),
+                            which: backup::secret_name(w).into(),
+                            value: v,
+                        });
+                    }
+                }
+            }
+        }
+        let payload = backup::Payload {
+            created: facterm_core::known_hosts::now_rfc3339(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            library: self.library.lib.clone(),
+            secrets,
+        };
+        let Some(dest) = rfd::FileDialog::new()
+            .set_title("Save the encrypted backup")
+            .set_file_name("facterm-sessions.fctbak")
+            .save_file()
+        else {
+            return;
+        };
+        match backup::encrypt(&payload, &d.pass)
+            .and_then(|b| std::fs::write(&dest, b).map_err(|e| e.to_string()))
+        {
+            Ok(()) => {
+                self.audit(
+                    "export",
+                    &format!(
+                        "encrypted backup written, passwords included: {}",
+                        d.with_secrets
+                    ),
+                );
+                self.note(format!(
+                    "{} session(s) exported to {} (encrypted{}).",
+                    payload.library.profiles.len(),
+                    dest.display(),
+                    if d.with_secrets {
+                        ", with passwords"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+            Err(e) => self.note(format!("Export failed: {e}")),
+        }
+    }
+
+    pub fn audit(&self, kind: &str, msg: &str) {
+        let _ = self.audit.record(kind, msg);
+    }
+
+    /// Draws the lock screen when locked (sessions keep running). Returns
+    /// true when nothing else must be drawn.
+    fn lock_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+        self.update_theme(ctx);
+        if !self.locked
+            && self.settings.lock_hash.is_some()
+            && self.settings.lock_after_mins > 0
+            && self.last_activity.elapsed()
+                >= std::time::Duration::from_secs(u64::from(self.settings.lock_after_mins) * 60)
+        {
+            self.locked = true;
+            self.audit("lock", "locked after inactivity");
+        }
+        if self.settings.lock_hash.is_some() && self.settings.lock_after_mins > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs(5));
+        }
+        if !self.locked {
+            return false;
+        }
+        let Some(hash) = self.settings.lock_hash.clone() else {
+            self.locked = false;
+            return false;
+        };
+        let t = self.tokens;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(t.window))
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.3);
+                    ui.label(
+                        crate::ui::icons::rich(crate::ui::icons::LOCK, 40.0).color(t.text_dim),
+                    );
+                    crate::ui::kit::title(ui, "facterm is locked");
+                    ui.label(
+                        egui::RichText::new("Sessions and tunnels keep running.").color(t.text_dim),
+                    );
+                    ui.add_space(10.0);
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.unlock_input)
+                            .password(true)
+                            .hint_text("Password")
+                            .desired_width(240.0),
+                    );
+                    r.request_focus();
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if let Some(e) = &self.unlock_error {
+                        ui.colored_label(t.danger, e);
+                    }
+                    if crate::ui::kit::primary_button(ui, "Unlock", &t).clicked() || enter {
+                        if facterm_core::security::verify_password(&self.unlock_input, &hash) {
+                            self.locked = false;
+                            self.unlock_error = None;
+                            self.last_activity = std::time::Instant::now();
+                            self.audit("lock", "unlocked");
+                        } else {
+                            self.unlock_error = Some("Wrong password.".into());
+                            self.audit("lock", "failed unlock attempt");
+                        }
+                        self.unlock_input.clear();
+                    }
+                });
+            });
+        true
+    }
+
+    fn security_window(&mut self, ctx: &egui::Context, open: &mut bool) {
+        let t = self.tokens;
+        let store_kind = self.library.secrets.kind();
+        let hosts = self.known_hosts.hosts.lock().entries.len();
+        let agent_on = self.settings.agent.enabled;
+        let mut lock_now = false;
+        let mut set_pw: Option<Option<String>> = None;
+        let entries = self.audit.tail(200);
+        let audit_path = self.audit.path().to_path_buf();
+        egui::Window::new("Security center")
+            .open(open)
+            .collapsible(false)
+            .default_size([720.0, 560.0])
+            .show(ctx, |ui| {
+                use crate::ui::kit;
+                let ok = |b: bool| if b { t.success } else { t.warning };
+                kit::section_header(ui, "Status", &t);
+                egui::Grid::new("sec-status")
+                    .num_columns(2)
+                    .spacing([16.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Secret storage");
+                        ui.colored_label(
+                            ok(store_kind == facterm_core::secrets::StoreKind::Keychain),
+                            crate::ui::session_dialog::store_note(store_kind),
+                        );
+                        ui.end_row();
+                        ui.label("Unknown host keys");
+                        ui.colored_label(
+                            ok(self.settings.host_key_policy
+                                != facterm_core::known_hosts::HostKeyPolicy::AcceptNew),
+                            self.settings.host_key_policy.label(),
+                        );
+                        ui.end_row();
+                        ui.label("Known hosts");
+                        ui.label(format!("{hosts} key(s); a changed key is always refused"));
+                        ui.end_row();
+                        ui.label("AI agent connector");
+                        ui.colored_label(
+                            ok(!agent_on),
+                            if agent_on {
+                                "on (127.0.0.1, token, per-workspace access)"
+                            } else {
+                                "off"
+                            },
+                        );
+                        ui.end_row();
+                        ui.label("OSC 52 clipboard");
+                        ui.colored_label(
+                            ok(!self.settings.osc52_clipboard),
+                            if self.settings.osc52_clipboard {
+                                "allowed"
+                            } else {
+                                "blocked"
+                            },
+                        );
+                        ui.end_row();
+                        ui.label("App lock");
+                        ui.colored_label(
+                            ok(self.settings.lock_hash.is_some()),
+                            if self.settings.lock_hash.is_some() {
+                                "set"
+                            } else {
+                                "not set"
+                            },
+                        );
+                        ui.end_row();
+                    });
+                ui.add_space(8.0);
+                kit::section_header(ui, "App lock", &t);
+                let (pw, pw2, err) = &mut self.security_ui;
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(pw)
+                            .password(true)
+                            .hint_text("new password")
+                            .desired_width(160.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(pw2)
+                            .password(true)
+                            .hint_text("repeat")
+                            .desired_width(160.0),
+                    );
+                    if kit::secondary_button(ui, "Set password", &t).clicked() {
+                        if pw != pw2 {
+                            *err = Some("The passwords differ.".into());
+                        } else {
+                            match facterm_core::security::hash_password(pw) {
+                                Ok(h) => {
+                                    set_pw = Some(Some(h));
+                                    *err = None;
+                                }
+                                Err(e) => *err = Some(e),
+                            }
+                        }
+                        pw.clear();
+                        pw2.clear();
+                    }
+                    if self.settings.lock_hash.is_some() {
+                        if kit::secondary_button(ui, "Remove", &t).clicked() {
+                            set_pw = Some(None);
+                        }
+                        if kit::primary_button_icon(ui, crate::ui::icons::LOCK, "Lock now", &t)
+                            .clicked()
+                        {
+                            lock_now = true;
+                        }
+                    }
+                });
+                if let Some(e) = err {
+                    ui.colored_label(t.danger, e.as_str());
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Lock after");
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.lock_after_mins)
+                            .range(0..=480)
+                            .suffix(" min idle"),
+                    );
+                    ui.label(egui::RichText::new("(0 = only by hand)").color(t.text_dim));
+                });
+                ui.add_space(8.0);
+                kit::section_header(ui, "Audit log", &t);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(audit_path.display().to_string())
+                            .monospace()
+                            .size(11.0)
+                            .color(t.text_dim),
+                    );
+                    if ui.small_button("Open folder").clicked()
+                        && let Some(d) = audit_path.parent()
+                    {
+                        open_in_file_manager(d);
+                    }
+                });
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for e in &entries {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{}  [{}]  {}",
+                                    e.at, e.kind, e.message
+                                ))
+                                .monospace()
+                                .size(11.0),
+                            );
+                        }
+                    });
+            });
+        if let Some(h) = set_pw {
+            self.audit(
+                "lock",
+                if h.is_some() {
+                    "lock password set"
+                } else {
+                    "lock password removed"
+                },
+            );
+            self.settings.lock_hash = h;
+        }
+        if lock_now {
+            self.locked = true;
+            self.audit("lock", "locked by hand");
+        }
+    }
+
+    fn open_tool(&mut self, tool: crate::shortcuts::Tool) {
+        if !self.tools_open.contains(&tool) {
+            self.tools_open.push(tool);
+        }
+        if tool == crate::shortcuts::Tool::Import
+            && matches!(self.import_ui.step, crate::ui::import::Step::Report(_))
+        {
+            self.import_ui = Default::default();
+        }
+    }
+
+    fn import_window(&mut self, ctx: &egui::Context, open: &mut bool) {
+        use crate::ui::import::{self as imp, PickHow};
+        let importers = facterm_core::import::all_importers();
+        let lib = self.library.lib.clone();
+        let t = self.tokens;
+        let act = imp::show(ctx, open, &mut self.import_ui, &importers, &t, |i, how| {
+            let pick_file = |title: &str, exts: &[&str]| {
+                let mut d = rfd::FileDialog::new().set_title(title);
+                let exts: Vec<&str> = exts.iter().copied().filter(|e| !e.is_empty()).collect();
+                if !exts.is_empty() {
+                    d = d.add_filter("Sessions", &exts);
+                }
+                d.add_filter("All files", &["*"]).pick_file()
+            };
+            match how {
+                PickHow::Detect => {
+                    let path = pick_file("Choose a sessions file", &[])?;
+                    Some(imp::read_file(&path).and_then(|f| {
+                        let found = importers
+                            .iter()
+                            .enumerate()
+                            .map(|(n, im)| (im.detect(&f), n))
+                            .filter(|(c, _)| *c > facterm_core::import::Confidence::No)
+                            .max_by_key(|(c, _)| *c)
+                            .map(|(_, n)| n)
+                            .ok_or_else(|| {
+                                format!("{} is not a format facterm recognises.", f.file_name())
+                            })?;
+                        Ok(imp::preview_step(
+                            &importers,
+                            found,
+                            f.path.clone(),
+                            &[f],
+                            &lib,
+                        ))
+                    }))
+                }
+                PickHow::File => {
+                    let im = &importers[i];
+                    let path = pick_file(&format!("Choose a {} file", im.name()), im.extensions())?;
+                    Some(
+                        imp::read_file(&path)
+                            .map(|f| imp::preview_step(&importers, i, f.path.clone(), &[f], &lib)),
+                    )
+                }
+                PickHow::Folder => {
+                    let dir = rfd::FileDialog::new()
+                        .set_title("Choose the Remmina profile folder")
+                        .pick_folder()?;
+                    Some(imp::read_remmina_dir(&dir).map(|files| {
+                        imp::preview_step(
+                            &importers,
+                            i,
+                            dir.to_string_lossy().into_owned(),
+                            &files,
+                            &lib,
+                        )
+                    }))
+                }
+                PickHow::Default => {
+                    let path = directories::BaseDirs::new()?
+                        .home_dir()
+                        .join(".ssh")
+                        .join("config");
+                    Some(
+                        facterm_core::import::openssh::load_with_includes(&path)
+                            .map_err(|e| format!("{}: {e}", path.display()))
+                            .map(|files| {
+                                imp::preview_step(
+                                    &importers,
+                                    i,
+                                    path.to_string_lossy().into_owned(),
+                                    &files,
+                                    &lib,
+                                )
+                            }),
+                    )
+                }
+            }
+        });
+        if let Some(imp::Action::Import {
+            importer,
+            parsed,
+            sel,
+        }) = act
+        {
+            let im = &importers[importer];
+            let out = im.import(&parsed, &sel, &self.library.lib);
+            match self.library.apply_import(out) {
+                Ok(report) => {
+                    let n = report.added.len() + report.replaced.len();
+                    self.import_ui.step = imp::Step::Report(report.text());
+                    self.note(format!("{}: {n} session(s) imported.", im.name()));
+                    self.audit(
+                        "import",
+                        &format!(
+                            "{}: {n} session(s), {} secret(s) stored",
+                            im.name(),
+                            report.secrets_stored
+                        ),
+                    );
+                }
+                Err(e) => self.import_ui.error = Some(e),
+            }
+        }
+    }
+
+    /// Background links for these profiles (connecting when needed).
+    fn links_for(&mut self, ids: &[String]) -> HashMap<String, crate::headless::Link> {
+        let mut out = HashMap::new();
+        for id in ids {
+            let Some(p) = self.library.lib.get(id).cloned() else {
+                continue;
+            };
+            let deps = ConnectDeps {
+                library: &self.library.lib,
+                secrets: self.library.secrets.as_ref(),
+                host_keys: self.known_hosts.clone(),
+                sims: &self.sims,
+                host_key_policy: self.settings.host_key_policy,
+            };
+            out.insert(id.clone(), self.headless.ensure(&p, &deps));
+        }
+        out
+    }
+
+    fn tick_monitoring(&mut self, ctx: &egui::Context) {
+        if self.monitor_ui.servers.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = self
+            .monitor_ui
+            .servers
+            .iter()
+            .map(|s| s.profile_id.clone())
+            .collect();
+        let links = self.links_for(&ids);
+        let rt = self.headless.runtime();
+        for n in self.monitor_ui.tick(&rt, |id| links.get(id).cloned()) {
+            self.note(format!("Monitoring: {n}"));
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
+    fn ssh_profiles(&self) -> Vec<SessionProfile> {
+        let mut v: Vec<SessionProfile> = self
+            .library
+            .lib
+            .profiles
+            .iter()
+            .filter(|p| p.ssh().is_some())
+            .cloned()
+            .collect();
+        v.sort_by(|a, b| facterm_core::library::natural_cmp(&a.name, &b.name));
+        v
+    }
+
+    fn tick_automation(&mut self, ctx: &egui::Context) {
+        let ids = self.automation_ui.target_ids();
+        let links = self.links_for(&ids);
+        let rt = self.headless.runtime();
+        let before = self.automation_ui.history.runs.len();
+        self.automation_ui.tick(&rt, &links);
+        if self.automation_ui.history.runs.len() != before
+            && let Some(r) = self.automation_ui.history.runs.last()
+        {
+            let (ok, fail) = r.summary();
+            let msg = format!(
+                "snippet “{}” ({:?}) on {} session(s): {ok} ok, {fail} failed",
+                r.snippet_name,
+                r.risk,
+                r.results.len()
+            );
+            self.audit("automation", &msg);
+        }
+        if self.automation_ui.dirty {
+            self.automation_ui.dirty = false;
+            use facterm_core::snippets::{RunHistory, SnippetLibrary};
+            if let Err(e) = self
+                .store
+                .save(SnippetLibrary::FILE, &self.automation_ui.lib)
+                .and_then(|_| {
+                    self.store
+                        .save(RunHistory::FILE, &self.automation_ui.history)
+                })
+            {
+                self.note(format!("Snippets could not be saved: {e}"));
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(300));
+    }
+
+    fn tick_backups(&mut self, ctx: &egui::Context) {
+        let ids = self.backups_ui.wanted_sessions();
+        let links = self.links_for(&ids);
+        let rt = self.headless.runtime();
+        for n in self.backups_ui.tick(&rt, &links) {
+            self.note(n);
+        }
+        if self.backups_ui.dirty {
+            self.backups_ui.dirty = false;
+            if let Err(e) = self.store.save(
+                facterm_core::confbackup::BackupConfig::FILE,
+                &self.backups_ui.cfg,
+            ) {
+                self.note(format!("Backup settings could not be saved: {e}"));
+            }
+        }
+        if self.backups_ui.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
+    }
+
+    fn tool_windows(&mut self, ctx: &egui::Context) {
+        self.tick_monitoring(ctx);
+        self.tick_backups(ctx);
+        self.tick_automation(ctx);
+        use crate::shortcuts::Tool;
+        let t = self.tokens;
+        for tool in self.tools_open.clone() {
+            let mut open = true;
+            match tool {
+                Tool::Tunnels => {
+                    let groups = self.tunnel_groups();
+                    let lib = self.library.lib.clone();
+                    let ssh: Vec<&SessionProfile> = {
+                        let mut v: Vec<&SessionProfile> =
+                            lib.profiles.iter().filter(|p| p.ssh().is_some()).collect();
+                        v.sort_by(|a, b| facterm_core::library::natural_cmp(&a.name, &b.name));
+                        v
+                    };
+                    let acts = crate::ui::tunnels::show(
+                        ctx,
+                        &mut open,
+                        &mut self.tunnels_ui,
+                        &groups,
+                        &ssh,
+                        &t,
+                    );
+                    for a in acts {
+                        match a {
+                            crate::ui::tunnels::Action::Connect(id) => {
+                                self.audit(
+                                    "tunnel",
+                                    &format!("background tunnels started for session {id}"),
+                                );
+                                if let Some(p) = lib.get(&id).cloned() {
+                                    let deps = ConnectDeps {
+                                        library: &self.library.lib,
+                                        secrets: self.library.secrets.as_ref(),
+                                        host_keys: self.known_hosts.clone(),
+                                        sims: &self.sims,
+                                        host_key_policy: self.settings.host_key_policy,
+                                    };
+                                    self.headless.connect(&p, &deps);
+                                }
+                            }
+                            crate::ui::tunnels::Action::Disconnect(id) => {
+                                self.headless.disconnect(&id)
+                            }
+                            crate::ui::tunnels::Action::SaveToProfile(id, fws) => {
+                                if let Some(mut p) = self.library.lib.get(&id).cloned()
+                                    && let facterm_core::profile::SessionKind::Ssh(s) = &mut p.kind
+                                {
+                                    s.forwards = fws;
+                                    self.library.lib.upsert(p);
+                                    match self.library.save() {
+                                        Ok(()) => self
+                                            .note("The forwards were saved in the session.".into()),
+                                        Err(e) => self.note(e),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ctx.request_repaint_after(std::time::Duration::from_millis(500));
+                }
+                Tool::Import => self.import_window(ctx, &mut open),
+                Tool::Monitoring => {
+                    let ssh = self.ssh_profiles();
+                    let refs: Vec<&SessionProfile> = ssh.iter().collect();
+                    crate::ui::monitoring::show(ctx, &mut open, &mut self.monitor_ui, &refs, &t)
+                }
+                Tool::Automation => {
+                    let ssh = self.ssh_profiles();
+                    let refs: Vec<&SessionProfile> = ssh.iter().collect();
+                    crate::ui::automation::show(ctx, &mut open, &mut self.automation_ui, &refs, &t)
+                }
+                Tool::Backups => {
+                    let ssh = self.ssh_profiles();
+                    let refs: Vec<&SessionProfile> = ssh.iter().collect();
+                    crate::ui::backups::show(ctx, &mut open, &mut self.backups_ui, &refs, &t)
+                }
+                Tool::Security => self.security_window(ctx, &mut open),
+                Tool::NetTools => {
+                    let rt = self.headless.runtime();
+                    crate::ui::nettools::show(ctx, &mut open, &mut self.nettools_ui, &rt, &t)
+                }
+            }
+            if !open {
+                self.tools_open.retain(|x| *x != tool);
+            }
+        }
+    }
+
+    /// A password or code asked by a background connection.
+    fn question_dialog(&mut self, ctx: &egui::Context) {
+        if self.question.is_none() {
+            self.question = self.headless.take_question().map(|q| (q, String::new()));
+        }
+        let Some((q, answer)) = &mut self.question else {
+            return;
+        };
+        let t = self.tokens;
+        let mut done: Option<Option<String>> = None;
+        egui::Modal::new(egui::Id::unique("headless-question")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            crate::ui::kit::title(ui, &q.session);
+            ui.add_space(6.0);
+            ui.label(q.req.text.trim());
+            let r = ui.add(
+                egui::TextEdit::singleline(answer)
+                    .password(!q.req.echo)
+                    .desired_width(f32::INFINITY),
+            );
+            r.request_focus();
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if crate::ui::kit::primary_button(ui, "Continue", &t).clicked() || enter {
+                    done = Some(Some(std::mem::take(answer)));
+                }
+                if crate::ui::kit::secondary_button(ui, "Cancel", &t).clicked() {
+                    done = Some(None);
+                }
+            });
+        });
+        if let Some(a) = done
+            && let Some((q, _)) = self.question.take()
+        {
+            let _ = q.req.reply.send(a);
+        }
+    }
+
     fn overlay_open(&self) -> bool {
         self.modal.is_some()
             || self.dialog.is_some()
@@ -2668,6 +3706,8 @@ impl FactermApp {
             || self.palette.is_some()
             || self.settings_open
             || self.tftp_open
+            || !self.tools_open.is_empty()
+            || self.question.is_some()
             || self.import_report.is_some()
             || self.ai.settings.is_some()
             || self.ai.confirm_run.is_some()
@@ -2710,7 +3750,7 @@ impl FactermApp {
                     form.kind = kind;
                     self.dialog = Some(form);
                 }
-                H::Import => self.import_mobaxterm(),
+                H::Import => self.open_tool(crate::shortcuts::Tool::Import),
                 H::SetView(v) => self.settings.home_view = Some(v),
             }
         }
@@ -2820,6 +3860,12 @@ impl FactermApp {
 
 impl eframe::App for FactermApp {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if !raw.events.is_empty() {
+            self.last_activity = std::time::Instant::now();
+        }
+        if self.locked {
+            return;
+        }
         // Clipboard shortcuts are disabled in eframe so Ctrl+C reaches shells.
         // Re-create them for text fields (anything that is not a terminal).
         if self.terminal_focused {
@@ -2860,6 +3906,9 @@ impl eframe::App for FactermApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.lock_screen(ui, &ctx) {
+            return;
+        }
         self.smoke.tick(&ctx);
         for cmd in take_commands(&ctx, self.os) {
             self.run(&ctx, cmd);
@@ -3073,6 +4122,9 @@ impl eframe::App for FactermApp {
             tftp_open: self.tftp_open,
             ai_on: self.ai.open,
             settings_open: self.settings_open,
+            tools_open: self.tools_open.clone(),
+            tools: crate::tools::RAIL.to_vec(),
+            tunnels_active: self.active_tunnels(),
             agent: self
                 .agent
                 .as_ref()
@@ -3400,7 +4452,11 @@ impl eframe::App for FactermApp {
                     crate::ui::settings::Action::RemoveHost(h, p) => self.known_hosts.remove(&h, p),
                     crate::ui::settings::Action::Import => self.import_from_electron(),
                     crate::ui::settings::Action::AiSettings => self.open_ai_settings(),
-                    crate::ui::settings::Action::ImportMobaxterm => self.import_mobaxterm(),
+                    crate::ui::settings::Action::ImportMobaxterm => {
+                        self.open_tool(crate::shortcuts::Tool::Import)
+                    }
+                    crate::ui::settings::Action::ExportBackup => self.export_backup(),
+                    crate::ui::settings::Action::RestoreBackup => self.restore_backup(),
                     crate::ui::settings::Action::Agent(crate::ui::agent::SettingsAction::Copy(
                         text,
                     )) => ctx.copy_text(text),
@@ -3419,6 +4475,10 @@ impl eframe::App for FactermApp {
                 }
             }
         }
+        self.tool_windows(&ctx);
+        self.poll_remote(&ctx);
+        self.question_dialog(&ctx);
+        self.backup_dialog(&ctx);
         self.dialogs(&ctx);
         self.persist(&ctx);
 
@@ -3603,6 +4663,9 @@ impl crate::agent::Host for FactermApp {
                             SessionKind::Telnet(_) => "telnet",
                             SessionKind::Serial(_) => "serial",
                             SessionKind::Sim { .. } => "simulated",
+                            SessionKind::Rdp(_) => "rdp",
+                            SessionKind::Vnc(_) => "vnc",
+                            SessionKind::Web(_) => "web",
                             SessionKind::Unsupported { .. } => "unsupported",
                         },
                         state: crate::ui::statusbar::status_word(&self.sessions.status(p)),

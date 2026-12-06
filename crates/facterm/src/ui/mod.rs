@@ -1,12 +1,17 @@
 pub mod agent;
 pub mod ai_panel;
 pub mod analysis;
+pub mod automation;
+pub mod backups;
 pub mod chrome;
 pub mod dialogs;
 pub mod explorer;
 pub mod home;
 pub mod icons;
+pub mod import;
 pub mod kit;
+pub mod monitoring;
+pub mod nettools;
 pub mod palette;
 pub mod panes;
 pub mod rail;
@@ -18,3 +23,4 @@ pub mod tabbar;
 #[cfg(test)]
 pub mod test_util;
 pub mod tftp;
+pub mod tunnels;

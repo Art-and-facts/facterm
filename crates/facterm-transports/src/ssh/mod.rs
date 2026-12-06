@@ -3,6 +3,9 @@
 
 pub mod algos;
 pub mod auth;
+pub mod conn;
+pub mod forward;
+pub mod socks;
 
 pub use auth::AgentSource;
 
@@ -71,6 +74,14 @@ pub struct SshConfig {
     pub auth_timeout: Duration,
     /// Reach the first hop through this proxy.
     pub proxy: Option<crate::proxy::ProxyTarget>,
+    /// Forwards started once the session is up (those marked auto-start).
+    pub forwards: Vec<facterm_core::profile::PortForward>,
+    pub agent_forwarding: bool,
+    pub compression: bool,
+    /// Unanswered keepalives before the connection is dropped.
+    pub keepalive_max: usize,
+    /// Unknown host keys: ask, trust on first use, or refuse.
+    pub host_key_policy: facterm_core::known_hosts::HostKeyPolicy,
 }
 
 impl SshConfig {
@@ -84,6 +95,11 @@ impl SshConfig {
             agent_override: None,
             auth_timeout: Duration::from_secs(30),
             proxy: None,
+            forwards: Vec::new(),
+            agent_forwarding: false,
+            compression: false,
+            keepalive_max: 3,
+            host_key_policy: facterm_core::known_hosts::HostKeyPolicy::AcceptNew,
         }
     }
 }
@@ -97,13 +113,37 @@ pub trait HostKeys: Send + Sync {
 pub struct SshTransport {
     cfg: SshConfig,
     host_keys: Arc<dyn HostKeys>,
+    routes: forward::RemoteRoutes,
 }
 
 impl SshTransport {
     pub fn new(cfg: SshConfig, host_keys: Arc<dyn HostKeys>) -> SshTransport {
-        SshTransport { cfg, host_keys }
+        SshTransport {
+            cfg,
+            host_keys,
+            routes: Default::default(),
+        }
     }
 }
+
+/// A question asked during a headless connection (no terminal): the UI
+/// shows it and answers through `reply` (`None` cancels).
+pub struct PromptRequest {
+    pub text: String,
+    pub echo: bool,
+    pub reply: tokio::sync::oneshot::Sender<Option<String>>,
+}
+
+impl std::fmt::Debug for PromptRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PromptRequest")
+            .field("text", &self.text)
+            .field("echo", &self.echo)
+            .finish_non_exhaustive()
+    }
+}
+
+pub type Prompter = mpsc::UnboundedSender<PromptRequest>;
 
 /// Why a session ended early.
 enum Fail {
@@ -135,6 +175,10 @@ struct Io {
     /// Limit for one server reply in `race`, and who is waited on.
     step_limit: Duration,
     step_label: String,
+    /// Headless: questions go here instead of the terminal. With no
+    /// prompter and no terminal, questions fail.
+    prompter: Option<Prompter>,
+    headless: bool,
 }
 
 impl Io {
@@ -150,6 +194,28 @@ impl Io {
 
     /// Ask a question in the terminal and read the answer.
     async fn prompt(&mut self, text: &str, echo: bool) -> Result<String, Fail> {
+        if self.headless {
+            let Some(p) = &self.prompter else {
+                return Err(Fail::Msg(format!(
+                    "“{}” needs an answer typed by hand. Save the password in the session, or use a key or the SSH agent.",
+                    text.trim().trim_end_matches(':')
+                )));
+            };
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if p.send(PromptRequest {
+                text: text.to_string(),
+                echo,
+                reply: tx,
+            })
+            .is_err()
+            {
+                return Err(Fail::Closed);
+            }
+            return match rx.await {
+                Ok(Some(a)) => Ok(a),
+                _ => Err(Fail::Msg("Authentication cancelled.".into())),
+            };
+        }
         // Like OpenSSH's readpassphrase: keys typed before the question was
         // shown (an impatient Enter) must not become the answer.
         self.typed_ahead.clear();
@@ -223,12 +289,14 @@ struct HostState {
     refused: Option<String>,
 }
 
-struct Client {
+pub(crate) struct Client {
     host: String,
     port: u16,
     keys: Arc<dyn HostKeys>,
     state: Arc<Mutex<HostState>>,
     ev: mpsc::Sender<Event>,
+    routes: forward::RemoteRoutes,
+    agent_forwarding: bool,
 }
 
 impl client::Handler for Client {
@@ -270,6 +338,47 @@ impl client::Handler for Client {
                 Ok(false)
             }
         }
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        // Only forwards facterm asked for are accepted.
+        let route = self
+            .routes
+            .lock()
+            .get(&(connected_address.to_string(), connected_port))
+            .cloned();
+        match route {
+            Some(r) => {
+                reply.accept().await;
+                tokio::spawn(forward::serve_forwarded(r, channel));
+            }
+            None => drop(reply),
+        }
+        Ok(())
+    }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        if self.agent_forwarding {
+            reply.accept().await;
+            tokio::spawn(forward::serve_agent(channel));
+        } else {
+            drop(reply);
+        }
+        Ok(())
     }
 }
 
@@ -329,10 +438,18 @@ impl SshTransport {
         via: Option<&Hop>,
         prefix: &str,
     ) -> Result<(Hop, Arc<Mutex<HostState>>), Fail> {
+        let mut preferred = algos::preferred(t.legacy);
+        if self.cfg.compression {
+            preferred.compression = std::borrow::Cow::Borrowed(&[
+                russh::compression::ZLIB_LEGACY,
+                russh::compression::ZLIB,
+                russh::compression::NONE,
+            ]);
+        }
         let config = Arc::new(client::Config {
-            preferred: algos::preferred(t.legacy),
+            preferred,
             keepalive_interval: (!self.cfg.keepalive.is_zero()).then_some(self.cfg.keepalive),
-            keepalive_max: 3,
+            keepalive_max: self.cfg.keepalive_max.max(1),
             inactivity_timeout: None,
             nodelay: true,
             ..Default::default()
@@ -344,6 +461,9 @@ impl SshTransport {
             keys: self.host_keys.clone(),
             state: state.clone(),
             ev: io.ev.clone(),
+            routes: self.routes.clone(),
+            // Only the target is asked to forward the agent, so only it can open such channels.
+            agent_forwarding: self.cfg.agent_forwarding,
         };
         let fut = async {
             match via {
@@ -696,6 +816,47 @@ impl SshTransport {
             };
             io.step_limit = self.cfg.connect_timeout + Duration::from_secs(1);
             let (mut hop, state) = self.connect_hop(io, t, hops.last(), &err_prefix).await?;
+            // Decide on an unknown key before any credential is sent.
+            let pending = state.lock().pending.clone();
+            if let Some((alg, fp)) = pending {
+                use facterm_core::known_hosts::{HostKeyPolicy, is_yes};
+                match self.cfg.host_key_policy {
+                    HostKeyPolicy::AcceptNew => {}
+                    HostKeyPolicy::Strict => {
+                        let _ = hop
+                            .handle
+                            .disconnect(Disconnect::ByApplication, "", "en")
+                            .await;
+                        return Err(Fail::Msg(format!(
+                            "{err_prefix}The host key of {} is not in the known-hosts list and strict checking is on ({alg} {fp}). Trust it in Settings → SSH, or change the host-key policy.",
+                            hostport(&t.host, t.port)
+                        )));
+                    }
+                    HostKeyPolicy::Ask => {
+                        let q = format!(
+                            "{prompt_prefix}The authenticity of {} can't be established.\r\n{alg} key fingerprint is {fp}.\r\nTrust this key and continue (yes/no)? ",
+                            hostport(&t.host, t.port)
+                        );
+                        let a = io.prompt(&q, true).await?;
+                        if !is_yes(&a) {
+                            let _ = hop
+                                .handle
+                                .disconnect(Disconnect::ByApplication, "", "en")
+                                .await;
+                            return Err(Fail::Msg(format!(
+                                "{err_prefix}Host key not trusted; nothing was sent to {}.",
+                                hostport(&t.host, t.port)
+                            )));
+                        }
+                        state.lock().pending = None;
+                        self.host_keys.trust(&t.host, t.port, &alg, &fp);
+                        io.out(format!(
+                            "\x1b[33m{prompt_prefix}Host key trusted: {fp}\x1b[0m\r\n"
+                        ))
+                        .await;
+                    }
+                }
+            }
             io.step_limit = self.cfg.auth_timeout;
             // Prompts and notes carry "[jump host …] "; a failure is reported
             // once, with the "jump host …: " prefix.
@@ -762,8 +923,29 @@ impl SshTransport {
         ))
         .await?
         .map_err(failed)?;
+        if self.cfg.agent_forwarding
+            && let Err(e) = io.race(ch.agent_forward(true)).await?
+        {
+            io.line(&format!("\x1b[33mAgent forwarding was refused: {e}\x1b[0m"))
+                .await;
+        }
         io.race(ch.request_shell(true)).await?.map_err(failed)?;
         let _ = io.ev.send(Event::State(ConnState::Connected)).await;
+        let tunnels = forward::TunnelManager::new(
+            Arc::downgrade(&target),
+            tokio::runtime::Handle::current(),
+            self.routes.clone(),
+        );
+        for fw in self.cfg.forwards.iter().filter(|f| f.auto_start) {
+            use facterm_core::tunnel::TunnelControl;
+            tunnels.start(fw.clone());
+        }
+        let _ = io
+            .ev
+            .send(Event::Tunnels(facterm_core::tunnel::Tunnels(
+                tunnels.clone(),
+            )))
+            .await;
         let _ = io
             .ev
             .send(Event::Files(Files(Arc::new(SftpBackend::new(
@@ -810,6 +992,7 @@ impl SshTransport {
                 },
             }
         }
+        tunnels.stop_all();
         let _ = wr.close().await;
         let _ = target.disconnect(Disconnect::ByApplication, "", "en").await;
         for hop in hops.iter().rev() {
@@ -862,6 +1045,8 @@ impl Transport for SshTransport {
             typed_ahead: Default::default(),
             step_limit: self.cfg.auth_timeout.max(self.cfg.connect_timeout),
             step_label: String::new(),
+            prompter: None,
+            headless: false,
         };
         let error = match self.session(&mut io).await {
             Ok(()) | Err(Fail::Closed) => None,

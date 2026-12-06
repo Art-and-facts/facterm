@@ -13,6 +13,10 @@ pub const FONT_DEFAULT: f32 = 13.0;
 pub struct Settings {
     pub version: u32,
     pub theme: ThemePref,
+    /// Neutral grey family of the interface.
+    pub tint: crate::theme::Tint,
+    /// Interface zoom (fonts and controls), 0.8 to 1.5.
+    pub ui_scale: f32,
     pub font_size: f32,
     pub sidebar: bool,
     pub sidebar_w: f32,
@@ -33,6 +37,12 @@ pub struct Settings {
     pub highlight_scheme: facterm_core::highlight::Scheme,
     pub highlight_rules: Vec<facterm_core::highlight::Rule>,
     pub agent: AgentPrefs,
+    /// Unknown SSH host keys: ask (default), trust on first use, or refuse.
+    pub host_key_policy: facterm_core::known_hosts::HostKeyPolicy,
+    /// App lock password hash (`None`: no lock).
+    pub lock_hash: Option<String>,
+    /// Lock after this many idle minutes (0 = only by hand).
+    pub lock_after_mins: u32,
 }
 
 /// The MCP agent connector.
@@ -162,6 +172,8 @@ impl Default for Settings {
         Settings {
             version: Self::VERSION,
             theme: ThemePref::System,
+            tint: crate::theme::Tint::Graphite,
+            ui_scale: 1.0,
             font_size: FONT_DEFAULT,
             sidebar: true,
             sidebar_w: SIDEBAR_W.1,
@@ -176,6 +188,9 @@ impl Default for Settings {
             highlight_scheme: facterm_core::highlight::Scheme::Network,
             highlight_rules: Vec::new(),
             agent: AgentPrefs::default(),
+            host_key_policy: Default::default(),
+            lock_hash: None,
+            lock_after_mins: 0,
         }
     }
 }
@@ -185,6 +200,11 @@ impl Settings {
 
     /// Values clamped to their valid ranges.
     pub fn normalized(mut self) -> Settings {
+        self.ui_scale = if self.ui_scale.is_finite() {
+            self.ui_scale.clamp(0.8, 1.5)
+        } else {
+            1.0
+        };
         self.font_size = if self.font_size.is_finite() {
             self.font_size.clamp(FONT_MIN, FONT_MAX)
         } else {

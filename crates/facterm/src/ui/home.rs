@@ -879,7 +879,10 @@ fn empty_state(ui: &mut egui::Ui, t: &Tokens, out: &mut Vec<Action>) {
             }
         });
         ui.add_space(10.0);
-        if ui.link("Import MobaXterm sessions…").clicked() {
+        if ui
+            .link("Import sessions (MobaXterm, Remmina, Royal TS, OpenSSH)…")
+            .clicked()
+        {
             out.push(Action::Import);
         }
     });

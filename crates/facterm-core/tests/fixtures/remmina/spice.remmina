@@ -1,0 +1,5 @@
+[remmina]
+name=vm spice
+protocol=SPICE
+server=192.0.2.50:5930
+usetls=true

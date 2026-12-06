@@ -1539,6 +1539,8 @@ dependencies = [
  "egui",
  "facterm-core",
  "facterm-mcp",
+ "facterm-net",
+ "facterm-rdesk",
  "facterm-term",
  "facterm-tftp",
  "facterm-transports",
@@ -1566,11 +1568,14 @@ dependencies = [
  "base64 0.23.1",
  "cbc",
  "chacha20poly1305",
+ "des",
  "directories",
+ "flate2",
  "getrandom 0.4.3",
  "keyring",
  "parking_lot 0.13.0",
  "pbkdf2",
+ "quick-xml",
  "regex",
  "serde",
  "serde_json",
@@ -1600,6 +1605,32 @@ dependencies = [
  "tokio-util",
  "tower-service",
  "ureq",
+]
+
+[[package]]
+name = "facterm-net"
+version = "0.2.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
+name = "facterm-rdesk"
+version = "0.2.0"
+dependencies = [
+ "des",
+ "facterm-core",
+ "flate2",
+ "parking_lot 0.13.0",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

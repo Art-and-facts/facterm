@@ -1,0 +1,6 @@
+[remmina]
+name=files
+protocol=SFTP
+server=files.example.com
+username=ftpuser
+ssh_auth=2

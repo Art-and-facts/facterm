@@ -1,0 +1,11 @@
+
+Pinging 192.0.2.1 with 32 bytes of data:
+Reply from 192.0.2.1: bytes=32 time=10ms TTL=117
+Reply from 192.0.2.1: bytes=32 time=12ms TTL=117
+Request timed out.
+Reply from 192.0.2.1: bytes=32 time=11ms TTL=117
+
+Ping statistics for 192.0.2.1:
+    Packets: Sent = 4, Received = 3, Lost = 1 (25% loss),
+Approximate round trip times in milli-seconds:
+    Minimum = 10ms, Maximum = 12ms, Average = 11ms

@@ -1,0 +1,105 @@
+{
+  "Name": "Synthesized rJSON",
+  "Objects": [
+    {
+      "Type": "Credential",
+      "Name": "Root",
+      "Username": "root",
+      "Password": "rjson-plain-pw",
+      "ID": "000001",
+      "Path": "/Client A\\Credentials"
+    },
+    {
+      "Type": "SecureGateway",
+      "Name": "Gateway A",
+      "ID": "gw-a",
+      "ComputerName": "gw.example.com",
+      "Port": 2200,
+      "Username": "gwuser",
+      "Password": "gw-plain-pw"
+    },
+    {
+      "Type": "Folder",
+      "Name": "Client A",
+      "CredentialID": "000001",
+      "Objects": [
+        {
+          "Type": "Folder",
+          "Name": "Connections",
+          "CredentialsFromParent": true,
+          "Objects": [
+            {
+              "type": "TerminalConnection",
+              "terminalConnectionType": "SSH",
+              "name": "VM01",
+              "computerName": "vm01.example.com",
+              "credentialsFromParent": true,
+              "secureGatewayID": "gw-a",
+              "Description": "The first VM",
+              "Favorite": true
+            },
+            {
+              "Type": "TerminalConnection",
+              "TerminalConnectionType": "Telnet",
+              "Name": "old switch",
+              "ComputerName": "192.0.2.20",
+              "Port": 2323
+            },
+            {
+              "Type": "TerminalConnection",
+              "TerminalConnectionType": "SerialPort",
+              "Name": "serial console",
+              "SerialPortName": "COM3",
+              "BaudRate": 9600,
+              "Parity": "Odd",
+              "StopBits": "Two"
+            },
+            {
+              "Type": "RemoteDesktopConnection",
+              "Name": "Hyper-V VM 01",
+              "ComputerName": "hyperv-vm-01.example.com",
+              "Username": "EXAMPLE\\admin",
+              "Password": "rdp-plain-pw",
+              "ConsoleSession": true,
+              "RemoteDesktopGatewayComputerName": "rdg.example.com",
+              "ResizeMode": "SmartSizing",
+              "SecureGatewayUsage": "Never",
+              "SecureGatewayID": "gw-a"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "Type": "VNCConnection",
+      "Name": "lab kvm",
+      "Path": "Client B",
+      "ComputerName": "192.0.2.40",
+      "Port": 5902,
+      "CredentialName": "Root",
+      "SecureGatewayID": "gw-a"
+    },
+    {
+      "Type": "WebConnection",
+      "Name": "wiki",
+      "URL": "https://wiki.example.com/",
+      "Path": "Client B"
+    },
+    {
+      "Type": "FileTransferConnection",
+      "FileTransferConnectionType": "SFTP",
+      "Name": "files",
+      "ComputerName": "files.example.com",
+      "Username": "ftp",
+      "KeyFilePath": "~/.ssh/id_rsa",
+      "KeyFilePassphrase": "kp-plain"
+    },
+    {
+      "Type": "TeamViewerConnection",
+      "Name": "helpdesk",
+      "ComputerName": "123456789"
+    },
+    { "Type": "ToDo", "Name": "To-Do", "Description": "Add content", "Path": "Client B" },
+    { "Type": "DynamicFolder", "Name": "Dynamic", "Script": "echo" }
+  ]
+}

@@ -1,0 +1,12 @@
+[remmina]
+name=legacy box
+group=Old
+protocol=SSH
+server=198.51.100.5
+ssh_enabled=1
+ssh_server=
+ssh_username=olduser
+ssh_auth=2
+ssh_loopback=0
+save_ssh_server=1
+save_ssh_username=1

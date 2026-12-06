@@ -14,6 +14,7 @@ fn ssh(id: &str, name: &str, folder: &str) -> SessionProfile {
             username: "admin".into(),
             ..SshProfile::default()
         }),
+        ..Default::default()
     }
 }
 
@@ -88,6 +89,7 @@ fn filter_requires_every_word() {
             host: "10.0.0.2".into(),
             username: "netops".into(),
         },
+        ..Default::default()
     };
     assert!(matches_filter(&sim, "simulated"));
     assert!(matches_filter(&sim, "NETOPS"));
@@ -192,6 +194,7 @@ fn wrap(kind: SessionKind) -> SessionProfile {
         folder: String::new(),
         color: None,
         kind,
+        ..Default::default()
     }
 }
 

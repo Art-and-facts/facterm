@@ -590,6 +590,9 @@ impl SidebarState {
                                 ),
                                 SessionKind::Local { .. } => ("local".to_string(), t.text_dim),
                                 SessionKind::Sim { .. } => ("sim".to_string(), t.warning),
+                                SessionKind::Rdp(r) => (r.host.clone(), t.text_dim),
+                                SessionKind::Vnc(v) => (v.host.clone(), t.text_dim),
+                                SessionKind::Web(_) => ("web".to_string(), t.text_dim),
                                 SessionKind::Unsupported { kind_name, .. } => {
                                     (kind_name.clone(), t.text_dim.gamma_multiply(0.6))
                                 }
@@ -639,8 +642,13 @@ impl SidebarState {
                                 SessionKind::Sim { .. } => {
                                     format!("{}\nSIMULATED device (no network)", p.name)
                                 }
+                                SessionKind::Rdp(_) | SessionKind::Vnc(_) | SessionKind::Web(_) => format!(
+                                    "{}\n{}",
+                                    p.name,
+                                    super::statusbar::endpoint(p)
+                                ),
                                 SessionKind::Unsupported { kind_name, host, .. } => format!(
-                                    "{}\nMobaXterm {kind_name} session {host} (facterm cannot open it)",
+                                    "{}\nImported {kind_name} session {host} (facterm cannot open it)",
                                     p.name
                                 ),
                             };
@@ -834,6 +842,7 @@ mod tests {
                 host: "10.0.0.1".into(),
                 ..SshProfile::default()
             }),
+            ..Default::default()
         }
     }
 

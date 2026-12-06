@@ -13,6 +13,7 @@ pub enum Item {
     Hosts,
     Files,
     Tftp,
+    Tool(crate::shortcuts::Tool),
     Ai,
     Agent,
     Settings,
@@ -27,6 +28,12 @@ pub struct View {
     pub tftp_open: bool,
     pub ai_on: bool,
     pub settings_open: bool,
+    /// Tool windows open now.
+    pub tools_open: Vec<crate::shortcuts::Tool>,
+    /// Tool windows to show in the rail (implemented ones).
+    pub tools: Vec<crate::shortcuts::Tool>,
+    /// Active tunnel count (dot on the Tunnels item).
+    pub tunnels_active: usize,
     /// None hides the item; Some(pending requests) shows it.
     pub agent: Option<usize>,
 }
@@ -37,9 +44,24 @@ pub fn item_command(item: Item) -> Option<AppCommand> {
         Item::Hosts => Some(AppCommand::ShowHome),
         Item::Files => Some(AppCommand::ToggleExplorer),
         Item::Tftp => Some(AppCommand::ToggleTftp),
+        Item::Tool(t) => Some(AppCommand::OpenTool(t)),
         Item::Ai => Some(AppCommand::ToggleAi),
         Item::Settings => Some(AppCommand::OpenSettings),
         Item::Agent => None,
+    }
+}
+
+/// Icon and label of a tool window.
+pub fn tool_face(tool: crate::shortcuts::Tool) -> (char, &'static str) {
+    use crate::shortcuts::Tool;
+    match tool {
+        Tool::Tunnels => (icons::ARROWS_LR, "Tunnels"),
+        Tool::NetTools => (icons::NETWORK, "Network tools"),
+        Tool::Monitoring => (icons::CHART_LINE, "Monitoring"),
+        Tool::Automation => (icons::CODE, "Snippets and automation"),
+        Tool::Backups => (icons::GIT_DIFF, "Configuration backups"),
+        Tool::Import => (icons::IMPORT, "Import sessions"),
+        Tool::Security => (icons::LOCK_KEY, "Security center"),
     }
 }
 
@@ -141,6 +163,23 @@ pub fn show(ui: &mut egui::Ui, v: &View, t: &Tokens, os: Os) -> Option<Item> {
             .circle_filled(egui::pos2(x + 11.0, y - 11.0), 3.5, t.success);
     }
     y += ITEM + 6.0;
+    for tool in &v.tools {
+        let (icon, text) = tool_face(*tool);
+        add(
+            ui,
+            y,
+            Item::Tool(*tool),
+            icon,
+            text,
+            v.tools_open.contains(tool),
+            true,
+        );
+        if *tool == crate::shortcuts::Tool::Tunnels && v.tunnels_active > 0 {
+            ui.painter()
+                .circle_filled(egui::pos2(x + 11.0, y - 11.0), 3.5, t.success);
+        }
+        y += ITEM + 6.0;
+    }
     add(
         ui,
         y,

@@ -27,6 +27,7 @@ struct Live {
     model: Arc<Mutex<TermModel>>,
     status: Arc<Mutex<PaneStatus>>,
     files: Arc<Mutex<Option<Files>>>,
+    tunnels: Arc<Mutex<Option<facterm_core::tunnel::Tunnels>>>,
 }
 
 pub struct SessionRuntime {
@@ -101,8 +102,10 @@ impl SessionRuntime {
         let model = Arc::new(Mutex::new(TermModel::new(size)));
         let status = Arc::new(Mutex::new(PaneStatus::Connecting));
         let files = Arc::new(Mutex::new(None));
+        let tunnels = Arc::new(Mutex::new(None));
         self.rt.spawn(transport.run(size.clamped(), ctl_rx, ev_tx));
 
+        let tn = tunnels.clone();
         let (m, st, fs, ctx, reply, notices) = (
             model.clone(),
             status.clone(),
@@ -176,6 +179,7 @@ impl SessionRuntime {
                             Event::Exited { error: None } => *st.lock() = PaneStatus::Closed,
                             Event::Exited { error: Some(e) } => *st.lock() = PaneStatus::Error(e),
                             Event::Files(f) => *fs.lock() = Some(f),
+                            Event::Tunnels(t) => *tn.lock() = Some(t),
                         }
                     }
                 }
@@ -211,6 +215,7 @@ impl SessionRuntime {
                 model,
                 status,
                 files,
+                tunnels,
             },
         );
     }
@@ -269,6 +274,16 @@ impl SessionRuntime {
         self.panes
             .get(&pane)
             .and_then(|l| l.files.lock().as_ref().map(|f| f.0.clone()))
+    }
+
+    /// The port forwards of a live SSH pane.
+    pub fn tunnels(&self, pane: PaneId) -> Option<facterm_core::tunnel::Tunnels> {
+        let l = self.panes.get(&pane)?;
+        if matches!(*l.status.lock(), PaneStatus::Connected) {
+            l.tunnels.lock().clone()
+        } else {
+            None
+        }
     }
 
     pub fn runtime(&self) -> tokio::runtime::Handle {
