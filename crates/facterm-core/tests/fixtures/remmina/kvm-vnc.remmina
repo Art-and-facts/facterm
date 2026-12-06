@@ -1,0 +1,15 @@
+[remmina]
+name=kvm console
+group=Lab/Consoles
+protocol=VNC
+server=192.0.2.30:1
+username=
+password=pY8MUiO9xuu5uT6PZSmFzA==
+viewonly=1
+colordepth=24
+ssh_tunnel_enabled=1
+ssh_tunnel_server=bastion.example.com:2022
+ssh_tunnel_username=jump
+ssh_tunnel_auth=0
+ssh_tunnel_password=evPqnSDNwXTNOIPEBSeA3Q==
+ssh_tunnel_loopback=1

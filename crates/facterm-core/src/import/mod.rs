@@ -4,20 +4,25 @@ pub mod framework;
 pub mod mobaxterm;
 pub mod netpet;
 pub mod openssh;
-
-/// Every session importer, in the order offered to the user. Add new
-/// formats here (one line each).
-pub fn all_importers() -> Vec<Box<dyn SessionImporter>> {
-    vec![
-        Box::new(mobaxterm::MobaXtermImporter),
-        Box::new(openssh::OpenSshImporter),
-    ]
-}
+pub mod remmina;
+pub mod royalts;
 
 pub use framework::{
     Candidate, Confidence, Duplicate, ImportFile, Issue, MergeStrategy, Outcome, Parsed, Preview,
     PreviewRow, Report, SecretState, Selection, SessionImporter, Severity,
 };
+
+/// Every session importer, for the import window and format detection.
+/// Every session importer, in the order offered to the user. Add new
+/// formats here (one line each).
+pub fn all_importers() -> Vec<Box<dyn SessionImporter>> {
+    vec![
+        Box::new(mobaxterm::MobaXtermImporter),
+        Box::new(remmina::RemminaImporter),
+        Box::new(royalts::RoyalTsImporter),
+        Box::new(openssh::OpenSshImporter),
+    ]
+}
 
 /// What an import did, shown to the user afterwards.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

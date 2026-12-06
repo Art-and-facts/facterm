@@ -1,0 +1,11 @@
+﻿# Remmina profile, CRLF line endings, BOM, duplicate key (last wins)
+[remmina]
+name=web01 password
+group=/Prod/
+protocol=SSH
+server=[2001:db8::21]:22
+username=deploy
+ssh_auth=0
+password=0CzJSYdIWLZgr5VtPr0KvQ==
+server=[2001:db8::22]:2200
+last_success=20261201

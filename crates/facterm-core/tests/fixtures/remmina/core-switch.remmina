@@ -1,0 +1,19 @@
+[remmina]
+name=core-switch
+group=Lab/Core
+protocol=SSH
+server=192.0.2.10:2222
+username=netops
+ssh_auth=1
+ssh_privatekey=/home/user/.ssh/id_ed25519
+ssh_passphrase=jgrQwgwzUJSmOfERX3XG5zj7Q+LKWUpH
+password=
+ssh_proxycommand=nc -X 5 -x 192.0.2.1:1080 %h %p
+ssh_compression=1
+ssh_stricthostkeycheck=0
+ssh_charset=UTF-8
+ssh_color_scheme=3
+run_line=show\sversion
+window_width=640
+window_height=480
+name[fr]=commutateur
