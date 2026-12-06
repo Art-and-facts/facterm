@@ -2,4 +2,4 @@
 
 use crate::shortcuts::Tool;
 
-pub const RAIL: &[Tool] = &[Tool::Tunnels];
+pub const RAIL: &[Tool] = &[Tool::Tunnels, Tool::Import];

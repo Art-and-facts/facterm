@@ -90,7 +90,14 @@ pub const COMMANDS: &[(AppCommand, &str)] = &[
     (AppCommand::ToggleHighlight, "Toggle highlighting"),
     (AppCommand::ToggleTftp, "TFTP server…"),
     (AppCommand::OpenSettings, "Settings…"),
-    (AppCommand::OpenTool(Tool::Tunnels), "Tunnels (port forwarding)…"),
+    (
+        AppCommand::OpenTool(Tool::Tunnels),
+        "Tunnels (port forwarding)…",
+    ),
+    (
+        AppCommand::OpenTool(Tool::Import),
+        "Import sessions (MobaXterm, Remmina, Royal TS, OpenSSH)…",
+    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

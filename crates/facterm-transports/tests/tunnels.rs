@@ -375,7 +375,8 @@ async fn with_policy(
     t.password = Some("pw".into());
     let mut cfg = config(t);
     cfg.host_key_policy = policy;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<facterm_transports::ssh::PromptRequest>();
+    let (tx, mut rx) =
+        tokio::sync::mpsc::unbounded_channel::<facterm_transports::ssh::PromptRequest>();
     tokio::spawn(async move {
         while let Some(q) = rx.recv().await {
             assert!(q.text.contains("SHA256:"), "{}", q.text);
@@ -390,11 +391,15 @@ async fn host_key_ask_yes_trusts_and_connects() {
     use facterm_core::known_hosts::HostKeyPolicy;
     let srv = TestServer::start(ServerOpts::password("pw")).await;
     let keys = Arc::new(MemHostKeys::default());
-    let c = with_policy(&srv, HostKeyPolicy::Ask, Some("yes"), keys.clone()).await.unwrap();
+    let c = with_policy(&srv, HostKeyPolicy::Ask, Some("yes"), keys.clone())
+        .await
+        .unwrap();
     assert!(c.exec("x", Duration::from_secs(5)).await.unwrap().success());
     assert_eq!(keys.inner.lock().entries.len(), 1, "key stored");
     // Known now: no question asked even with an answer of "no".
-    with_policy(&srv, HostKeyPolicy::Ask, Some("no"), keys).await.unwrap();
+    with_policy(&srv, HostKeyPolicy::Ask, Some("no"), keys)
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -402,9 +407,15 @@ async fn host_key_ask_no_and_strict_refuse() {
     use facterm_core::known_hosts::HostKeyPolicy;
     let srv = TestServer::start(ServerOpts::password("pw")).await;
     let keys = Arc::new(MemHostKeys::default());
-    let e = with_policy(&srv, HostKeyPolicy::Ask, Some("no"), keys.clone()).await.err().unwrap();
+    let e = with_policy(&srv, HostKeyPolicy::Ask, Some("no"), keys.clone())
+        .await
+        .err()
+        .unwrap();
     assert!(e.contains("nothing was sent"), "{e}");
-    let e = with_policy(&srv, HostKeyPolicy::Strict, None, keys.clone()).await.err().unwrap();
+    let e = with_policy(&srv, HostKeyPolicy::Strict, None, keys.clone())
+        .await
+        .err()
+        .unwrap();
     assert!(e.contains("strict checking"), "{e}");
     assert!(keys.inner.lock().entries.is_empty());
 }

@@ -63,7 +63,10 @@ impl HostKeyPolicy {
 
 /// Whether an answer to the host-key question means yes.
 pub fn is_yes(answer: &str) -> bool {
-    matches!(answer.trim().to_ascii_lowercase().as_str(), "yes" | "y" | "oui" | "o")
+    matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "yes" | "y" | "oui" | "o"
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

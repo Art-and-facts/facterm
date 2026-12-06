@@ -21,6 +21,7 @@ facterm-mcp.workspace = true
 rand.workspace = true
 facterm-tftp.workspace = true
 facterm-term.workspace = true
+facterm-rdesk.workspace = true
 tokio.workspace = true
 parking_lot.workspace = true
 serde.workspace = true

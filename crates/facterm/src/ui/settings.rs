@@ -14,6 +14,8 @@ pub enum Action {
     Agent(crate::ui::agent::SettingsAction),
     OpenLogFolder,
     AiSettings,
+    ExportBackup,
+    RestoreBackup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -467,16 +469,33 @@ fn section_body(
                 out.push(Action::Import);
             }
             ui.add_space(12.0);
+            kit::section_header(ui, "Other clients", t);
             help(
                 ui,
-                "SSH, Telnet and serial sessions with their folders from a .mxtsessions or MobaXterm.ini file. Passwords are not imported.",
+                "MobaXterm (.mxtsessions / MobaXterm.ini), Remmina (.remmina profiles), Royal TS / Royal TSX exports and OpenSSH (~/.ssh/config), with a preview before anything is saved.",
                 t,
             );
-            if kit::secondary_button_icon(ui, icons::DOWNLOAD, "Import MobaXterm sessions…", t)
-                .clicked()
-            {
+            if kit::primary_button_icon(ui, icons::IMPORT, "Import sessions…", t).clicked() {
                 out.push(Action::ImportMobaxterm);
             }
+            ui.add_space(12.0);
+            kit::section_header(ui, "Export", t);
+            help(
+                ui,
+                "An encrypted copy of your sessions (and, if you choose, their passwords), protected by a passphrase. Restore it here on another computer.",
+                t,
+            );
+            ui.horizontal(|ui| {
+                if kit::secondary_button_icon(ui, icons::EXPORT, "Export encrypted backup…", t)
+                    .clicked()
+                {
+                    out.push(Action::ExportBackup);
+                }
+                if kit::secondary_button_icon(ui, icons::DOWNLOAD, "Restore a backup…", t).clicked()
+                {
+                    out.push(Action::RestoreBackup);
+                }
+            });
         }
     }
 }

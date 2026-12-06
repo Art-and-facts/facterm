@@ -2,6 +2,7 @@
 //! No UI and no network I/O live here.
 
 pub mod ai;
+pub mod backup;
 pub mod files;
 pub mod highlight;
 pub mod import;

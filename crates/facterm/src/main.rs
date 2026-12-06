@@ -11,6 +11,7 @@ mod headless;
 mod icon;
 mod library;
 mod persist;
+mod remote;
 mod session;
 mod settings;
 mod shortcuts;

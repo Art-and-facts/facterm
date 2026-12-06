@@ -6,10 +6,10 @@
 
 use crate::theme::Tokens;
 use crate::ui::{icons, kit};
+use facterm_core::import::SecretState;
 use facterm_core::import::framework::{
     Duplicate, ImportFile, MergeStrategy, Parsed, Preview, Selection, SessionImporter,
 };
-use facterm_core::import::SecretState;
 use facterm_core::library::Library;
 
 pub enum Step {
@@ -95,7 +95,10 @@ pub fn preview_step(
     let parsed = imp.parse(files);
     let preview = imp.preview(&parsed, lib);
     let mut sel = Selection::defaults(&preview);
-    sel.root_folder = format!("Imported/{}", imp.name().split(' ').next().unwrap_or("Sessions"));
+    sel.root_folder = format!(
+        "Imported/{}",
+        imp.name().split(' ').next().unwrap_or("Sessions")
+    );
     Step::Preview {
         importer: i,
         source,

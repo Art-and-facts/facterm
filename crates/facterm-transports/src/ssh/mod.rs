@@ -823,7 +823,10 @@ impl SshTransport {
                 match self.cfg.host_key_policy {
                     HostKeyPolicy::AcceptNew => {}
                     HostKeyPolicy::Strict => {
-                        let _ = hop.handle.disconnect(Disconnect::ByApplication, "", "en").await;
+                        let _ = hop
+                            .handle
+                            .disconnect(Disconnect::ByApplication, "", "en")
+                            .await;
                         return Err(Fail::Msg(format!(
                             "{err_prefix}The host key of {} is not in the known-hosts list and strict checking is on ({alg} {fp}). Trust it in Settings → SSH, or change the host-key policy.",
                             hostport(&t.host, t.port)
@@ -836,7 +839,10 @@ impl SshTransport {
                         );
                         let a = io.prompt(&q, true).await?;
                         if !is_yes(&a) {
-                            let _ = hop.handle.disconnect(Disconnect::ByApplication, "", "en").await;
+                            let _ = hop
+                                .handle
+                                .disconnect(Disconnect::ByApplication, "", "en")
+                                .await;
                             return Err(Fail::Msg(format!(
                                 "{err_prefix}Host key not trusted; nothing was sent to {}.",
                                 hostport(&t.host, t.port)

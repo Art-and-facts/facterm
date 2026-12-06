@@ -165,7 +165,15 @@ pub fn show(ui: &mut egui::Ui, v: &View, t: &Tokens, os: Os) -> Option<Item> {
     y += ITEM + 6.0;
     for tool in &v.tools {
         let (icon, text) = tool_face(*tool);
-        add(ui, y, Item::Tool(*tool), icon, text, v.tools_open.contains(tool), true);
+        add(
+            ui,
+            y,
+            Item::Tool(*tool),
+            icon,
+            text,
+            v.tools_open.contains(tool),
+            true,
+        );
         if *tool == crate::shortcuts::Tool::Tunnels && v.tunnels_active > 0 {
             ui.painter()
                 .circle_filled(egui::pos2(x + 11.0, y - 11.0), 3.5, t.success);
