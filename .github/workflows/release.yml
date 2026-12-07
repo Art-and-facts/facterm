@@ -72,6 +72,20 @@ jobs:
             if [ -z "${!v}" ]; then unset "$v"; fi
           done
           cargo packager --release --formats ${{ matrix.formats }}
+      - name: Ad-hoc sign unsigned macOS builds
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          # Without a Developer ID, an unsigned (or broken-signature) arm64 app
+          # downloaded from the web is reported as "damaged". An ad-hoc
+          # signature turns that into the usual "unidentified developer"
+          # prompt (right-click → Open).
+          if [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+            codesign --force --deep --sign - dist/facterm.app
+            codesign --verify --deep --strict --verbose=2 dist/facterm.app
+          fi
       - name: DMG (plain hdiutil; no Finder automation needed)
         if: runner.os == 'macOS'
         shell: bash
