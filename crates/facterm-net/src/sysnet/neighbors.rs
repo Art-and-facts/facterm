@@ -275,14 +275,14 @@ async fn platform() -> Result<NeighborTable> {
         "Get-NetNeighbor | Select-Object IPAddress,LinkLayerAddress,InterfaceAlias,@{n='State';e={$_.State.ToString()}} | ConvertTo-Json -Compress",
     )
     .await;
-    if let Ok(json) = &ps {
-        if let Ok(entries) = parse_windows_neighbors_json(json) {
-            return Ok(NeighborTable {
-                entries,
-                raw: json.clone(),
-                parsed: true,
-            });
-        }
+    if let Ok(json) = &ps
+        && let Ok(entries) = parse_windows_neighbors_json(json)
+    {
+        return Ok(NeighborTable {
+            entries,
+            raw: json.clone(),
+            parsed: true,
+        });
     }
     let out = run::capture("arp", &["-a"], Duration::from_secs(10)).await?;
     let entries = parse_arp_windows(&out.stdout);

@@ -210,16 +210,15 @@ async fn platform() -> Result<RouteTable> {
         "Get-NetRoute | Select-Object DestinationPrefix,NextHop,InterfaceAlias,RouteMetric | ConvertTo-Json -Compress",
     )
     .await;
-    if let Ok(json) = &ps {
-        if let Ok(routes) = parse_windows_routes_json(json) {
-            if !routes.is_empty() {
-                return Ok(RouteTable {
-                    routes,
-                    raw: json.clone(),
-                    parsed: true,
-                });
-            }
-        }
+    if let Ok(json) = &ps
+        && let Ok(routes) = parse_windows_routes_json(json)
+        && !routes.is_empty()
+    {
+        return Ok(RouteTable {
+            routes,
+            raw: json.clone(),
+            parsed: true,
+        });
     }
     let out = run::capture("route", &["print"], Duration::from_secs(10)).await?;
     Ok(RouteTable {
