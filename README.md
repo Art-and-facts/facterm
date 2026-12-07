@@ -20,7 +20,7 @@ Download the package for your system from the [Releases](https://github.com/wssz
 
 Release builds are signed only when signing credentials are configured. If yours is unsigned:
 
-- **macOS:** right-click facterm in Applications → **Open** → **Open**. Or run `xattr -dr com.apple.quarantine /Applications/facterm.app`.
+- **macOS:** right-click facterm in Applications → **Open** → **Open** (or System Settings → Privacy & Security → **Open Anyway**). If macOS says facterm "is damaged", run `xattr -dr com.apple.quarantine /Applications/facterm.app`.
 - **Windows:** in the SmartScreen dialog choose **More info** → **Run anyway**.
 
 ### Build from source
