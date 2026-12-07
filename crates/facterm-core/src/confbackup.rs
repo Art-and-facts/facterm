@@ -677,7 +677,12 @@ pub fn safe_dir_name(id: &str) -> Result<String, String> {
         name.replace_range(..1, "_");
     }
     let stem = name.split('.').next().unwrap_or("").to_ascii_lowercase();
-    if name != id || RESERVED.contains(&stem.as_str()) || name.ends_with('.') {
+    if RESERVED.contains(&stem.as_str()) {
+        // Windows reserves `NUL`, `CON.txt`, `nul.txt-1234`…: anything whose
+        // part before the first dot is a device name.
+        name.insert(0, '_');
+    }
+    if name != id || name.ends_with('.') {
         let h = sha256_hex(id.as_bytes());
         name = format!("{}-{}", name.trim_end_matches('.'), &h[..8]);
     }
@@ -1392,6 +1397,11 @@ mod tests {
         assert!(safe_dir_name("").is_err());
         assert!(store.device_dir("  ").is_err());
         assert_eq!(safe_dir_name("core-sw01.lan").unwrap(), "core-sw01.lan");
+        for id in ["con", "NUL.txt", "Com1.cfg", "aux"] {
+            let n = safe_dir_name(id).unwrap();
+            let stem = n.split('.').next().unwrap().to_ascii_lowercase();
+            assert!(!RESERVED.contains(&stem.as_str()), "{n}");
+        }
         // Nothing was written outside the root.
         assert!(!dir.path().join("escape").exists());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
