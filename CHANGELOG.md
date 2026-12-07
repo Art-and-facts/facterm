@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-07)
 
 ### Added
 - Neutral design system: Graphite, Stone and Carbon tints, light/dark/system, interface size; no blue accent (enforced by a test).
