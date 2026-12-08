@@ -1,125 +1,162 @@
+<div align="center">
+
+<img src="crates/facterm/assets/icon-256.png" alt="facterm icon" width="128" height="128">
+
 # facterm
 
-A fast, native terminal and network toolkit for network and infrastructure engineers: SSH with jump hosts and SFTP, Telnet, serial consoles, a TFTP server, MultiExec, logging, keyword highlighting and workspaces in one window. It runs the same on macOS, Windows and Linux.
+**A fast, native terminal and remote-access toolkit for network and infrastructure engineers.**
 
-It is written in Rust (egui + alacritty_terminal). There is no Electron, Node or OpenSSL inside.
+SSH · SFTP · Telnet · Serial · RDP · VNC · Tunnels · Network tools · Monitoring · Automation
+
+[![CI](https://github.com/Art-and-facts/facterm/actions/workflows/rust.yml/badge.svg)](https://github.com/Art-and-facts/facterm/actions/workflows/rust.yml)
+[![Release](https://img.shields.io/github/v/release/Art-and-facts/facterm?display_name=tag&sort=semver)](https://github.com/Art-and-facts/facterm/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey.svg)](LICENSE)
+![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
+
+[Download](https://github.com/Art-and-facts/facterm/releases/latest) ·
+[User guide](docs/GUIDE.md) ·
+[Changelog](CHANGELOG.md) ·
+[Report a bug](https://github.com/Art-and-facts/facterm/issues/new) ·
+[Contribute](#contributing)
+
+</div>
+
+---
+
+facterm puts everything you open a dozen tools for into one window: terminals with tabs and splits, saved sessions with jump hosts, file transfer, remote desktops, SSH tunnels, network diagnostics, server monitoring and multi-host automation. It is written in Rust (egui + alacritty_terminal) and runs the same on macOS, Windows and Linux, with no Electron, Node or OpenSSL inside.
+
+## Highlights
+
+- **Every protocol you need:** SSH (password, keys, agent, OTP, multiple jump hosts, proxies), SFTP explorer, Telnet, serial consoles, a TFTP server, RDP, a built-in VNC viewer and web sessions.
+- **SSH tunnels:** local, remote and dynamic (SOCKS4/5) forwards, started with a session or on their own, all visible in one Tunnels window.
+- **Bring your sessions with you:** import from MobaXterm, Remmina, Royal TS / TSX and `~/.ssh/config`, with a preview, duplicate detection and a report.
+- **Network toolkit:** ping, traceroute, DNS, whois, TCP, TLS certificate inspection, HTTP analysis, MTU, routes, ARP/NDP and a subnet calculator.
+- **Agentless monitoring:** CPU, memory, disks, network and alerts for your servers over plain SSH; nothing to install on them.
+- **Automation:** a snippet library with variables, multi-host runs, output comparison and a confirmation step for dangerous commands.
+- **Configuration backups** for Cisco, Arista, Juniper, MikroTik, Fortinet and more, with versions and diffs.
+- **Security first:** host keys checked before any password is sent, passwords protected by the system keychain, app lock, audit log and encrypted exports.
+- **AI, on your terms:** an optional assistant (bring your own key, or a local model) and an MCP connector that lets agents use only the workspaces you share.
 
 ## Install
 
-Download the package for your system from the [Releases](https://github.com/wsszdev/facterm/releases) page:
+Download the package for your system from the [latest release](https://github.com/Art-and-facts/facterm/releases/latest):
 
 | System | File |
 |---|---|
-| macOS (Apple silicon / Intel) | `facterm_<version>_aarch64.dmg` / `_x64.dmg` |
+| macOS (Apple silicon / Intel) | `facterm_<version>_aarch64.dmg` / `facterm_<version>_x64.dmg` |
 | Windows | `facterm_<version>_x64-setup.exe` (installs for the current user) |
 | Debian / Ubuntu | `facterm_<version>_amd64.deb` |
 | Fedora / RHEL / openSUSE | `facterm-<version>-1.x86_64.rpm` |
 | Other Linux | `facterm_<version>_x86_64.AppImage` |
 
-### Unsigned builds
+<details>
+<summary><b>macOS says facterm "is damaged" or "can't be opened"?</b></summary>
 
-Release builds are signed only when signing credentials are configured. If yours is unsigned:
-
-- **macOS:** right-click facterm in Applications → **Open** → **Open**. Or run `xattr -dr com.apple.quarantine /Applications/facterm.app`.
-- **Windows:** in the SmartScreen dialog choose **More info** → **Run anyway**.
-
-### Build from source
-
-You need Rust 1.100 or newer (pinned in `rust-toolchain.toml`). On Linux you also need the system packages listed in `.github/workflows/rust.yml`.
+Release builds are not notarized by Apple yet. After moving facterm to Applications, either right-click it → **Open** → **Open**, or run:
 
 ```sh
-cargo run --release -p facterm        # run
-cargo test --workspace                # tests
-cd crates/facterm && cargo packager --release --formats app   # macOS .app (the release workflow wraps it in a .dmg with hdiutil)
+xattr -dr com.apple.quarantine /Applications/facterm.app
 ```
+
+On Windows, if SmartScreen appears, choose **More info** → **Run anyway**.
+</details>
+
+<details>
+<summary><b>Build from source</b></summary>
+
+You need Rust 1.100 or newer (pinned in `rust-toolchain.toml`). On Linux, also install the system packages listed in `.github/workflows/rust.yml`.
+
+```sh
+cargo run --release -p facterm     # run the app
+cargo test --workspace             # run the tests
+```
+</details>
+
+## How it works
+
+1. **Add your hosts.** Press `Cmd+N` / `Ctrl+Shift+N` for a new session, type `user@host` in the Hosts search to connect right away, or import your existing sessions (rail → **Import**).
+2. **Connect.** Double-click a host. Sessions open in tabs; split them right or down, drag them around, and group them into workspaces that you can switch without disconnecting anything.
+3. **Work across hosts.** Turn on **MultiExec** to type into every pane at once, or run a saved snippet on many hosts and compare the outputs.
+4. **Use the tools.** The icon rail on the left opens Files (SFTP), TFTP, Tunnels, Network tools, Monitoring, Snippets, Configuration backups, Import, the Security center, the AI assistant and Settings. Everything is also in the command palette (`Cmd+P` / `Ctrl+Shift+P`).
+
+New here? A fresh install comes with **simulated devices** (a Linux server and a Cisco switch) that run inside facterm and never touch the network, so you can try everything safely.
+
+The [user guide](docs/GUIDE.md) walks through each tool in detail.
 
 ## Features
 
-New in 0.3 (details in [docs/GUIDE.md](docs/GUIDE.md), changes in [CHANGELOG.md](CHANGELOG.md)): neutral graphite theme, session import from MobaXterm / Remmina / Royal TS / OpenSSH with preview, SSH tunnels (local, remote, SOCKS), RDP / VNC / web sessions, network tools, agentless monitoring, snippets and multi-host automation, configuration backups with diff, and a security center (host-key policy, app lock, audit log, encrypted export).
+<details>
+<summary><b>Terminals and sessions</b></summary>
 
-- **Hosts screen** (the house at the left of the tabs, or the first icon of the rail):
-  - your saved sessions as cards grouped by folder, or as a list (the default from 60 hosts);
-  - search that doubles as quick connect: type `user@host[:port]` and press Enter;
-  - keyboard: `/` to search, arrows, Enter to connect, F2 to edit, Delete or ⌫ to delete, `Cmd+↑` / `Ctrl+↑` for the parent folder, Escape clears the search then returns to the grid.
-- **Icon rail:** Hosts, Files (SFTP), TFTP, AI assistant, Agent activity and Settings.
-- **Sessions sidebar** beside the terminals; hide or show it with the sidebar button next to Home, the button in its header, or `Cmd+B` / `Ctrl+Shift+S`:
-  - nested folders, filter, drag and drop into tabs or splits, colour tags, live status dots;
-  - full keyboard navigation (arrows, Enter, F2, Delete, `/` to filter).
-- **SSH:**
-  - password, key file (with `~`) or SSH agent;
-  - keyboard-interactive (OTP) answered in the terminal;
-  - several jump hosts per session;
-  - SOCKS4/5, HTTP CONNECT or a local proxy command (`%host %port %user`);
-  - keepalive;
-  - "Allow legacy algorithms" for old devices;
-  - host keys are trusted on first use, a changed key is refused, and Settings has a known-hosts list.
-- **SFTP explorer** on the same SSH connection: browse, upload (button or drop files), download files and folders, rename, delete, new folder, "cd here" in the terminal.
-- **Telnet**, with the newline choice (CR LF / CR / LF) and keepalive.
-- **Serial consoles:**
-  - USB adapters are listed first;
-  - speed, data bits, parity, stop bits and flow control;
-  - Send BREAK (password recovery).
-  - On Linux, add yourself to the `dialout` (Debian/Ubuntu) or `uucp` (Arch) group if the port is refused.
-- **TFTP server** for pushing configs and firmware, with a folder, an address, uploads on or off, and per-transfer progress.
-- **Tabs and splits:** split right or down, maximize a pane, drag tabs, and a tab menu (duplicate, reconnect, close others / to the right).
-- **MultiExec:** type into every pane of the workspace at once. Each pane shows an orange frame and a MULTI chip; click the chip to exclude that pane.
-- **Session logs:** plain-text logs, global or per session, a file-name template (`{session} {host} {date} {time}`) and optional UTC timestamps.
-- **Highlighting:** IPs, MACs, errors and states, a Cisco/network scheme (interfaces, up/down, permit/deny, syslog severities), and your own regex rules. It is only an overlay: the terminal bytes are never changed.
-- **Workspaces:** named sets of tabs. Switching never disconnects anything.
-- **Command palette** (`Cmd+P` / `Ctrl+Shift+P`): sessions, open tabs, workspaces and every command.
-- **Simulated devices** (`SIM`): a Linux server and a Cisco IOS switch/router that run inside facterm and never touch the network. Use them to practise or demo; four are added on a fresh install. The Linux sim has its own filesystem in the explorer.
-- **AI assistant** (bring your own key: Anthropic, OpenAI, Gemini, or a local OpenAI-compatible server such as Ollama):
-  - ask about the session;
-  - Insert puts a command on the prompt without running it;
-  - Run asks first;
-  - **Quick scan** (offline) and **Analyze** turn `show` output into an interface/neighbour summary.
-  - Terminal text is redacted before it leaves your computer (public IPs, passwords, secrets, keys, SNMP communities). Only the last 400 lines are sent.
-- **AI agents over MCP:** see below.
-- **Import:** the previous facterm (Electron) app (Settings → Import), and MobaXterm, Remmina, Royal TS / TSX and OpenSSH through the import wizard — see [docs/GUIDE.md](docs/GUIDE.md#importing-sessions).
+- Hosts screen with cards or a list, folders, colour tags, live status and full keyboard navigation.
+- Sessions sidebar with filtering and drag and drop into tabs or splits.
+- Tabs, splits, maximize, workspaces and a command palette.
+- Session logs (global or per session, file-name templates, optional timestamps).
+- Highlighting overlay for IPs, MACs, errors, interface states and your own regex rules; the terminal bytes are never changed.
+- Neutral light and dark themes with three tints and an adjustable interface size.
+</details>
 
-## AI agents (MCP)
+<details>
+<summary><b>Protocols</b></summary>
 
-facterm can let AI agents such as Claude Code or Cursor read and drive your terminals, **only in the workspaces you share**:
+- **SSH:** password, key file, SSH agent, keyboard-interactive (OTP), several jump hosts, SOCKS4/5 / HTTP CONNECT / local proxy command, keepalive, agent forwarding, compression, legacy algorithms for old devices.
+- **Host keys:** *Ask* (default) shows the fingerprint before any credential is sent; *Trust on first use* and *Strict* are available; a changed key is always refused.
+- **SFTP explorer** on the same connection: browse, upload by drag and drop, download, rename, delete, "cd here".
+- **Telnet** with line-ending choice; **serial consoles** with full line settings and BREAK; a **TFTP server** for configs and firmware.
+- **RDP** through the system client, **VNC** in a built-in viewer (optionally through an SSH tunnel), and **web** sessions.
+</details>
 
-1. Open the workspace menu (left of the tabs) → **Agent access**, and choose a level:
+<details>
+<summary><b>Tunnels, network tools and monitoring</b></summary>
 
-   | Level | What the agent can do |
-   |---|---|
-   | Off (default) | Nothing; it cannot even see the workspace. |
-   | Read-only | List panes, read output, wait for output. |
-   | Approve each command | As Read-only, plus typing, but every request waits for **Allow / Deny** in the pane. |
-   | Full control | Types immediately. The panes show an **AGENT** chip. |
+- Local (`-L`), remote (`-R`) and dynamic SOCKS (`-D`) forwards per session, auto-started or on demand, with live traffic and errors.
+- Background SSH connections just for tunnels, with password and OTP prompts.
+- Network tools that run one target at a time and never scan networks; results export as text or JSON.
+- Agentless monitoring dashboard with thresholds, alerts, history and CSV export.
+</details>
 
-2. Turn on **Settings → Agent connector** and copy the setup for your agent, e.g. for Claude Code:
+<details>
+<summary><b>Automation and backups</b></summary>
 
-   ```sh
-   claude mcp add facterm -- /Applications/facterm.app/Contents/MacOS/facterm mcp
-   ```
+- Snippet library with folders, search and variables (`{{name}}`, `{{host}}`, `{{date}}`…).
+- Risk rating for every snippet; anything not safe shows the exact commands and needs confirmation.
+- Sequential or parallel runs with a concurrency limit, stop on first error, and grouped outputs.
+- Configuration backups with vendor profiles, change detection (volatile lines ignored), versions, diff, search and reports.
+</details>
 
-   On Windows, agents run the console helper `facterm-mcp.exe` installed next to `facterm.exe`; the snippets in Settings already point at it.
+<details>
+<summary><b>Security and privacy</b></summary>
 
-How it is kept safe:
+- Passwords and API keys are never stored in plain text; they are protected by the system keychain (an encrypted file is used where no keychain exists).
+- Imported `ProxyCommand` lines are never executed.
+- App lock, redacted audit log and passphrase-encrypted export / restore of sessions and passwords.
+- AI requests are redacted (public IPs, passwords, keys, SNMP communities) before leaving your computer.
+</details>
 
-- **Local only:** the connector listens on 127.0.0.1, behind a token.
-- **Redaction:** output is redacted like the AI panel unless you allow raw output for that workspace.
-- **Audit:** every agent call is listed in **Agent activity**.
-- **Kill switch:** **Disconnect agents** in the status bar stops everything at once.
-- **Approval timeout:** requests not answered in time (5 minutes by default) are refused.
+<details>
+<summary><b>AI agents (MCP)</b></summary>
 
-## Shortcuts
+facterm can let agents such as Claude Code or Cursor read and drive your terminals, **only in the workspaces you share**. Choose a level per workspace (Off, Read-only, Approve each command, Full control), then turn on **Settings → Agent connector** and copy the setup for your agent, for example:
 
-macOS uses `Cmd`. Windows and Linux use `Ctrl+Shift`, so bare `Ctrl+letter` stays with your shell.
+```sh
+claude mcp add facterm -- /Applications/facterm.app/Contents/MacOS/facterm mcp
+```
 
-| | macOS | Windows / Linux |
+The connector listens on 127.0.0.1 behind a token, output is redacted, every call is listed in **Agent activity**, and **Disconnect agents** stops everything at once.
+</details>
+
+## Keyboard shortcuts
+
+macOS uses `Cmd`. Windows and Linux use `Ctrl+Shift`, so plain `Ctrl+letter` stays with your shell.
+
+| Action | macOS | Windows / Linux |
 |---|---|---|
-| Palette | `Cmd+P` | `Ctrl+Shift+P` |
+| Command palette | `Cmd+P` | `Ctrl+Shift+P` |
 | New session / local terminal | `Cmd+N` / `Cmd+T` | `Ctrl+Shift+N` / `Ctrl+Shift+T` |
-| Quick connect (Hosts search) | `Cmd+L` | `Ctrl+Shift+L` |
+| Quick connect | `Cmd+L` | `Ctrl+Shift+L` |
 | Split right / down | `Cmd+D` / `Cmd+Shift+D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` |
 | Close pane / tab | `Cmd+W` / `Cmd+Shift+W` | `Ctrl+Shift+W` / `Ctrl+Shift+Q` |
 | Switch tab | `Ctrl+Tab`, `Cmd+1…9` | `Ctrl+Tab`, `Alt+1…9` |
-| Switch workspace | `Cmd+Ctrl+1…9` | `Ctrl+Alt+Shift+1…9` |
-| Focus pane | `Cmd+Alt+Arrows` | `Ctrl+Alt+Arrows` |
 | MultiExec | `Cmd+Shift+M` | `Ctrl+Shift+M` |
 | AI assistant | `Cmd+I` | `Ctrl+Shift+I` |
 | Sidebar / explorer | `Cmd+B` / `Cmd+E` | `Ctrl+Shift+S` / `Ctrl+Shift+B` |
@@ -134,34 +171,41 @@ macOS uses `Cmd`. Windows and Linux use `Ctrl+Shift`, so bare `Ctrl+letter` stay
 | Windows | `%APPDATA%\facterm\config` |
 | Linux | `~/.config/facterm` |
 
-- **Files there:**
-  - `sessions.json`, `workspaces.json` and `settings.json`;
-  - `known_hosts.json`, `snippets.json`, `snippet-runs.json`, `confbackup.json`, `audit.log`;
-  - `config-backups/` (versioned device configurations);
-  - `agent-token`, plus `agent-endpoint.json` while the agent connector runs.
-- **Passwords and AI keys** are in the system keychain (macOS Keychain, Windows Credential Manager, Secret Service on Linux). Where no keychain exists they go to an encrypted file in the same folder, and Settings says so.
-- **Session logs** go to `Documents/facterm logs` unless you choose another folder.
+Sessions, workspaces, settings, known hosts, snippets, backups and the audit log are plain files in that folder. Session logs go to `Documents/facterm logs` unless you choose another folder.
 
-## Project layout
+## Contributing
+
+**Issues and pull requests are very welcome!** facterm is a young project and real-world feedback is what makes it better.
+
+- 🐛 **Found a bug?** [Open an issue](https://github.com/Art-and-facts/facterm/issues/new) with your OS, the facterm version and the steps to reproduce. Screenshots and logs help a lot (please remove any passwords or private addresses).
+- 💡 **Missing a feature or a device type?** Open an issue describing your use case; ideas for importers, vendor profiles and network tools are especially welcome.
+- 🔧 **Want to fix something?** Fork the repo, create a branch and open a pull request. Before submitting, please run:
+
+  ```sh
+  cargo fmt --all
+  cargo clippy --workspace --all-targets -- -D warnings
+  cargo test --workspace
+  ```
+
+  Keep pull requests focused, add tests for new behaviour, and never commit real credentials or customer data in fixtures.
+- 🔒 **Security issue?** Please don't open a public issue; use [GitHub's private vulnerability reporting](https://github.com/Art-and-facts/facterm/security/advisories/new) instead.
+
+### Project layout
 
 ```
 crates/
-  facterm-core        profiles, library, secrets, importers (Electron, MobaXterm, Remmina,
-                      Royal TS, OpenSSH), monitoring, snippets, config backups, backup
-                      encryption, audit log, redaction,
-                      parsers, AI request building, highlighting, logging, workspaces
-  facterm-term        terminal model and egui view (alacritty_terminal)
-  facterm-transports  local PTY, SSH/SFTP (russh), Telnet, serial, proxies, sims
-  facterm-tftp        TFTP server
-  facterm-net         network toolkit backend (DNS, TLS, HTTP, whois, ping, routes…)
-  facterm-rdesk       VNC client (RFB) and RDP client launcher
-  facterm-mcp         agent connector: access gate, MCP server, stdio shim
   facterm             the app (egui UI)
-docs/superpowers/     design spec, baseline spec of the Electron app, stage plans
+  facterm-core        sessions, secrets, importers, monitoring, snippets, backups, audit log
+  facterm-term        terminal model and view (alacritty_terminal)
+  facterm-transports  local PTY, SSH/SFTP (russh), tunnels, Telnet, serial, proxies, simulators
+  facterm-net         network toolkit (DNS, TLS, HTTP, whois, ping, routes…)
+  facterm-rdesk       VNC client and RDP launcher
+  facterm-tftp        TFTP server
+  facterm-mcp         agent connector (MCP)
 ```
 
-The app icon's source is `crates/facterm/assets/icon.svg`. After changing it, run `python3 crates/facterm/assets/make_icons.py` on macOS 14 or later. It regenerates the PNG, `.ico` and `.icns` files the packages and the window use.
+The app icon's source is `crates/facterm/assets/icon.svg`; run `python3 crates/facterm/assets/make_icons.py` on macOS 14 or later to regenerate the PNG, `.ico` and `.icns` files.
 
 ## License
 
-MIT. facterm contains no MobaXterm code or artwork.
+[MIT](LICENSE). facterm is an independent project and contains no code or artwork from the tools it imports from.
