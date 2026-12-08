@@ -923,6 +923,11 @@ impl SshTransport {
         ))
         .await?
         .map_err(failed)?;
+        // Like OpenSSH's default `SendEnv LANG`: servers that accept it give
+        // the shell a UTF-8 locale; others ignore it (no reply requested).
+        if let Some(lang) = crate::local::session_lang() {
+            let _ = io.race(ch.set_env(false, "LANG", lang)).await;
+        }
         if self.cfg.agent_forwarding
             && let Err(e) = io.race(ch.agent_forward(true)).await?
         {
