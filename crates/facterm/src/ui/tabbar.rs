@@ -530,7 +530,9 @@ fn draw_tab(
             action = Some(TabBarAction::CloseRight(i));
         }
     });
-    let hovered = resp.hovered();
+    // `hovered()` turns false while the pointer is over the close button (it
+    // is the top widget then), which made the button vanish on inactive tabs.
+    let hovered = resp.hovered() || resp.contains_pointer();
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, CornerRadius::same(RADIUS_S), t.surface);
