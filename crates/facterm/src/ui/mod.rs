@@ -12,9 +12,12 @@ pub mod import;
 pub mod kit;
 pub mod monitoring;
 pub mod nettools;
+pub mod notify;
+pub mod overview;
 pub mod palette;
 pub mod panes;
 pub mod rail;
+pub mod security;
 pub mod session_dialog;
 pub mod settings;
 pub mod sidebar;
@@ -23,4 +26,5 @@ pub mod tabbar;
 #[cfg(test)]
 pub mod test_util;
 pub mod tftp;
+pub mod tool_parts;
 pub mod tunnels;

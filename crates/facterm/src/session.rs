@@ -5,9 +5,11 @@ use facterm_core::files::{FileBackend, Files};
 use facterm_core::layout::PaneId;
 use facterm_core::transport::{ConnState, Control, Event, TermSize, Transport};
 use facterm_term::model::TermModel;
+use facterm_term::palette::Palette;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +21,20 @@ pub enum PaneStatus {
     Error(String),
 }
 
+impl PaneStatus {
+    /// The state as agents read it. Part of the connector's interface: the
+    /// wording on screen is `statusbar::status_word`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            PaneStatus::Idle => "idle",
+            PaneStatus::Connecting => "connecting",
+            PaneStatus::Connected => "connected",
+            PaneStatus::Closed => "closed",
+            PaneStatus::Error(_) => "error",
+        }
+    }
+}
+
 /// Most bytes fed to the model per lock, so the UI can render between batches.
 const MAX_BATCH: usize = 512 * 1024;
 
@@ -28,11 +44,14 @@ struct Live {
     status: Arc<Mutex<PaneStatus>>,
     files: Arc<Mutex<Option<Files>>>,
     tunnels: Arc<Mutex<Option<facterm_core::tunnel::Tunnels>>>,
+    /// Output bytes received so far.
+    output: Arc<AtomicU64>,
 }
 
 pub struct SessionRuntime {
     rt: tokio::runtime::Handle,
     ctx: egui::Context,
+    palette: Palette,
     panes: HashMap<PaneId, Live>,
     notices: Arc<Mutex<Vec<String>>>,
 }
@@ -77,8 +96,20 @@ impl SessionRuntime {
         SessionRuntime {
             rt,
             ctx,
+            palette: facterm_term::palette::DARK,
             panes: HashMap::new(),
             notices: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// The colours of every terminal, also of those not on screen: the
+    /// overview draws them, and their programs may ask for them.
+    pub fn set_palette(&mut self, p: Palette) {
+        if self.palette != p {
+            self.palette = p;
+            for live in self.panes.values() {
+                live.model.lock().set_palette(p);
+            }
         }
     }
 
@@ -99,12 +130,16 @@ impl SessionRuntime {
         self.close(pane);
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel::<Control>();
         let (ev_tx, mut ev_rx) = mpsc::channel::<Event>(256);
-        let model = Arc::new(Mutex::new(TermModel::new(size)));
+        let mut model = TermModel::new(size);
+        model.set_palette(self.palette);
+        let model = Arc::new(Mutex::new(model));
         let status = Arc::new(Mutex::new(PaneStatus::Connecting));
         let files = Arc::new(Mutex::new(None));
         let tunnels = Arc::new(Mutex::new(None));
         self.rt.spawn(transport.run(size.clamped(), ctl_rx, ev_tx));
 
+        let output = Arc::new(AtomicU64::new(0));
+        let received = output.clone();
         let tn = tunnels.clone();
         let (m, st, fs, ctx, reply, notices) = (
             model.clone(),
@@ -139,9 +174,12 @@ impl SessionRuntime {
                 }
             });
             while let Some(first) = ev_rx.recv().await {
+                let mut bytes = match &first {
+                    Event::Output(b) => b.len(),
+                    _ => 0,
+                };
                 let mut pending = vec![first];
                 // Coalesce whatever is already queued into one model update.
-                let mut bytes = 0;
                 while bytes < MAX_BATCH {
                     match ev_rx.try_recv() {
                         Ok(e) => {
@@ -154,6 +192,7 @@ impl SessionRuntime {
                     }
                 }
                 let mut replies = Vec::new();
+                received.fetch_add(bytes as u64, Ordering::Relaxed);
                 {
                     let mut model = m.lock();
                     for e in pending {
@@ -216,8 +255,16 @@ impl SessionRuntime {
                 status,
                 files,
                 tunnels,
+                output,
             },
         );
+    }
+
+    /// Output bytes `pane` has received since it was started.
+    pub fn output(&self, pane: PaneId) -> u64 {
+        self.panes
+            .get(&pane)
+            .map_or(0, |l| l.output.load(Ordering::Relaxed))
     }
 
     pub fn input(&self, pane: PaneId, bytes: Vec<u8>) {

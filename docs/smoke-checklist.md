@@ -29,8 +29,14 @@ Run this on each OS (macOS, Windows, Linux) before a release, using the packaged
 - [ ] **Light and dark:** every screen is readable in both (Settings → Appearance).
 
 ## Terminal and layout
-- [ ] Split right and down, maximize, and close a pane. Drag tabs to reorder; the tab menu works.
-- [ ] Copy and paste: Cmd+C/V on macOS, Ctrl+Shift+C/V elsewhere. Ctrl+C still interrupts the shell.
+- [ ] Split right and down, maximize, and close a pane. Drag tabs to reorder; the tab menu works (rename, colour).
+- [ ] Drag a pane header onto another pane's edge, its middle, and the tab strip. Sessions stay connected.
+- [ ] Close a split tab, then reopen it (Cmd+Shift+T, Ctrl+Alt+Shift+T).
+- [ ] All tabs (Cmd+Shift+O, Ctrl+Shift+O): live pictures, arrows and Enter, typing filters.
+- [ ] `exit` in a tab you are not looking at: a card appears, clicking it goes there, and the bell lists it.
+- [ ] Copy and paste: Cmd+C/V on macOS, Ctrl+Shift+C/V elsewhere. Ctrl+C still interrupts the shell. Pasting two lines on a Cisco device asks first.
+- [ ] Cmd/Ctrl+click opens a link; the scrollbar drags; "Back to bottom" works.
+- [ ] Terminal colour schemes apply at once, in the light and the dark interface.
 - [ ] Find, font size, and Export output.
 - [ ] Highlighting on and off, with the Network scheme on Cisco output.
 - [ ] **MultiExec:** typing reaches every pane of the workspace. Excluding one pane via its chip works, and other workspaces get nothing.

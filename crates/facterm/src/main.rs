@@ -19,6 +19,8 @@ mod smoke;
 mod theme;
 mod tools;
 mod ui;
+#[cfg(test)]
+mod ui_tests;
 
 /// The app's data folder (`FACTERM_DATA_DIR` overrides it).
 pub fn data_dir() -> std::path::PathBuf {

@@ -74,10 +74,10 @@ cargo test --workspace             # run the tests
 
 ## How it works
 
-1. **Add your hosts.** Press `Cmd+N` / `Ctrl+Shift+N` for a new session, type `user@host` in the Hosts search to connect right away, or import your existing sessions (rail → **Import**).
+1. **Add your hosts.** Press `Cmd+N` / `Ctrl+Shift+N` for a new session, type `user@host` in the Hosts search or the command palette to connect right away, or import your existing sessions (rail → **Import**).
 2. **Connect.** Double-click a host. Sessions open in tabs; split them right or down, drag them around, and group them into workspaces that you can switch without disconnecting anything.
 3. **Work across hosts.** Turn on **MultiExec** to type into every pane at once, or run a saved snippet on many hosts and compare the outputs.
-4. **Use the tools.** The icon rail on the left opens Files (SFTP), TFTP, Tunnels, Network tools, Monitoring, Snippets, Configuration backups, Import, the Security center, the AI assistant and Settings. Everything is also in the command palette (`Cmd+P` / `Ctrl+Shift+P`).
+4. **Use the tools.** The icon rail on the left opens Files (SFTP), TFTP, Tunnels, Network tools, Monitoring, Snippets, Configuration backups, Import, the Security center, the AI assistant and Settings. Everything is also in the command palette (`Cmd+K` / `Ctrl+Shift+P`).
 
 New here? A fresh install comes with **simulated devices** (a Linux server and a Cisco switch) that run inside facterm and never touch the network, so you can try everything safely.
 
@@ -90,10 +90,13 @@ The [user guide](docs/GUIDE.md) walks through each tool in detail.
 
 - Hosts screen with cards or a list, folders, colour tags, live status and full keyboard navigation.
 - Sessions sidebar with filtering and drag and drop into tabs or splits.
-- Tabs, splits, maximize, workspaces and a command palette.
+- Tabs, splits you rearrange by dragging, maximize, workspaces and a command palette.
+- An overview of every tab with live pictures, reopen closed tab, tab names and colours.
+- Notifications for sessions that drop, transfers that finish and bells in tabs you are not looking at.
+- Clickable links, find with marks on the scrollbar, jumps between prompts, and a question before a multi-line paste runs on a device.
 - Session logs (global or per session, file-name templates, optional timestamps).
 - Highlighting overlay for IPs, MACs, errors, interface states and your own regex rules; the terminal bytes are never changed.
-- Neutral light and dark themes with three tints and an adjustable interface size.
+- Light and dark themes with three neutral tints and five accents, 14 terminal colour schemes, and an adjustable interface size.
 </details>
 
 <details>
@@ -151,16 +154,20 @@ macOS uses `Cmd`. Windows and Linux use `Ctrl+Shift`, so plain `Ctrl+letter` sta
 
 | Action | macOS | Windows / Linux |
 |---|---|---|
-| Command palette | `Cmd+P` | `Ctrl+Shift+P` |
+| Command palette | `Cmd+K` | `Ctrl+Shift+P` |
+| All tabs / notifications | `Cmd+Shift+O` / `Cmd+Shift+I` | `Ctrl+Shift+O` / `Ctrl+Shift+J` |
 | New session / local terminal | `Cmd+N` / `Cmd+T` | `Ctrl+Shift+N` / `Ctrl+Shift+T` |
 | Quick connect | `Cmd+L` | `Ctrl+Shift+L` |
 | Split right / down | `Cmd+D` / `Cmd+Shift+D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` |
 | Close pane / tab | `Cmd+W` / `Cmd+Shift+W` | `Ctrl+Shift+W` / `Ctrl+Shift+Q` |
+| Reopen closed tab | `Cmd+Shift+T` | `Ctrl+Alt+Shift+T` |
 | Switch tab | `Ctrl+Tab`, `Cmd+1…9` | `Ctrl+Tab`, `Alt+1…9` |
 | MultiExec | `Cmd+Shift+M` | `Ctrl+Shift+M` |
 | AI assistant | `Cmd+I` | `Ctrl+Shift+I` |
 | Sidebar / explorer | `Cmd+B` / `Cmd+E` | `Ctrl+Shift+S` / `Ctrl+Shift+B` |
-| Find / clear | `Cmd+F` / `Cmd+K` | `Ctrl+Shift+F` / `Ctrl+Shift+K` |
+| Find / clear | `Cmd+F` / `Cmd+Shift+K` | `Ctrl+Shift+F` / `Ctrl+Shift+K` |
+| Previous / next prompt | `Cmd+Shift+↑` / `Cmd+Shift+↓` | `Ctrl+Shift+↑` / `Ctrl+Shift+↓` |
+| Settings | `Cmd+,` | `Ctrl+,` |
 | Reconnect | `Cmd+Shift+R` | `Ctrl+Shift+R` |
 
 ## Where your data lives
@@ -208,4 +215,4 @@ The app icon's source is `crates/facterm/assets/icon.svg`; run `python3 crates/f
 
 ## License
 
-[MIT](LICENSE). facterm is an independent project and contains no code or artwork from the tools it imports from.
+[MIT](LICENSE). facterm is an independent project and contains no code or artwork from the tools it imports from. Its interface follows the design of [Tern](https://github.com/stencil-hq/tern) (MIT) by Stencil Labs, without its code.

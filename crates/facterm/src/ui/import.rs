@@ -5,10 +5,10 @@
 //! choices.
 
 use crate::theme::Tokens;
-use crate::ui::{icons, kit};
+use crate::ui::{icons, kit, tool_parts as parts};
 use facterm_core::import::SecretState;
 use facterm_core::import::framework::{
-    Duplicate, ImportFile, MergeStrategy, Parsed, Preview, Selection, SessionImporter,
+    Duplicate, ImportFile, MergeStrategy, Parsed, Preview, PreviewRow, Selection, SessionImporter,
 };
 use facterm_core::library::Library;
 
@@ -111,39 +111,262 @@ pub fn preview_step(
     }
 }
 
-fn card(
+fn source_card(
     ui: &mut egui::Ui,
     imp: &dyn SessionImporter,
+    width: f32,
     t: &Tokens,
     buttons: impl FnOnce(&mut egui::Ui),
 ) {
-    egui::Frame::new()
-        .fill(t.card)
-        .stroke(egui::Stroke::new(1.0, t.border))
-        .corner_radius(crate::theme::RADIUS_M)
-        .inner_margin(egui::Margin::same(14))
-        .show(ui, |ui| {
-            ui.set_width(300.0);
-            ui.set_min_height(120.0);
-            ui.label(egui::RichText::new(imp.name()).strong().size(14.0));
+    let down = egui::Layout::top_down(egui::Align::Min);
+    ui.allocate_ui_with_layout(egui::vec2(width, 0.0), down, |ui| {
+        kit::card(ui, t, |ui| {
+            ui.set_min_height(160.0);
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(imp.name()).font(kit::medium(14.0)));
+            parts::help(ui, imp.hint(), t);
             ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(egui::RichText::new(imp.hint()).color(t.text_dim).size(11.5))
-                    .wrap(),
-            );
-            ui.add_space(8.0);
             ui.horizontal_wrapped(buttons);
+            ui.add_space(6.0);
         });
+    });
 }
 
-fn dup_label(d: &Duplicate, invalid: bool, t: &Tokens) -> (&'static str, egui::Color32) {
+fn state(d: &Duplicate, invalid: bool, t: &Tokens) -> (&'static str, egui::Color32) {
     if invalid {
-        return ("invalid", t.danger);
+        return ("Cannot be imported", t.danger);
     }
     match d {
-        Duplicate::New => ("new", t.success),
-        Duplicate::Same(_) => ("already saved", t.text_dim),
-        Duplicate::NameClash(_) => ("name exists", t.warning),
+        Duplicate::New => ("New", t.success),
+        Duplicate::Same(_) => ("Already saved", t.text_dim),
+        Duplicate::NameClash(_) => ("Name exists", t.warning),
+    }
+}
+
+/// The sources to import from. Returns the one the user pressed.
+fn choose(
+    ui: &mut egui::Ui,
+    importers: &[Box<dyn SessionImporter>],
+    t: &Tokens,
+) -> Option<(usize, PickHow)> {
+    let mut chosen = None;
+    parts::help(
+        ui,
+        "Bring your saved sessions from another client. Nothing is changed until you confirm, and passwords are only stored if you ask.",
+        t,
+    );
+    ui.add_space(4.0);
+    let gap = 12.0;
+    ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+    let across = if ui.available_width() < 560.0 { 1 } else { 2 };
+    let width = (ui.available_width() - gap * (across as f32 - 1.0)) / across as f32;
+    for (n, pair) in importers.chunks(across).enumerate() {
+        ui.horizontal_top(|ui| {
+            for (k, imp) in pair.iter().enumerate() {
+                let i = n * across + k;
+                source_card(ui, imp.as_ref(), width, t, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                    if kit::secondary_button_icon(ui, icons::FILE_TEXT, "Choose file…", t).clicked()
+                    {
+                        chosen = Some((i, PickHow::File));
+                    }
+                    if imp.id() == "remmina"
+                        && kit::secondary_button_icon(
+                            ui,
+                            icons::FOLDER_SIMPLE,
+                            "Profile folder…",
+                            t,
+                        )
+                        .clicked()
+                    {
+                        chosen = Some((i, PickHow::Folder));
+                    }
+                    if imp.id() == "openssh"
+                        && kit::secondary_button_icon(ui, icons::KEY, "~/.ssh/config", t).clicked()
+                    {
+                        chosen = Some((i, PickHow::Default));
+                    }
+                });
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.label(parts::meta("Not sure which client wrote the file?", t));
+        if kit::secondary_button_icon(ui, icons::SEARCH, "Detect the format of a file…", t)
+            .clicked()
+        {
+            chosen = Some((usize::MAX, PickHow::Detect));
+        }
+    });
+    chosen
+}
+
+fn import_options(ui: &mut egui::Ui, preview: &Preview, sel: &mut Selection, t: &Tokens) {
+    ui.add_space(4.0);
+    parts::form_row(ui, "Into folder", |ui| {
+        let width = ui.available_width().min(320.0);
+        let edit = egui::TextEdit::singleline(&mut sel.root_folder).hint_text("Top level");
+        parts::named(parts::field(ui, edit, width, t), "Into folder");
+    });
+    parts::form_row(ui, "If it exists", |ui| {
+        kit::segmented(
+            ui,
+            &mut sel.strategy,
+            &[
+                (MergeStrategy::Skip, None, "Skip"),
+                (MergeStrategy::Replace, None, "Replace"),
+                (MergeStrategy::KeepBoth, None, "Keep both"),
+            ],
+            t,
+        );
+    });
+    let any_secret = preview
+        .rows
+        .iter()
+        .flat_map(|r| &r.secrets)
+        .any(|(_, s)| matches!(s, SecretState::Available(_)));
+    if any_secret {
+        kit::card_line(ui, t);
+        kit::toggle_row(
+            ui,
+            &mut sel.import_secrets,
+            "Import the passwords found in the file",
+            Some("They go to the system keychain, never to sessions.json or the report."),
+            t,
+        );
+    }
+    ui.add_space(4.0);
+}
+
+fn preview_row(ui: &mut egui::Ui, r: &PreviewRow, sel: &mut Selection, t: &Tokens) {
+    let valid = r.invalid.is_empty();
+    let was = sel.keys.contains(&r.key);
+    let mut on = was;
+    let row = parts::row(ui, &r.name, false, parts::ROW, t, |ui| {
+        let [tick, name, kind, endpoint, status] =
+            parts::columns(ui.max_rect(), [18.0, 0.0, 64.0, 200.0, 148.0]);
+        let mut at = ui.new_child(egui::UiBuilder::new().max_rect(tick).layout(*ui.layout()));
+        at.add_enabled_ui(valid, |ui| {
+            parts::named(parts::check(ui, &mut on, "", t), &r.name)
+        });
+        let mut title = r.name.clone();
+        if r.helper {
+            title.push_str(" (jump host)");
+        }
+        parts::cell(
+            ui,
+            name,
+            egui::RichText::new(title).font(kit::medium(kit::BODY)),
+            false,
+        );
+        parts::cell(ui, kind, parts::meta(r.type_label, t), false);
+        parts::cell(
+            ui,
+            endpoint,
+            parts::mono(&r.endpoint).color(t.text_dim),
+            false,
+        );
+        let mut at = ui.new_child(egui::UiBuilder::new().max_rect(status).layout(*ui.layout()));
+        let (words, color) = state(&r.duplicate, !valid, t);
+        parts::status(&mut at, color, words, t);
+        let missing = r
+            .secrets
+            .iter()
+            .any(|(_, s)| !matches!(s, SecretState::Available(_)));
+        if missing {
+            at.label(icons::rich(icons::LOCK, 13.0).color(t.text_dim))
+                .on_hover_text(
+                    "A password must be typed when connecting (encrypted or not saved by the source).",
+                );
+        }
+    });
+    if row.clicked() && valid {
+        on = !was;
+    }
+    if on && !was {
+        sel.keys.insert(r.key.clone());
+    } else if was && !on {
+        sel.keys.remove(&r.key);
+    }
+    if r.invalid.is_empty() && r.warnings.is_empty() && r.unsupported.is_empty() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.add_space(38.0);
+        ui.vertical(|ui| {
+            for n in &r.invalid {
+                parts::error(ui, n, t);
+            }
+            for n in &r.warnings {
+                parts::notice(ui, icons::WARNING, t.warning, n);
+            }
+            if !r.unsupported.is_empty() {
+                let n = parts::plural(r.unsupported.len(), "setting");
+                ui.collapsing(parts::meta(format!("{n} not used by facterm"), t), |ui| {
+                    for u in &r.unsupported {
+                        ui.add(egui::Label::new(parts::mono(u)).wrap());
+                    }
+                });
+            }
+        });
+    });
+}
+
+fn preview_list(
+    ui: &mut egui::Ui,
+    preview: &Preview,
+    sel: &mut Selection,
+    filter: &str,
+    t: &Tokens,
+) {
+    let f = filter.to_lowercase();
+    let words: Vec<&str> = f.split_whitespace().collect();
+    let mut folder = None::<&str>;
+    let mut shown = false;
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for r in &preview.rows {
+        let hay = format!("{} {} {} {}", r.name, r.folder, r.endpoint, r.type_label).to_lowercase();
+        if !words.iter().all(|w| hay.contains(w)) {
+            continue;
+        }
+        shown = true;
+        if folder != Some(r.folder.as_str()) {
+            folder = Some(r.folder.as_str());
+            let name = if r.folder.is_empty() {
+                "No folder"
+            } else {
+                r.folder.as_str()
+            };
+            kit::section_header(ui, name, t);
+        }
+        // A file can hold thousands: only those in view are drawn. Notes make
+        // a row taller, so those rows are always laid out.
+        let plain = r.invalid.is_empty() && r.warnings.is_empty() && r.unsupported.is_empty();
+        let size = egui::vec2(ui.available_width(), parts::ROW);
+        if plain && !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size)) {
+            ui.allocate_space(size);
+            continue;
+        }
+        ui.push_id(&r.key, |ui| preview_row(ui, r, sel, t));
+    }
+    if !shown {
+        let text = if preview.rows.is_empty() {
+            "This file holds no session. Go back and choose another one."
+        } else {
+            "No session matches the filter."
+        };
+        parts::empty(ui, icons::SEARCH, text, t, |_| {});
+    }
+    if !preview.new_folders.is_empty() {
+        ui.add_space(8.0);
+        let title = format!("Folders to create ({})", preview.new_folders.len());
+        ui.collapsing(parts::meta(title, t), |ui| {
+            for fo in &preview.new_folders {
+                let full =
+                    facterm_core::library::normalize_folder(&format!("{}/{fo}", sel.root_folder));
+                ui.label(parts::mono(full));
+            }
+        });
     }
 }
 
@@ -159,52 +382,19 @@ pub fn show(
 ) -> Option<Action> {
     let mut out = None;
     let mut next: Option<Step> = None;
-    egui::Window::new("Import sessions")
-        .open(open)
-        .collapsible(false)
-        .default_width(760.0)
-        .default_height(560.0)
+    parts::window(ctx, "Import sessions", open, [760.0, 580.0])
+        .min_width(560.0)
         .show(ctx, |ui| {
             if let Some(e) = &st.error {
-                ui.colored_label(t.danger, e);
+                parts::error(ui, e, t);
+                ui.add_space(4.0);
             }
             match &mut st.step {
                 Step::Choose => {
-                    ui.label(
-                        egui::RichText::new(
-                            "Bring your saved sessions from another client. Nothing is changed until you confirm, and passwords are only stored if you ask.",
-                        )
-                        .color(t.text_dim),
-                    );
-                    ui.add_space(10.0);
-                    let mut chosen = None;
-                    ui.horizontal_wrapped(|ui| {
-                        for (i, imp) in importers.iter().enumerate() {
-                            card(ui, imp.as_ref(), t, |ui| {
-                                if kit::secondary_button_icon(ui, icons::FILE_TEXT, "Choose file…", t)
-                                    .clicked()
-                                {
-                                    chosen = Some((i, PickHow::File));
-                                }
-                                if imp.id() == "remmina"
-                                    && kit::secondary_button_icon(ui, icons::FOLDER_SIMPLE, "Profile folder…", t).clicked()
-                                {
-                                    chosen = Some((i, PickHow::Folder));
-                                }
-                                if imp.id() == "openssh"
-                                    && kit::secondary_button_icon(ui, icons::KEY, "~/.ssh/config", t).clicked()
-                                {
-                                    chosen = Some((i, PickHow::Default));
-                                }
-                            });
-                        }
-                    });
-                    ui.add_space(8.0);
-                    if kit::secondary_button_icon(ui, icons::SEARCH, "Detect the format of a file…", t)
-                        .clicked()
-                    {
-                        chosen = Some((usize::MAX, PickHow::Detect));
-                    }
+                    let chosen = egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| choose(ui, importers, t))
+                        .inner;
                     if let Some((i, how)) = chosen {
                         match pick(i, how) {
                             Some(Ok(s)) => {
@@ -224,65 +414,45 @@ pub fn show(
                     sel,
                     filter,
                 } => {
-                    let imp = &importers[*importer];
                     ui.horizontal(|ui| {
-                        kit::title(ui, imp.name());
-                        ui.label(egui::RichText::new(source.as_str()).color(t.text_dim).monospace());
+                        let name = importers[*importer].name();
+                        ui.label(egui::RichText::new(name).font(kit::semibold(15.0)));
+                        ui.add(
+                            egui::Label::new(parts::mono(source.as_str()).color(t.text_dim))
+                                .truncate(),
+                        );
                     });
-                    let invalid = preview.rows.iter().filter(|r| !r.invalid.is_empty()).count();
+                    let invalid = preview
+                        .rows
+                        .iter()
+                        .filter(|r| !r.invalid.is_empty())
+                        .count();
                     let dups = preview
                         .rows
                         .iter()
                         .filter(|r| !matches!(r.duplicate, Duplicate::New))
                         .count();
-                    ui.label(format!(
-                        "{} session(s) found · {} already saved or same name · {} invalid · {} new folder(s)",
-                        preview.rows.len(),
-                        dups,
-                        invalid,
-                        preview.new_folders.len()
-                    ));
+                    parts::help(
+                        ui,
+                        &format!(
+                            "{} found · {dups} already saved or same name · {invalid} invalid · {}",
+                            parts::plural(preview.rows.len(), "session"),
+                            parts::plural(preview.new_folders.len(), "new folder"),
+                        ),
+                        t,
+                    );
                     for g in &preview.general {
-                        ui.colored_label(t.warning, &g.message);
+                        parts::notice(ui, icons::WARNING, t.warning, &g.message);
                     }
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        kit::field_label(ui, "Put under folder", 120.0);
-                        ui.add_sized(
-                            [240.0, 24.0],
-                            egui::TextEdit::singleline(&mut sel.root_folder).hint_text("(root)"),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        kit::field_label(ui, "If it exists", 120.0);
-                        kit::segmented(
-                            ui,
-                            &mut sel.strategy,
-                            &[
-                                (MergeStrategy::Skip, None, "Skip"),
-                                (MergeStrategy::Replace, None, "Replace"),
-                                (MergeStrategy::KeepBoth, None, "Keep both"),
-                            ],
-                            t,
-                        );
-                    });
-                    let any_secret = preview.rows.iter().any(|r| {
-                        r.secrets
-                            .iter()
-                            .any(|(_, s)| matches!(s, SecretState::Available(_)))
-                    });
-                    if any_secret {
-                        kit::toggle_row(
-                            ui,
-                            &mut sel.import_secrets,
-                            "Import the passwords found in the file",
-                            Some("They go to the system keychain, never to sessions.json or the report."),
-                            t,
-                        );
-                    }
-                    ui.horizontal(|ui| {
-                        kit::search_field(ui, filter, "Filter", egui::Id::unique("import-filter"), t);
-                        if ui.small_button("Select all valid").clicked() {
+                    ui.add_space(4.0);
+                    kit::card(ui, t, |ui| import_options(ui, preview, sel, t));
+                    ui.add_space(4.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        ui.set_height(30.0);
+                        if kit::secondary_button(ui, "Select none", t).clicked() {
+                            sel.keys.clear();
+                        }
+                        if kit::secondary_button(ui, "Select all valid", t).clicked() {
                             sel.keys = preview
                                 .rows
                                 .iter()
@@ -290,120 +460,28 @@ pub fn show(
                                 .map(|r| r.key.clone())
                                 .collect();
                         }
-                        if ui.small_button("Select none").clicked() {
-                            sel.keys.clear();
-                        }
+                        let id = egui::Id::unique("import-filter");
+                        kit::search_field(ui, filter, "Filter", id, t);
                     });
-                    ui.separator();
-                    let f = filter.to_lowercase();
                     egui::ScrollArea::vertical()
-                        .max_height(300.0)
+                        .max_height((ui.available_height() - 44.0).max(80.0))
                         .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            let mut folder = None::<String>;
-                            for r in &preview.rows {
-                                let hay = format!("{} {} {} {}", r.name, r.folder, r.endpoint, r.type_label)
-                                    .to_lowercase();
-                                if !f.is_empty() && !f.split_whitespace().all(|w| hay.contains(w)) {
-                                    continue;
-                                }
-                                if folder.as_deref() != Some(r.folder.as_str()) {
-                                    folder = Some(r.folder.clone());
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        egui::RichText::new(if r.folder.is_empty() {
-                                            "(no folder)".to_string()
-                                        } else {
-                                            r.folder.clone()
-                                        })
-                                        .color(t.text_dim)
-                                        .size(11.0),
-                                    );
-                                }
-                                ui.push_id(&r.key, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let valid = r.invalid.is_empty();
-                                        let mut on = sel.keys.contains(&r.key);
-                                        if ui
-                                            .add_enabled(valid, egui::Checkbox::without_text(&mut on))
-                                            .changed()
-                                        {
-                                            if on {
-                                                sel.keys.insert(r.key.clone());
-                                            } else {
-                                                sel.keys.remove(&r.key);
-                                            }
-                                        }
-                                        kit::chip(ui, r.type_label, t.text_dim);
-                                        ui.label(egui::RichText::new(&r.name).strong());
-                                        if r.helper {
-                                            ui.label(egui::RichText::new("(jump host)").color(t.text_dim));
-                                        }
-                                        ui.label(egui::RichText::new(&r.endpoint).monospace().color(t.text_dim));
-                                        let (lbl, c) = dup_label(&r.duplicate, !valid, t);
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            kit::chip(ui, lbl, c);
-                                            let missing = r
-                                                .secrets
-                                                .iter()
-                                                .filter(|(_, s)| !matches!(s, SecretState::Available(_)))
-                                                .count();
-                                            if missing > 0 {
-                                                ui.label(egui::RichText::new(icons::LOCK.to_string()).font(icons::font(13.0)).color(t.warning))
-                                                    .on_hover_text("A password must be typed when connecting (encrypted or not saved by the source).");
-                                            }
-                                        });
-                                    });
-                                    let notes: Vec<&String> = r
-                                        .invalid
-                                        .iter()
-                                        .chain(r.warnings.iter())
-                                        .collect();
-                                    if !notes.is_empty() || !r.unsupported.is_empty() {
-                                        ui.indent("notes", |ui| {
-                                            for n in &r.invalid {
-                                                ui.colored_label(t.danger, n);
-                                            }
-                                            for n in &r.warnings {
-                                                ui.colored_label(t.warning, n);
-                                            }
-                                            if !r.unsupported.is_empty() {
-                                                ui.collapsing(
-                                                    format!("{} setting(s) not used by facterm", r.unsupported.len()),
-                                                    |ui| {
-                                                        for u in &r.unsupported {
-                                                            ui.label(egui::RichText::new(u).monospace().size(11.0));
-                                                        }
-                                                    },
-                                                );
-                                            }
-                                        });
-                                    }
-                                });
-                            }
-                        });
-                    if !preview.new_folders.is_empty() {
-                        ui.collapsing(format!("Folders to create ({})", preview.new_folders.len()), |ui| {
-                            for fo in &preview.new_folders {
-                                let full = facterm_core::library::normalize_folder(&format!("{}/{fo}", sel.root_folder));
-                                ui.label(egui::RichText::new(full).monospace());
-                            }
-                        });
-                    }
-                    ui.separator();
+                        .show(ui, |ui| preview_list(ui, preview, sel, filter, t));
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         if kit::secondary_button(ui, "Back", t).clicked() {
                             next = Some(Step::Choose);
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let n = sel.keys.len();
-                            let label = format!("Import {n} session(s)");
-                            if ui
-                                .add_enabled_ui(n > 0, |ui| kit::primary_button_icon(ui, icons::DOWNLOAD, &label, t))
+                            let label = format!("Import {}", parts::plural(n, "session"));
+                            let go = ui
+                                .add_enabled_ui(n > 0, |ui| {
+                                    kit::primary_button_icon(ui, icons::IMPORT, &label, t)
+                                })
                                 .inner
-                                .clicked()
-                                && n > 0
-                            {
+                                .on_disabled_hover_text("Select at least one session");
+                            if go.clicked() && n > 0 {
                                 out = Some(Action::Import {
                                     importer: *importer,
                                     parsed: Box::new(parsed.clone()),
@@ -414,14 +492,23 @@ pub fn show(
                     });
                 }
                 Step::Report(text) => {
-                    kit::title(ui, "Import report");
-                    egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut text.as_str())
-                                .font(egui::TextStyle::Monospace)
-                                .desired_width(f32::INFINITY),
-                        );
+                    ui.label(egui::RichText::new("Import report").font(kit::semibold(15.0)));
+                    ui.add_space(4.0);
+                    parts::code_frame(ui, t, |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height((ui.available_height() - 52.0).max(80.0))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let r = ui.add(
+                                    egui::TextEdit::multiline(&mut text.as_str())
+                                        .font(egui::FontId::monospace(kit::META))
+                                        .frame(egui::Frame::NONE)
+                                        .desired_width(f32::INFINITY),
+                                );
+                                parts::named(r, "Import report");
+                            });
                     });
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         if kit::secondary_button_icon(ui, icons::COPY, "Copy", t).clicked() {
                             ui.ctx().copy_text(text.clone());
@@ -434,9 +521,11 @@ pub fn show(
                         {
                             st.error = Some(format!("Could not save the report: {e}"));
                         }
-                        if kit::primary_button(ui, "Import another file", t).clicked() {
-                            next = Some(Step::Choose);
-                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if kit::primary_button(ui, "Import another file", t).clicked() {
+                                next = Some(Step::Choose);
+                            }
+                        });
                     });
                 }
             }
@@ -455,4 +544,33 @@ pub enum PickHow {
     Default,
     /// Any file; the importer is detected.
     Detect,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn clicking_a_row_takes_it_out_of_the_import() {
+        let importers = facterm_core::import::all_importers();
+        let i = importers.iter().position(|x| x.id() == "openssh").unwrap();
+        let file = ImportFile::new("config", "Host web01\n  HostName 192.0.2.1\n");
+        let step = preview_step(&importers, i, "config".into(), &[file], &Library::default());
+        let st = ImportUi { step, error: None };
+        let selected = |st: &ImportUi| match &st.step {
+            Step::Preview { sel, .. } => sel.keys.len(),
+            _ => panic!("not the preview"),
+        };
+        let mut h = parts::harness(st, |ui, st, t| {
+            show(ui.ctx(), &mut true, st, &importers, t, |_, _| None);
+        });
+        assert_eq!(selected(h.state()), 1);
+        h.get_all_by_label("web01")
+            .find(|n| n.accesskit_node().role() == egui::Role::Button)
+            .unwrap()
+            .click();
+        h.run_steps(3);
+        assert_eq!(selected(h.state()), 0);
+    }
 }
