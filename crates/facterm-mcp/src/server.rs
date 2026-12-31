@@ -225,6 +225,21 @@ fn plain(status: u16, msg: &'static str) -> http::Response<BoxBody<Bytes, Infall
         .expect("valid response")
 }
 
+/// Refuses a request after reading (and dropping) its body. Closing a
+/// connection with unread input resets it on Windows, and the agent would see
+/// a broken connection instead of the reason. The size and the time are
+/// capped: whoever sends more, or stalls, is cut off.
+async fn refuse(
+    req: http::Request<hyper::body::Incoming>,
+    status: u16,
+    msg: &'static str,
+) -> http::Response<BoxBody<Bytes, Infallible>> {
+    let mut body = Limited::new(req.into_body(), MAX_BODY);
+    let drained = async { while let Some(Ok(_)) = body.frame().await {} };
+    let _ = tokio::time::timeout(Duration::from_secs(2), drained).await;
+    plain(status, msg)
+}
+
 /// Start the server on `127.0.0.1:<port>` (0 = any free port).
 pub async fn start(bridge: Bridge, token: String, port: u16) -> Result<ServerHandle, String> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
@@ -267,10 +282,9 @@ pub async fn start(bridge: Bridge, token: String, port: u16) -> Result<ServerHan
                                 .get(http::header::AUTHORIZATION)
                                 .is_some_and(|v| same(v.as_bytes(), token.as_bytes()));
                             if !ok {
-                                return Ok::<_, Infallible>(plain(
-                                    401,
-                                    "missing or wrong bearer token",
-                                ));
+                                return Ok::<_, Infallible>(
+                                    refuse(req, 401, "missing or wrong bearer token").await,
+                                );
                             }
                             let too_big = req
                                 .headers()
@@ -278,7 +292,7 @@ pub async fn start(bridge: Bridge, token: String, port: u16) -> Result<ServerHan
                                 .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
                                 .is_some_and(|n| n > MAX_BODY);
                             if too_big {
-                                return Ok(plain(413, "request too large"));
+                                return Ok(refuse(req, 413, "request too large").await);
                             }
                             let req = req.map(|b| Limited::new(b, MAX_BODY));
                             tower_service::Service::call(&mut mcp, req).await
@@ -397,6 +411,27 @@ mod tests {
                 .0,
             200
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_request_is_read_before_it_is_answered() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let h = server().await;
+        let mut s = tokio::net::TcpStream::connect(h.addr).await.unwrap();
+        let body = vec![b'x'; 256 * 1024];
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+            h.addr,
+            body.len()
+        );
+        s.write_all(head.as_bytes()).await.unwrap();
+        // The body comes late: the answer must wait for it, or closing the
+        // connection would reset it under the client's feet.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        s.write_all(&body).await.unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
