@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-31)
 
 ### Added
 - New look inspired by [Tern](https://github.com/stencil-hq/tern): terminals and pages are cards on one calm ground, the pane with the keyboard is marked by an accent line, inactive panes fade slightly. Accent colours: Teal (default), Green, Amber, Rose, Neutral.
@@ -21,6 +21,7 @@
 - macOS: `Cmd+K` opens the command palette (`Cmd+P` still does) and `Cmd+Shift+K` clears the terminal. `Cmd+,` (`Ctrl+,` elsewhere) opens the settings.
 - The terminal cursor is a bar in the accent colour unless the program chooses one; Settings → Terminal brings the block back.
 - Messages that used to pile up in a bar above the terminals are notifications now.
+- macOS builds carry an ad-hoc signature, so a downloaded app should ask for confirmation instead of being reported as "damaged". They are still not notarized by Apple.
 
 ### Fixed
 - Dragging a tab to reorder it works again.

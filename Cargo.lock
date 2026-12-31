@@ -1547,7 +1547,7 @@ dependencies = [
 
 [[package]]
 name = "facterm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "facterm-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -1606,7 +1606,7 @@ dependencies = [
 
 [[package]]
 name = "facterm-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "facterm-core",
@@ -1628,7 +1628,7 @@ dependencies = [
 
 [[package]]
 name = "facterm-net"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "getrandom 0.4.3",
  "libc",
@@ -1642,7 +1642,7 @@ dependencies = [
 
 [[package]]
 name = "facterm-rdesk"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "des",
  "facterm-core",
@@ -1654,7 +1654,7 @@ dependencies = [
 
 [[package]]
 name = "facterm-term"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "alacritty_terminal",
  "egui",
@@ -1665,7 +1665,7 @@ dependencies = [
 
 [[package]]
 name = "facterm-tftp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "tempfile",
  "tokio",
@@ -1673,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "facterm-transports"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",

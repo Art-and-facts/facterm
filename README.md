@@ -50,16 +50,13 @@ Download the package for your system from the [latest release](https://github.co
 | Other Linux | `facterm_<version>_x86_64.AppImage` |
 
 <details>
-<summary><b>macOS says facterm "is damaged" or "can't be opened"?</b></summary>
+<summary><b>macOS or Windows refuses to open facterm?</b></summary>
 
-Release builds are not notarized by Apple yet. After moving facterm to Applications, either right-click it → **Open** → **Open**, or run:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/facterm.app
-```
+Release builds are not notarized by Apple or signed for Windows yet.
 
 - **macOS:** right-click facterm in Applications → **Open** → **Open** (or System Settings → Privacy & Security → **Open Anyway**). If macOS says facterm "is damaged", run `xattr -dr com.apple.quarantine /Applications/facterm.app`.
 - **Windows:** in the SmartScreen dialog choose **More info** → **Run anyway**.
+</details>
 
 <details>
 <summary><b>Build from source</b></summary>
