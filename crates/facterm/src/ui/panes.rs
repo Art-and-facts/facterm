@@ -1,18 +1,31 @@
-//! The pane area of one tab: split layout, dividers, pane headers, terminals
-//! and connection overlays (baseline spec §9.6).
+//! The pane area of one tab: every pane is a card on the window's ground,
+//! with its header, terminal and connection overlay (after Tern's "Tiles").
 
 use crate::session::{PaneStatus, SessionRuntime};
+use crate::shortcuts::{AppCommand, Os, label};
 use crate::theme::Tokens;
-use egui::{Align2, CursorIcon, FontFamily, FontId, Rect, Sense, Stroke, pos2, vec2};
+use crate::ui::{icons, kit};
+use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Rect, Sense, Stroke, pos2, vec2};
 use facterm_core::layout::{PaneId, Rect01, SplitDir};
 use facterm_core::transport::TermSize;
 use facterm_core::workspace::Tab;
 use facterm_term::model::Match;
-use facterm_term::palette;
-use facterm_term::view::TerminalView;
+use facterm_term::palette::Palette;
+use facterm_term::view::{CursorStyle, TerminalView};
 
-pub const HEADER_H: f32 = 24.0;
-const DIVIDER_HIT: f32 = 6.0;
+pub const HEADER_H: f32 = 28.0;
+/// Space between two cards; it is also what you grab to resize them.
+pub const GAP: f32 = 6.0;
+/// Room between a card's edge and its text. The right side is narrower
+/// because the scrollbar lives there.
+const PAD_LEFT: f32 = 10.0;
+const PAD_RIGHT: f32 = 6.0;
+const PAD_Y: f32 = 8.0;
+/// Corners on the outer edge of the area, and where two cards meet.
+const OUTER_RADIUS: u8 = crate::theme::RADIUS_M;
+const INNER_RADIUS: u8 = 4;
+/// How far the text of a pane without the keyboard fades.
+const INACTIVE_FADE: f32 = 0.25;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PaneEvent {
@@ -30,16 +43,24 @@ pub enum PaneEvent {
     Find(PaneId),
     Bell(PaneId),
     RemoteClipboard(String),
+    /// Text the user just selected, with "copy on select" on.
+    CopyText(String),
+    /// A link the user clicked with the command key held.
+    OpenLink(String),
     SendBreak(PaneId),
     /// Mouse / wheel bytes: never broadcast.
     Pointer(PaneId, Vec<u8>),
-    /// Click on a pane's MULTI chip.
+    /// Click on a pane's MultiExec chip.
     ToggleMultiExclude(PaneId),
     /// Maximize / restore button in the header.
     ToggleZoom(PaneId),
     QuickScan(PaneId),
     Analyze(PaneId),
 }
+
+/// Payload while a pane is dragged by its header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaneDrag(pub PaneId);
 
 pub struct PaneOpts<'a> {
     pub font_size: f32,
@@ -52,12 +73,21 @@ pub struct PaneOpts<'a> {
     /// MultiExec state while it is on.
     pub multiexec: Option<&'a facterm_core::input::MultiExec>,
     pub highlighter: Option<&'a facterm_core::highlight::Highlighter>,
+    pub palette: Palette,
+    /// Ground of split panes without the keyboard; `None` keeps the scheme's.
+    pub inactive_bg: Option<Color32>,
+    /// Fade the text of split panes without the keyboard.
+    pub dim_inactive: bool,
+    pub cursor: CursorStyle,
+    pub copy_on_select: bool,
 }
 
 pub struct PaneFrame {
     pub events: Vec<PaneEvent>,
     /// Screen rectangle of each visible pane's terminal area.
     pub rects: Vec<(PaneId, Rect)>,
+    /// Screen rectangle of each visible pane's whole card.
+    pub cards: Vec<(PaneId, Rect)>,
 }
 
 pub fn pane_egui_id(pane: PaneId) -> egui::Id {
@@ -74,14 +104,34 @@ fn to_px(area: Rect, r: Rect01) -> Rect {
     )
 }
 
+/// A pane's card: its share of `area`, less half a gap on the sides where it
+/// meets another card.
+pub fn card_rect(area: Rect, r: Rect01) -> Rect {
+    to_px(area.expand(GAP / 2.0), r).shrink(GAP / 2.0)
+}
+
+/// Round on the outer corners of the area, nearly square where cards meet.
+pub fn card_corners(r: Rect01) -> CornerRadius {
+    const EPS: f32 = 1e-3;
+    let (l, t) = (r.x < EPS, r.y < EPS);
+    let (right, b) = (r.x + r.w > 1.0 - EPS, r.y + r.h > 1.0 - EPS);
+    let c = |outer: bool| if outer { OUTER_RADIUS } else { INNER_RADIUS };
+    CornerRadius {
+        nw: c(l && t),
+        ne: c(right && t),
+        sw: c(l && b),
+        se: c(right && b),
+    }
+}
+
 /// Maximize and close show on the focused pane, and on any pane under the pointer.
 pub fn header_buttons_visible(hovered: bool, focused: bool) -> bool {
     hovered || focused
 }
 
-/// The card shown in a pane that is not connected. True when Connect was clicked.
+/// What a pane without a session shows. True when Connect was clicked.
 #[allow(clippy::too_many_arguments)]
-pub fn idle_card(
+fn idle_view(
     ui: &mut egui::Ui,
     area: Rect,
     pane: PaneId,
@@ -91,54 +141,26 @@ pub fn idle_card(
     error: Option<&str>,
     t: &Tokens,
 ) -> bool {
-    use crate::theme::RADIUS_M;
-    let h = if error.is_some() { 196.0 } else { 172.0 };
-    let w = 300.0_f32.min(area.width() - 24.0).max(160.0);
-    let card = Rect::from_center_size(area.center(), vec2(w, h));
-    ui.painter().rect_filled(card, RADIUS_M, t.surface);
-    let mut y = card.top() + 20.0;
-    let sq = Rect::from_center_size(egui::pos2(card.center().x, y + 20.0), vec2(40.0, 40.0));
-    ui.painter()
-        .rect_filled(sq, 10.0, t.accent.gamma_multiply(0.14));
-    crate::ui::icons::paint(ui.painter(), sq.center(), kind_icon, 20.0, t.accent);
-    y = sq.bottom() + 16.0;
-    let title_font = FontId::new(
-        14.0,
-        FontFamily::Name(crate::fonts::FAMILY_UI_SEMIBOLD.into()),
-    );
-    let name = crate::ui::sidebar::elide(ui, name, &title_font, w - 24.0);
-    ui.painter().text(
-        egui::pos2(card.center().x, y),
-        Align2::CENTER_CENTER,
-        name,
-        title_font,
-        t.text,
-    );
-    y += 20.0;
-    let small = FontId::new(11.5, FontFamily::Proportional);
-    let ep = crate::ui::sidebar::elide(ui, endpoint, &small, w - 24.0);
-    ui.painter().text(
-        egui::pos2(card.center().x, y),
-        Align2::CENTER_CENTER,
-        ep,
-        small.clone(),
-        t.text_dim,
-    );
+    let w = 320.0_f32.min(area.width() - 24.0).max(140.0);
+    let x = area.center().x;
+    let mut y = area.center().y - if error.is_some() { 84.0 } else { 72.0 };
+    let p = ui.painter().with_clip_rect(area);
+    let tile = Rect::from_center_size(pos2(x, y + 20.0), vec2(40.0, 40.0));
+    p.rect_filled(tile, 10.0, t.selected());
+    icons::paint(&p, tile.center(), kind_icon, 20.0, t.text);
+    y = tile.bottom() + 20.0;
+    let mut line = |ui: &egui::Ui, text: &str, font: FontId, color: Color32, step: f32| {
+        let text = crate::ui::sidebar::elide(ui, text, &font, w);
+        p.text(pos2(x, y), Align2::CENTER_CENTER, text, font, color);
+        y += step;
+    };
+    line(ui, name, kit::semibold(14.0), t.text, 20.0);
+    let small = FontId::proportional(kit::META);
+    line(ui, endpoint, small.clone(), t.text_dim, 20.0);
     if let Some(e) = error {
-        y += 20.0;
-        let e = crate::ui::sidebar::elide(ui, e, &small, w - 24.0);
-        ui.painter().text(
-            egui::pos2(card.center().x, y),
-            Align2::CENTER_CENTER,
-            e,
-            small,
-            t.danger,
-        );
+        line(ui, e, small, t.danger, 20.0);
     }
-    let btn = Rect::from_center_size(
-        egui::pos2(card.center().x, card.bottom() - 28.0),
-        vec2(140.0, 30.0),
-    );
+    let btn = Rect::from_min_size(pos2(x - 70.0, y + 2.0), vec2(140.0, 30.0));
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(btn)
@@ -147,12 +169,13 @@ pub fn idle_card(
                 egui::Direction::LeftToRight,
             )),
     );
+    child.set_clip_rect(area.intersect(ui.clip_rect()));
     let label = if error.is_some() {
         "Reconnect"
     } else {
         "Connect"
     };
-    crate::ui::kit::primary_button_icon(&mut child, crate::ui::icons::PLUG, label, t)
+    kit::primary_button_icon(&mut child, icons::PLUG, label, t)
         .on_hover_text("Enter")
         .clicked()
 }
@@ -175,6 +198,280 @@ pub fn tab_has_multi_targets(tab: &Tab, mx: &facterm_core::input::MultiExec) -> 
     tab.root.leaves().into_iter().any(|p| mx.includes(p))
 }
 
+/// One pane's header, as drawn this frame.
+struct Header<'a> {
+    pane: PaneId,
+    active: bool,
+    status: &'a PaneStatus,
+    profile: Option<&'a facterm_core::profile::SessionProfile>,
+    zoomed: bool,
+    /// The tab has other panes (so this one can be maximized or moved).
+    split: bool,
+    multiexec: Option<&'a facterm_core::input::MultiExec>,
+    /// MultiExec panes hidden behind this maximized one.
+    hidden: usize,
+}
+
+fn header(ui: &mut egui::Ui, rect: Rect, h: &Header, events: &mut Vec<PaneEvent>, t: &Tokens) {
+    let pane = h.pane;
+    let sense = if h.split && !h.zoomed {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
+    };
+    let resp = ui.interact(rect, pane_egui_id(pane).with("hdr"), sense);
+    if resp.clicked() || resp.drag_started() {
+        events.push(PaneEvent::Focus(pane));
+    }
+    if resp.double_clicked() && (h.split || h.zoomed) {
+        events.push(PaneEvent::ToggleZoom(pane));
+    }
+    if h.split && !h.zoomed {
+        resp.dnd_set_drag_payload(PaneDrag(pane));
+    }
+    let hovered = ui.rect_contains_pointer(rect);
+    let fg = if h.active { t.text } else { t.text_dim };
+    let cy = rect.center().y;
+
+    // From the right edge: close, maximize, MultiExec.
+    let mut right = rect.right() - 6.0;
+    if header_buttons_visible(hovered, h.active) {
+        let mut button = |ui: &egui::Ui, icon: char, tip: String, danger: bool| {
+            let r = Rect::from_min_size(pos2(right - 22.0, cy - 11.0), vec2(22.0, 22.0));
+            let b = ui.interact(r, pane_egui_id(pane).with(icon), Sense::click());
+            kit::name(&b, &tip);
+            if b.hovered() {
+                let wash = if danger {
+                    t.danger.gamma_multiply(0.18)
+                } else {
+                    t.selected()
+                };
+                ui.painter().rect_filled(r, 5.0, wash);
+            }
+            let color = match (b.hovered(), danger) {
+                (true, true) => t.danger,
+                (true, false) => t.text,
+                _ => t.text_dim,
+            };
+            icons::paint(ui.painter(), r.center(), icon, 13.0, color);
+            right -= 24.0;
+            b.on_hover_text(tip).clicked()
+        };
+        let os = Os::current();
+        let tip = |text: &str, cmd| format!("{text}  ({})", label(cmd, os));
+        if button(ui, icons::X, tip("Close pane", AppCommand::ClosePane), true) {
+            events.push(PaneEvent::Close(pane));
+        }
+        if h.split || h.zoomed {
+            let (icon, text) = if h.zoomed {
+                (icons::ARROWS_IN, "Restore pane")
+            } else {
+                (icons::ARROWS_OUT, "Maximize pane")
+            };
+            if button(ui, icon, tip(text, AppCommand::ToggleZoom), false) {
+                events.push(PaneEvent::ToggleZoom(pane));
+            }
+        }
+    }
+    if let Some(mx) = h.multiexec {
+        let included = mx.includes(pane);
+        let (text, col) = if included {
+            ("Multi", t.multiexec)
+        } else {
+            ("Excluded", t.text_dim)
+        };
+        let w = ui.fonts_mut(|f| {
+            f.layout_no_wrap(text.to_string(), kit::semibold(10.0), col)
+                .size()
+                .x
+        }) + 10.0;
+        // Too narrow for the chip: the pane's outline still shows MultiExec.
+        if right - w - 4.0 > rect.left() + 40.0 {
+            let chip = kit::chip_at(ui.painter(), pos2(right - w - 4.0, cy), text, col);
+            let r = ui.interact(chip, pane_egui_id(pane).with("multi"), Sense::click());
+            let tip = if included {
+                "Typing here goes to every MultiExec pane. Click to leave this one out."
+            } else {
+                "Click to include this pane in MultiExec"
+            };
+            kit::name(&r, tip);
+            if r.on_hover_text(tip).clicked() {
+                events.push(PaneEvent::ToggleMultiExclude(pane));
+            }
+            right = chip.left() - 4.0;
+        }
+        if h.hidden > 0 && right - rect.left() > 320.0 {
+            let r = ui.painter().text(
+                pos2(right - 4.0, cy),
+                Align2::RIGHT_CENTER,
+                format!(
+                    "+{} hidden pane{} also receive input",
+                    h.hidden,
+                    if h.hidden == 1 { "" } else { "s" }
+                ),
+                FontId::proportional(11.0),
+                t.multiexec,
+            );
+            right = r.left() - 4.0;
+        }
+    }
+
+    // Icon, name, then where it is connected, in the room left.
+    let mut x = rect.left() + PAD_LEFT;
+    let icon = h
+        .profile
+        .map(|p| icons::for_kind(&p.kind))
+        .unwrap_or(icons::TERMINAL);
+    icons::paint(ui.painter(), pos2(x + 7.0, cy), icon, 14.0, fg);
+    x += 20.0;
+    // A live pane is the normal case and needs no mark.
+    if !matches!(h.status, PaneStatus::Connected) {
+        kit::status_dot(ui.painter(), pos2(x + 3.0, cy), Some(h.status), t);
+        x += 13.0;
+    }
+    let Some(profile) = h.profile else { return };
+    let font = if h.active {
+        kit::medium(kit::META)
+    } else {
+        FontId::proportional(kit::META)
+    };
+    let name = crate::ui::sidebar::elide(ui, &profile.name, &font, (right - x - 6.0).max(0.0));
+    let r = ui
+        .painter()
+        .text(pos2(x, cy), Align2::LEFT_CENTER, name, font, fg);
+    let small = FontId::proportional(kit::META);
+    let place = if matches!(
+        profile.kind,
+        facterm_core::profile::SessionKind::Local { .. }
+    ) {
+        String::new()
+    } else {
+        crate::ui::statusbar::endpoint(profile)
+    };
+    let room = right - r.right() - 16.0;
+    if !place.is_empty() && place != profile.name && room > 48.0 {
+        let place = crate::ui::sidebar::elide(ui, &place, &small, room);
+        ui.painter().text(
+            pos2(r.right() + 8.0, cy),
+            Align2::LEFT_CENTER,
+            place,
+            small,
+            t.text_dim,
+        );
+    }
+}
+
+fn context_menu(
+    ui: &mut egui::Ui,
+    pane: PaneId,
+    has_selection: bool,
+    breakable: bool,
+    events: &mut Vec<PaneEvent>,
+    t: &Tokens,
+) {
+    let os = Os::current();
+    ui.set_min_width(230.0);
+    let mut item = |ui: &mut egui::Ui, icon, text: &str, cmd: Option<AppCommand>, ev| {
+        let keys = cmd.map(|c| label(c, os));
+        if kit::menu_item(ui, Some(icon), text, keys.as_deref(), t).clicked() {
+            events.push(ev);
+        }
+    };
+    use AppCommand as C;
+    if has_selection {
+        item(
+            ui,
+            icons::COPY,
+            "Copy",
+            Some(C::Copy),
+            PaneEvent::Copy(pane),
+        );
+    }
+    item(
+        ui,
+        icons::CLIPBOARD,
+        "Paste",
+        Some(C::Paste),
+        PaneEvent::Paste(pane),
+    );
+    item(
+        ui,
+        icons::SELECTION_ALL,
+        "Select all",
+        None,
+        PaneEvent::SelectAll(pane),
+    );
+    ui.separator();
+    item(
+        ui,
+        icons::SEARCH,
+        "Find…",
+        Some(C::Find),
+        PaneEvent::Find(pane),
+    );
+    item(
+        ui,
+        icons::ERASER,
+        "Clear",
+        Some(C::Clear),
+        PaneEvent::Clear(pane),
+    );
+    if breakable {
+        // Serial break / Telnet BRK, e.g. for password recovery.
+        item(
+            ui,
+            icons::LIGHTNING,
+            "Send BREAK",
+            None,
+            PaneEvent::SendBreak(pane),
+        );
+    }
+    ui.separator();
+    item(
+        ui,
+        icons::GAUGE,
+        "Quick scan device output",
+        None,
+        PaneEvent::QuickScan(pane),
+    );
+    item(
+        ui,
+        icons::SPARKLE,
+        "Analyze device with AI…",
+        None,
+        PaneEvent::Analyze(pane),
+    );
+    ui.separator();
+    item(
+        ui,
+        icons::SPLIT_H,
+        "Split right",
+        Some(C::SplitRight),
+        PaneEvent::SplitRight(pane),
+    );
+    item(
+        ui,
+        icons::SPLIT_V,
+        "Split down",
+        Some(C::SplitDown),
+        PaneEvent::SplitDown(pane),
+    );
+    item(
+        ui,
+        icons::REFRESH,
+        "Reconnect",
+        Some(C::Reconnect),
+        PaneEvent::Connect(pane),
+    );
+    item(
+        ui,
+        icons::X,
+        "Close pane",
+        Some(C::ClosePane),
+        PaneEvent::Close(pane),
+    );
+}
+
 pub fn show(
     ui: &mut egui::Ui,
     tab: &mut Tab,
@@ -184,231 +481,83 @@ pub fn show(
 ) -> PaneFrame {
     let area = ui.available_rect_before_wrap();
     ui.allocate_rect(area, Sense::hover());
-    ui.painter().rect_filled(area, 0.0, palette::BG);
     let mut events = Vec::new();
     let mut rects = Vec::new();
+    let mut cards = Vec::new();
 
     let zoomed = tab.zoomed.filter(|z| tab.root.contains(*z));
     let layout: Vec<(PaneId, Rect01)> = match zoomed {
         Some(z) => vec![(z, Rect01::FULL)],
         None => tab.root.rects(Rect01::FULL),
     };
-    let multi = layout.len() > 1 || opts.multiexec.is_some();
+    let split = layout.len() > 1;
+    let headed = split || zoomed.is_some() || opts.multiexec.is_some();
+    let hidden = opts.multiexec.map_or(0, |mx| hidden_multi_targets(tab, mx));
     let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
     let nothing_focused = ui.memory(|m| m.focused().is_none());
 
     for (pane, r01) in &layout {
         let pane = *pane;
-        let mut rect = to_px(area, *r01);
-        if multi {
-            rect = rect.shrink(0.5);
-        }
+        let card = card_rect(area, *r01);
+        let radius = card_corners(*r01);
         let active = pane == tab.focused;
         let status = sessions.status(pane);
         let profile = tab.root.profile(pane).cloned();
+        let model = sessions.model(pane);
+        // A pane that receives MultiExec typing is as awake as the active one.
+        let typed_into = active || opts.multiexec.is_some_and(|mx| mx.includes(pane));
+        let mut colors = opts.palette;
+        if !typed_into && let Some(bg) = opts.inactive_bg {
+            colors.bg = bg;
+        }
+        let fill = if model.is_some() {
+            colors.bg
+        } else {
+            t.surface
+        };
+        ui.painter().rect_filled(card, radius, fill);
+        cards.push((pane, card));
 
-        // Header.
-        if multi {
-            let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER_H));
-            let (bg, fg) = if active {
-                (t.surface, t.text)
-            } else {
-                (t.rail, t.text_dim)
-            };
-            let hresp = ui.interact(header, pane_egui_id(pane).with("hdr"), Sense::click());
-            if hresp.clicked() {
-                events.push(PaneEvent::Focus(pane));
-            }
-            let hovered = ui.rect_contains_pointer(header);
-            ui.painter().rect_filled(header, 0.0, bg);
-            ui.painter().line_segment(
-                [header.left_bottom(), header.right_bottom()],
-                Stroke::new(1.0, t.border),
-            );
-            crate::ui::kit::status_dot(
-                ui.painter(),
-                header.left_center() + vec2(10.0, 0.0),
-                Some(&status),
-                t,
-            );
-            let kind_icon = profile
-                .as_ref()
-                .map(|p| crate::ui::icons::for_kind(&p.kind))
-                .unwrap_or(crate::ui::icons::TERMINAL);
-            crate::ui::icons::paint(
-                ui.painter(),
-                header.left_center() + vec2(24.0, 0.0),
-                kind_icon,
-                13.0,
-                fg,
-            );
-            // Right side, from the edge: close, maximize, MULTI chip.
-            let mut right = header.right() - 4.0;
-            if header_buttons_visible(hovered, active) {
-                let x = Rect::from_min_size(
-                    egui::pos2(right - 20.0, header.top() + 2.0),
-                    vec2(20.0, 20.0),
-                );
-                let xr = ui.interact(x, pane_egui_id(pane).with("close"), Sense::click());
-                if xr.hovered() {
-                    ui.painter()
-                        .rect_filled(x, 4.0, t.danger.gamma_multiply(0.18));
-                }
-                crate::ui::icons::paint(
-                    ui.painter(),
-                    x.center(),
-                    crate::ui::icons::X,
-                    12.0,
-                    if xr.hovered() { t.danger } else { fg },
-                );
-                if xr.on_hover_text("Close pane").clicked() {
-                    events.push(PaneEvent::Close(pane));
-                }
-                right -= 22.0;
-                if layout.len() > 1 || zoomed.is_some() {
-                    let z = Rect::from_min_size(
-                        egui::pos2(right - 20.0, header.top() + 2.0),
-                        vec2(20.0, 20.0),
-                    );
-                    let zr = ui.interact(z, pane_egui_id(pane).with("zoom"), Sense::click());
-                    if zr.hovered() {
-                        ui.painter().rect_filled(z, 4.0, t.hover);
-                    }
-                    let (icon, tip) = if zoomed.is_some() {
-                        (crate::ui::icons::ARROWS_IN, "Restore pane")
-                    } else {
-                        (crate::ui::icons::ARROWS_OUT, "Maximize pane")
-                    };
-                    crate::ui::icons::paint(
-                        ui.painter(),
-                        z.center(),
-                        icon,
-                        12.0,
-                        if zr.hovered() { t.text } else { fg },
-                    );
-                    if zr.on_hover_text(tip).clicked() {
-                        events.push(PaneEvent::ToggleZoom(pane));
-                    }
-                    right -= 22.0;
-                }
-            }
-            if let Some(mx) = opts.multiexec {
-                let included = !mx.excluded.contains(&pane);
-                let (text, col) = if included {
-                    ("MULTI", t.multiexec)
-                } else {
-                    ("EXCLUDED", t.text_dim)
+        let mut body = card;
+        if headed {
+            let rect = Rect::from_min_size(card.min, vec2(card.width(), HEADER_H));
+            // On a scheme's own ground the header keeps the interface's
+            // colours, so its text reads whatever the scheme.
+            if model.is_some() && opts.palette.bg != t.surface {
+                let top = CornerRadius {
+                    sw: 0,
+                    se: 0,
+                    ..radius
                 };
-                let font = FontId::new(
-                    10.0,
-                    FontFamily::Name(crate::fonts::FAMILY_UI_SEMIBOLD.into()),
-                );
-                let w =
-                    ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, col).size().x) + 10.0;
-                // Too narrow for the chip: the orange frame still shows MultiExec.
-                if right - w - 4.0 > header.left() + 40.0 {
-                    let chip_rect = crate::ui::kit::chip_at(
-                        ui.painter(),
-                        egui::pos2(right - w - 4.0, header.center().y),
-                        text,
-                        col,
-                    );
-                    let cr =
-                        ui.interact(chip_rect, pane_egui_id(pane).with("multi"), Sense::click());
-                    if cr
-                        .on_hover_text(if included {
-                            "Typing here goes to every MULTI pane. Click to exclude this pane."
-                        } else {
-                            "Click to include this pane in MultiExec"
-                        })
-                        .clicked()
-                    {
-                        events.push(PaneEvent::ToggleMultiExclude(pane));
-                    }
-                    right = chip_rect.left() - 4.0;
-                }
-                let hidden = hidden_multi_targets(tab, mx);
-                if hidden > 0 && right - header.left() > 320.0 {
-                    let r = ui.painter().text(
-                        egui::pos2(right - 4.0, header.center().y),
-                        Align2::RIGHT_CENTER,
-                        format!(
-                            "+{hidden} hidden pane{} also receive input",
-                            if hidden == 1 { "" } else { "s" }
-                        ),
-                        FontId::new(10.0, FontFamily::Proportional),
-                        t.multiexec,
-                    );
-                    right = r.left() - 4.0;
-                }
+                ui.painter().rect_filled(rect, top, t.surface);
             }
-            // Name and type chip, in the space the right side left free.
-            let name = profile.as_ref().map(|p| p.name.as_str()).unwrap_or("");
-            let label = profile.as_ref().map(|p| p.type_label()).unwrap_or("");
-            let font = if active {
-                FontId::new(
-                    11.5,
-                    FontFamily::Name(crate::fonts::FAMILY_UI_MEDIUM.into()),
-                )
-            } else {
-                FontId::new(11.5, FontFamily::Proportional)
+            let h = Header {
+                pane,
+                active,
+                status: &status,
+                profile: profile.as_ref(),
+                zoomed: zoomed.is_some(),
+                split,
+                multiexec: opts.multiexec,
+                hidden,
             };
-            let name_x = header.left() + 36.0;
-            let chip_font = FontId::new(
-                10.0,
-                FontFamily::Name(crate::fonts::FAMILY_UI_SEMIBOLD.into()),
-            );
-            let chip_w = if label.is_empty() {
-                0.0
-            } else {
-                ui.fonts_mut(|f| {
-                    f.layout_no_wrap(label.to_string(), chip_font, t.text_dim)
-                        .size()
-                        .x
-                }) + 18.0
-            };
-            let room = (right - name_x - 6.0).max(0.0);
-            let name_w = ui.fonts_mut(|f| {
-                f.layout_no_wrap(name.to_string(), font.clone(), fg)
-                    .size()
-                    .x
-            });
-            let show_chip = chip_w > 0.0 && name_w + chip_w <= room;
-            let shown = crate::ui::sidebar::elide(ui, name, &font, room);
-            let name_rect = ui.painter().text(
-                egui::pos2(name_x, header.center().y),
-                Align2::LEFT_CENTER,
-                shown,
-                font,
-                fg,
-            );
-            if show_chip {
-                crate::ui::kit::chip_at(
-                    ui.painter(),
-                    name_rect.right_center() + vec2(8.0, 0.0),
-                    label,
-                    t.text_dim,
-                );
-            }
-            rect.min.y += HEADER_H;
+            header(ui, rect, &h, &mut events, t);
+            body.min.y += HEADER_H;
         }
-
-        let term_rect = rect.shrink2(vec2(4.0, 2.0));
+        let term_rect = Rect::from_min_max(
+            body.min + vec2(PAD_LEFT, if headed { 2.0 } else { PAD_Y }),
+            body.max - vec2(PAD_RIGHT, PAD_Y),
+        );
         rects.push((pane, term_rect));
-        if let Some(mx) = opts.multiexec
-            && !mx.excluded.contains(&pane)
-        {
-            let frame = to_px(area, *r01).shrink(1.0);
-            ui.painter().rect_stroke(
-                frame,
-                0.0,
-                egui::Stroke::new(2.0, t.multiexec),
-                egui::StrokeKind::Inside,
-            );
-        }
 
-        match sessions.model(pane) {
+        match model {
             Some(model) => {
+                {
+                    let mut m = model.lock();
+                    if m.palette() != colors {
+                        m.set_palette(colors);
+                    }
+                }
                 let mut child = ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(term_rect)
@@ -418,6 +567,16 @@ pub fn show(
                     TerminalView::new(&model, opts.font_size, pane_egui_id(pane), active)
                         .grab_focus(opts.grab_focus == Some(pane))
                         .auto_focus(opts.terminal_autofocus)
+                        .cursor(
+                            opts.cursor,
+                            facterm_term::palette::readable(t.accent, colors.bg, 2.0),
+                        )
+                        .fade(if split && opts.dim_inactive && !typed_into {
+                            INACTIVE_FADE
+                        } else {
+                            0.0
+                        })
+                        .copy_on_select(opts.copy_on_select)
                         .highlighter(opts.highlighter);
                 if let Some((fp, matches, idx)) = opts.find
                     && fp == pane
@@ -437,6 +596,12 @@ pub fn show(
                 if let Some(text) = out.clipboard {
                     events.push(PaneEvent::RemoteClipboard(text));
                 }
+                if let Some(text) = out.selected {
+                    events.push(PaneEvent::CopyText(text));
+                }
+                if let Some(url) = out.open_link {
+                    events.push(PaneEvent::OpenLink(url));
+                }
                 if out.bell {
                     events.push(PaneEvent::Bell(pane));
                 }
@@ -451,7 +616,6 @@ pub fn show(
                         events.push(PaneEvent::Connect(pane));
                     }
                 }
-                let has_selection = facterm_term::view::selection_text(&model.lock()).is_some();
                 let breakable = profile.as_ref().is_some_and(|p| {
                     matches!(
                         p.kind,
@@ -460,91 +624,21 @@ pub fn show(
                     )
                 });
                 out.response.context_menu(|ui| {
-                    ui.set_min_width(180.0);
-                    if ui
-                        .add_enabled(has_selection, egui::Button::new("Copy"))
-                        .clicked()
-                    {
-                        events.push(PaneEvent::Copy(pane));
-                        ui.close();
-                    }
-                    if ui.button("Paste").clicked() {
-                        events.push(PaneEvent::Paste(pane));
-                        ui.close();
-                    }
-                    if ui.button("Select all").clicked() {
-                        events.push(PaneEvent::SelectAll(pane));
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Clear").clicked() {
-                        events.push(PaneEvent::Clear(pane));
-                        ui.close();
-                    }
-                    if ui.button("Find…").clicked() {
-                        events.push(PaneEvent::Find(pane));
-                        ui.close();
-                    }
-                    if breakable
-                        && ui
-                            .button("Send BREAK")
-                            .on_hover_text("Serial break / Telnet BRK (e.g. password recovery)")
-                            .clicked()
-                    {
-                        events.push(PaneEvent::SendBreak(pane));
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui
-                        .button("Quick scan device output")
-                        .on_hover_text("Find interfaces and the device in this output, offline")
-                        .clicked()
-                    {
-                        events.push(PaneEvent::QuickScan(pane));
-                        ui.close();
-                    }
-                    if ui
-                        .button("Analyze device with AI…")
-                        .on_hover_text("Send the last 400 lines, redacted, to your AI provider")
-                        .clicked()
-                    {
-                        events.push(PaneEvent::Analyze(pane));
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Split right").clicked() {
-                        events.push(PaneEvent::SplitRight(pane));
-                        ui.close();
-                    }
-                    if ui.button("Split down").clicked() {
-                        events.push(PaneEvent::SplitDown(pane));
-                        ui.close();
-                    }
-                    if ui.button("Reconnect").clicked() {
-                        events.push(PaneEvent::Connect(pane));
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui
-                        .button(egui::RichText::new("Close pane").color(t.danger))
-                        .clicked()
-                    {
-                        events.push(PaneEvent::Close(pane));
-                        ui.close();
-                    }
+                    let selected = facterm_term::view::selection_text(&model.lock()).is_some();
+                    context_menu(ui, pane, selected, breakable, &mut events, t);
                 });
                 overlay(ui, &status, term_rect, pane, &mut events, t);
             }
             None => {
                 // Idle: not connected yet.
-                let resp = ui.interact(term_rect, pane_egui_id(pane).with("idle"), Sense::click());
+                let resp = ui.interact(body, pane_egui_id(pane).with("idle"), Sense::click());
                 if resp.clicked() {
                     events.push(PaneEvent::Focus(pane));
                 }
                 let kind_icon = profile
                     .as_ref()
-                    .map(|p| crate::ui::icons::for_kind(&p.kind))
-                    .unwrap_or(crate::ui::icons::TERMINAL);
+                    .map(|p| icons::for_kind(&p.kind))
+                    .unwrap_or(icons::TERMINAL);
                 let name = profile.as_ref().map(|p| p.name.clone()).unwrap_or_default();
                 let endpoint = profile
                     .as_ref()
@@ -554,7 +648,7 @@ pub fn show(
                     PaneStatus::Error(e) => Some(e.as_str()),
                     _ => None,
                 };
-                if idle_card(ui, term_rect, pane, kind_icon, &name, &endpoint, error, t)
+                if idle_view(ui, body, pane, kind_icon, &name, &endpoint, error, t)
                     || (active && enter_pressed && nothing_focused)
                 {
                     events.push(PaneEvent::Connect(pane));
@@ -562,176 +656,210 @@ pub fn show(
             }
         }
 
-        if active && multi {
+        let multi = opts.multiexec.is_some_and(|mx| mx.includes(pane));
+        if multi {
             ui.painter().rect_stroke(
-                to_px(area, *r01).shrink(1.0),
-                0.0,
-                Stroke::new(1.0, t.accent.gamma_multiply(0.7)),
+                card,
+                radius,
+                Stroke::new(1.5, t.multiexec),
                 egui::StrokeKind::Inside,
             );
+        } else {
+            kit::hairline(ui.painter(), card, radius, t.border);
+        }
+        if active && split {
+            kit::focus_edge(ui.painter(), card, radius, t.accent);
         }
     }
 
-    // Dividers.
     if zoomed.is_none() {
-        for (i, d) in tab.root.dividers(Rect01::FULL).into_iter().enumerate() {
-            let region = to_px(area, d.region);
-            let (line, hit, cursor) = match d.dir {
-                SplitDir::Row => {
-                    let x = region.left() + region.width() * d.ratio;
-                    (
-                        [pos2(x, region.top()), pos2(x, region.bottom())],
-                        Rect::from_center_size(
-                            pos2(x, region.center().y),
-                            vec2(DIVIDER_HIT, region.height()),
-                        ),
-                        CursorIcon::ResizeColumn,
-                    )
-                }
-                SplitDir::Col => {
-                    let y = region.top() + region.height() * d.ratio;
-                    (
-                        [pos2(region.left(), y), pos2(region.right(), y)],
-                        Rect::from_center_size(
-                            pos2(region.center().x, y),
-                            vec2(region.width(), DIVIDER_HIT),
-                        ),
-                        CursorIcon::ResizeRow,
-                    )
-                }
-            };
-            let resp = ui
-                .interact(
-                    hit,
-                    ui.scope_id().with(("divider", tab.id, i)),
-                    Sense::click_and_drag(),
-                )
-                .on_hover_cursor(cursor);
-            let color = if resp.hovered() || resp.dragged() {
-                t.accent
-            } else {
-                egui::Color32::from_white_alpha(26)
-            };
-            ui.painter().line_segment(line, Stroke::new(1.0, color));
-            if resp.double_clicked() {
-                tab.root.set_ratio(&d.path, 0.5);
-            } else if resp.dragged()
-                && let Some(p) = resp.interact_pointer_pos()
-            {
-                let ratio = match d.dir {
-                    SplitDir::Row => (p.x - region.left()) / region.width(),
-                    SplitDir::Col => (p.y - region.top()) / region.height(),
-                };
-                tab.root.set_ratio(&d.path, ratio);
-            }
-        }
+        dividers(ui, area, tab, t);
     }
-
-    PaneFrame { events, rects }
+    PaneFrame {
+        events,
+        rects,
+        cards,
+    }
 }
 
+/// The gaps between cards: drag to resize, double-click to even out. They
+/// show a line only under the pointer.
+fn dividers(ui: &mut egui::Ui, area: Rect, tab: &mut Tab, t: &Tokens) {
+    let outer = area.expand(GAP / 2.0);
+    for (i, d) in tab.root.dividers(Rect01::FULL).into_iter().enumerate() {
+        let region = to_px(outer, d.region);
+        let (hit, line, cursor) = match d.dir {
+            SplitDir::Row => {
+                let x = region.left() + region.width() * d.ratio;
+                let c = pos2(x, region.center().y);
+                (
+                    Rect::from_center_size(c, vec2(GAP + 2.0, region.height() - GAP)),
+                    Rect::from_center_size(c, vec2(2.0, region.height() - GAP)),
+                    CursorIcon::ResizeColumn,
+                )
+            }
+            SplitDir::Col => {
+                let y = region.top() + region.height() * d.ratio;
+                let c = pos2(region.center().x, y);
+                (
+                    Rect::from_center_size(c, vec2(region.width() - GAP, GAP + 2.0)),
+                    Rect::from_center_size(c, vec2(region.width() - GAP, 2.0)),
+                    CursorIcon::ResizeRow,
+                )
+            }
+        };
+        let resp = ui
+            .interact(
+                hit,
+                ui.scope_id().with(("divider", tab.id, i)),
+                Sense::click_and_drag(),
+            )
+            .on_hover_cursor(cursor);
+        let k = ui.ctx().animate_bool_with_time(
+            resp.id.with("h"),
+            resp.hovered() || resp.dragged(),
+            kit::anim_time(ui.ctx()),
+        );
+        if k > 0.0 {
+            ui.painter()
+                .rect_filled(line, 1.0, t.ring().gamma_multiply(k));
+        }
+        if resp.double_clicked() {
+            tab.root.set_ratio(&d.path, 0.5);
+        } else if resp.dragged()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            let ratio = match d.dir {
+                SplitDir::Row => (p.x - region.left()) / region.width(),
+                SplitDir::Col => (p.y - region.top()) / region.height(),
+            };
+            tab.root.set_ratio(&d.path, ratio);
+        }
+    }
+}
+
+/// What a pane says about its connection, over its terminal.
 fn overlay(
-    ui: &egui::Ui,
+    ui: &mut egui::Ui,
     status: &PaneStatus,
     rect: Rect,
     pane: PaneId,
     events: &mut Vec<PaneEvent>,
     t: &Tokens,
 ) {
-    let small = FontId::new(11.5, FontFamily::Proportional);
+    let small = FontId::proportional(kit::META);
+    let plate = |ui: &egui::Ui, r: Rect, radius: u8| {
+        ui.painter().rect_filled(r, radius, t.card);
+        kit::hairline(ui.painter(), r, radius, t.border);
+    };
     match status {
         PaneStatus::Connecting => {
-            let pos = rect.right_top() + vec2(-10.0, 12.0);
-            let r = ui
+            let galley = ui
                 .painter()
-                .text(pos, Align2::RIGHT_CENTER, "Connecting…", small, t.text_dim);
-            crate::ui::icons::paint(
-                ui.painter(),
-                r.left_center() - vec2(10.0, 0.0),
-                crate::ui::icons::REFRESH,
-                12.0,
+                .layout_no_wrap("Connecting…".into(), small, t.text_dim);
+            let r = Rect::from_min_size(
+                rect.right_top() - vec2(galley.size().x + 38.0, -2.0),
+                vec2(galley.size().x + 34.0, 26.0),
+            );
+            plate(ui, r, 13);
+            let spinner =
+                Rect::from_center_size(r.left_center() + vec2(15.0, 0.0), vec2(12.0, 12.0));
+            egui::Spinner::new()
+                .size(12.0)
+                .color(t.warning)
+                .paint_at(ui, spinner);
+            ui.painter().galley(
+                pos2(r.left() + 26.0, r.center().y - galley.size().y / 2.0),
+                galley,
                 t.text_dim,
             );
         }
         PaneStatus::Closed | PaneStatus::Error(_) => {
             let (icon, color, msg) = match status {
                 PaneStatus::Error(e) => (
-                    crate::ui::icons::WARNING_CIRCLE,
+                    icons::WARNING_CIRCLE,
                     t.danger,
                     format!("Connection failed: {e}"),
                 ),
-                _ => (
-                    crate::ui::icons::INFO,
-                    t.text_dim,
-                    "Session closed".to_string(),
-                ),
+                _ => (icons::INFO, t.text_dim, "Session closed".to_string()),
             };
-            let msg: String = msg.chars().take(90).collect();
+            let msg = msg.lines().next().unwrap_or_default().to_string();
             let text_w = ui.fonts_mut(|f| {
-                f.layout_no_wrap(msg.clone(), small.clone(), egui::Color32::WHITE)
+                f.layout_no_wrap(msg.clone(), small.clone(), t.text)
                     .size()
                     .x
             });
-            let w = (text_w + 160.0).min(rect.width() - 20.0);
-            let card =
-                Rect::from_min_size(rect.right_bottom() - vec2(w + 12.0, 52.0), vec2(w, 42.0));
-            ui.painter()
-                .rect_filled(card, crate::theme::RADIUS_M, t.card);
-            ui.painter().rect_stroke(
-                card,
-                crate::theme::RADIUS_M,
-                Stroke::new(1.0, t.border),
-                egui::StrokeKind::Inside,
-            );
-            crate::ui::icons::paint(
+            let w = (text_w + 174.0).min(rect.width() - 8.0);
+            if w < 150.0 {
+                return;
+            }
+            let r = Rect::from_min_size(rect.right_bottom() - vec2(w + 4.0, 50.0), vec2(w, 44.0));
+            plate(ui, r, crate::theme::RADIUS_M);
+            icons::paint(
                 ui.painter(),
-                card.left_center() + vec2(16.0, 0.0),
+                r.left_center() + vec2(18.0, 0.0),
                 icon,
-                15.0,
+                16.0,
                 color,
             );
-            let max_text = (w - 150.0).max(40.0);
-            let msg = crate::ui::sidebar::elide(ui, &msg, &small, max_text);
+            let text = crate::ui::sidebar::elide(ui, &msg, &small, (w - 160.0).max(0.0));
             ui.painter().text(
-                card.left_center() + vec2(30.0, 0.0),
+                r.left_center() + vec2(34.0, 0.0),
                 Align2::LEFT_CENTER,
-                &msg,
-                small.clone(),
+                &text,
+                small,
                 t.text,
             );
-            let btn = Rect::from_min_size(card.right_top() + vec2(-112.0, 7.0), vec2(104.0, 28.0));
-            let r = ui.interact(btn, pane_egui_id(pane).with("reconnect"), Sense::click());
-            ui.painter().rect_filled(
-                btn,
-                crate::theme::RADIUS_S,
-                if r.hovered() {
-                    t.accent.gamma_multiply(0.85)
-                } else {
-                    t.accent
-                },
+            let btn = Rect::from_min_max(
+                pos2(r.right() - 122.0, r.top() + 7.0),
+                pos2(r.right() - 7.0, r.bottom() - 7.0),
             );
-            let label = ui.painter().text(
-                btn.center() + vec2(8.0, 0.0),
-                Align2::CENTER_CENTER,
-                "Reconnect",
-                FontId::new(
-                    12.0,
-                    FontFamily::Name(crate::fonts::FAMILY_UI_MEDIUM.into()),
-                ),
-                egui::Color32::WHITE,
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(btn)
+                    .id_salt(("reconnect", pane.0))
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
-            crate::ui::icons::paint(
-                ui.painter(),
-                label.left_center() - vec2(10.0, 0.0),
-                crate::ui::icons::REFRESH,
-                13.0,
-                egui::Color32::WHITE,
-            );
-            if r.on_hover_text("Enter").clicked() {
+            if kit::primary_button_icon(&mut child, icons::REFRESH, "Reconnect", t)
+                .on_hover_text("Enter")
+                .clicked()
+            {
                 events.push(PaneEvent::Connect(pane));
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+
+    fn r(x: f32, y: f32, w: f32, h: f32) -> Rect01 {
+        Rect01 { x, y, w, h }
+    }
+
+    #[test]
+    fn cards_fill_the_area_with_one_gap_between_them() {
+        let area = Rect::from_min_size(pos2(10.0, 20.0), vec2(800.0, 600.0));
+        assert_eq!(card_rect(area, Rect01::FULL), area);
+        let left = card_rect(area, r(0.0, 0.0, 0.5, 1.0));
+        let right = card_rect(area, r(0.5, 0.0, 0.5, 1.0));
+        assert_eq!(left.left(), area.left());
+        assert_eq!(right.right(), area.right());
+        assert!((right.left() - left.right() - GAP).abs() < 0.01);
+        assert_eq!((left.top(), left.bottom()), (area.top(), area.bottom()));
+    }
+
+    #[test]
+    fn only_the_corners_of_the_area_are_round() {
+        assert_eq!(card_corners(Rect01::FULL), CornerRadius::same(OUTER_RADIUS));
+        let c = card_corners(r(0.5, 0.5, 0.5, 0.5));
+        assert_eq!(
+            (c.nw, c.ne, c.sw),
+            (INNER_RADIUS, INNER_RADIUS, INNER_RADIUS)
+        );
+        assert_eq!(c.se, OUTER_RADIUS);
     }
 }
 
@@ -764,6 +892,7 @@ mod multi_tests {
         Tab {
             id: 9,
             title: None,
+            color: None,
             root,
             focused: PaneId(1),
             zoomed: Some(PaneId(1)),
@@ -805,6 +934,5 @@ mod header_tests {
         assert!(header_buttons_visible(false, true));
         assert!(header_buttons_visible(true, true));
         assert!(!header_buttons_visible(false, false));
-        assert_eq!(HEADER_H, 24.0);
     }
 }

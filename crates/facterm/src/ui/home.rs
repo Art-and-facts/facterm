@@ -57,15 +57,16 @@ pub fn targets_terminal(cmd: AppCommand) -> bool {
 // Hosts screen
 
 use crate::session::PaneStatus;
+use crate::shortcuts::Tool;
 use crate::theme::{RADIUS_M, RADIUS_S, Tokens};
 use crate::ui::session_dialog::FormKind;
 use crate::ui::sidebar::{self, SidebarState, SidebarView};
 use crate::ui::{icons, kit};
-use egui::{Align2, CornerRadius, FontFamily, FontId, Key, Rect, Sense, Stroke, vec2};
+use egui::{Align2, FontId, Key, Rect, Sense, vec2};
 use facterm_core::library::{
     Library, QuickTarget, matches_filter, natural_cmp, parse_quick_connect,
 };
-use facterm_core::profile::TagColor;
+use facterm_core::profile::{SessionProfile, TagColor};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -81,6 +82,11 @@ pub const CARD_W: f32 = 220.0;
 pub const CARD_H: f32 = 64.0;
 pub const GAP: f32 = 12.0;
 pub const PAD: f32 = 24.0;
+/// Most hosts the "Recent" section shows.
+pub const MAX_RECENTS: usize = 4;
+const TILE_H: f32 = 36.0;
+const TILE_MIN_W: f32 = 156.0;
+const TILE_GAP: f32 = 8.0;
 
 /// The stored choice wins; otherwise grid for small libraries, list for big ones.
 pub fn default_view(stored: Option<HomeView>, host_count: usize) -> HomeView {
@@ -104,8 +110,11 @@ pub enum GridKey {
     Right,
 }
 
-/// The selection after an arrow key in a grid of `len` items, `cols` wide.
-pub fn grid_nav(i: usize, len: usize, cols: usize, key: GridKey) -> usize {
+/// The selection after an arrow key in a grid `cols` wide. Items are numbered
+/// through `sections` (their lengths, top to bottom), and each section starts
+/// a new line.
+pub fn grid_nav(i: usize, sections: &[usize], cols: usize, key: GridKey) -> usize {
+    let len: usize = sections.iter().sum();
     if len == 0 {
         return 0;
     }
@@ -114,13 +123,28 @@ pub fn grid_nav(i: usize, len: usize, cols: usize, key: GridKey) -> usize {
     match key {
         GridKey::Left => i.saturating_sub(1),
         GridKey::Right => (i + 1).min(len - 1),
-        GridKey::Up => i.checked_sub(cols).unwrap_or(i),
-        GridKey::Down => {
-            let next_row_start = (i / cols + 1) * cols;
-            if next_row_start < len {
-                (i + cols).min(len - 1)
+        GridKey::Up | GridKey::Down => {
+            // Every line as (its first item, how many it holds).
+            let mut lines = Vec::new();
+            let mut from = 0;
+            for n in sections {
+                let end = from + n;
+                while from < end {
+                    let w = cols.min(end - from);
+                    lines.push((from, w));
+                    from += w;
+                }
+            }
+            let at = lines.partition_point(|(from, _)| *from <= i) - 1;
+            let col = i - lines[at].0;
+            let to = if key == GridKey::Up {
+                at.checked_sub(1)
             } else {
-                i
+                Some(at + 1)
+            };
+            match to.and_then(|l| lines.get(l)) {
+                Some((from, w)) => from + col.min(w - 1),
+                None => i,
             }
         }
     }
@@ -165,25 +189,38 @@ pub fn folder_exists(lib: &Library, path: &str) -> bool {
 }
 
 /// Text that reads as an address rather than a search word.
-fn looks_like_address(s: &str) -> bool {
+pub fn looks_like_address(s: &str) -> bool {
     s.contains(['@', ':', '.'])
 }
 
-/// What the grid shows: with a search, matching hosts from every folder (and a
-/// "Connect to" entry when the text parses as `[user@]host[:port]`); without,
-/// the folders and hosts directly in `folder`.
-pub fn entries(lib: &Library, folder: &str, search: &str) -> Vec<Entry> {
-    let host_entry = |p: &facterm_core::profile::SessionProfile| Entry::Host {
+fn host_entry(p: &SessionProfile) -> Entry {
+    Entry::Host {
         id: p.id.clone(),
         name: p.name.clone(),
         sub: crate::ui::statusbar::endpoint(p),
         folder: p.folder.clone(),
         icon: icons::for_kind(&p.kind),
         color: p.color,
-    };
+    }
+}
+
+/// The last opened hosts that still exist, newest first.
+pub fn recent_entries(lib: &Library, recents: &[String]) -> Vec<Entry> {
+    recents
+        .iter()
+        .filter_map(|id| lib.get(id))
+        .take(MAX_RECENTS)
+        .map(host_entry)
+        .collect()
+}
+
+/// What the grid shows: with a search, matching hosts from every folder (and a
+/// "Connect to" entry when the text parses as `[user@]host[:port]`); without,
+/// the folders and hosts directly in `folder`.
+pub fn entries(lib: &Library, folder: &str, search: &str) -> Vec<Entry> {
     let search = search.trim();
     if !search.is_empty() {
-        let mut hosts: Vec<&facterm_core::profile::SessionProfile> = lib
+        let mut hosts: Vec<&SessionProfile> = lib
             .profiles
             .iter()
             .filter(|p| matches_filter(p, search))
@@ -229,7 +266,7 @@ pub fn entries(lib: &Library, folder: &str, search: &str) -> Vec<Entry> {
             }
         })
         .collect();
-    let mut hosts: Vec<&facterm_core::profile::SessionProfile> =
+    let mut hosts: Vec<&SessionProfile> =
         lib.profiles.iter().filter(|p| p.folder == folder).collect();
     hosts.sort_by(|a, b| natural_cmp(&a.name, &b.name));
     out.extend(hosts.into_iter().map(host_entry));
@@ -242,6 +279,8 @@ pub enum Action {
     Session(sidebar::Action),
     Quick(QuickTarget),
     NewKind(FormKind),
+    /// Opens a tool window.
+    Tool(Tool),
     Import,
     SetView(HomeView),
 }
@@ -256,6 +295,8 @@ pub struct HomeState {
     /// The search had the keyboard last frame (egui drops focus on Enter and
     /// Escape before we see the key).
     search_was_focused: bool,
+    /// The keyboard moved the selection: bring its card into view.
+    reveal: bool,
 }
 
 pub struct HomeArgs<'a> {
@@ -264,16 +305,118 @@ pub struct HomeArgs<'a> {
     pub view: HomeView,
     pub active: Option<&'a str>,
     pub open_panes: usize,
+    /// Profile ids of the last opened hosts, newest first.
+    pub recents: &'a [String],
     pub t: &'a Tokens,
     /// A dialog or window is open over Home: it gets the keyboard.
     pub blocked: bool,
 }
 
-fn semibold(size: f32) -> FontId {
-    FontId::new(
-        size,
-        FontFamily::Name(crate::fonts::FAMILY_UI_SEMIBOLD.into()),
-    )
+/// The quick start tiles, in the order of their number keys.
+const TILES: [(char, &str); 6] = [
+    (icons::HARD_DRIVE, "New SSH host"),
+    (icons::TERMINAL, "Local terminal"),
+    (icons::USB, "Serial console"),
+    (icons::PLUGS, "Telnet"),
+    (icons::NETWORK, "Network tools"),
+    (icons::IMPORT, "Import sessions"),
+];
+
+fn tile_action(i: usize) -> Action {
+    match i {
+        0 => Action::NewKind(FormKind::Ssh),
+        1 => Action::NewKind(FormKind::Local),
+        2 => Action::NewKind(FormKind::Serial),
+        3 => Action::NewKind(FormKind::Telnet),
+        4 => Action::Tool(Tool::NetTools),
+        _ => Action::Import,
+    }
+}
+
+/// The tile whose number key was pressed this frame. On layouts where digits
+/// need Shift (AZERTY) the unshifted key in that place counts too.
+fn tile_key(ui: &egui::Ui) -> Option<usize> {
+    let digit = |k: Key| {
+        [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+        ]
+        .iter()
+        .position(|d| *d == k)
+    };
+    ui.input(|i| {
+        i.events.iter().find_map(|e| match e {
+            egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                repeat: false,
+                modifiers: m,
+            } if !(m.alt || m.ctrl || m.command || m.mac_cmd) => {
+                digit(*key).or_else(|| physical_key.filter(|_| !m.shift).and_then(digit))
+            }
+            _ => None,
+        })
+    })
+}
+
+fn tiles(ui: &mut egui::Ui, t: &Tokens, out: &mut Vec<Action>) {
+    let w = ui.available_width();
+    // Six, three or two in a line, so that no tile is left alone.
+    let cols = [6, 3, 2]
+        .into_iter()
+        .find(|n| (w + TILE_GAP) / *n as f32 - TILE_GAP >= TILE_MIN_W)
+        .unwrap_or(1);
+    let tile_w = (w + TILE_GAP) / cols as f32 - TILE_GAP;
+    let lines = TILES.len().div_ceil(cols) as f32;
+    let (area, _) = ui.allocate_exact_size(
+        vec2(w, lines * (TILE_H + TILE_GAP) - TILE_GAP),
+        Sense::hover(),
+    );
+    for (i, (icon, label)) in TILES.into_iter().enumerate() {
+        let at = vec2(
+            (i % cols) as f32 * (tile_w + TILE_GAP),
+            (i / cols) as f32 * (TILE_H + TILE_GAP),
+        );
+        let rect = Rect::from_min_size(area.min + at, vec2(tile_w, TILE_H));
+        let resp = ui.interact(rect, ui.scope_id().with(("tile", i)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        let k = ui.ctx().animate_bool_with_time(
+            resp.id.with("h"),
+            resp.hovered(),
+            kit::anim_time(ui.ctx()),
+        );
+        let p = ui.painter();
+        p.rect_filled(rect, RADIUS_S, t.selected().gamma_multiply(0.7 * k));
+        let line = if resp.has_focus() { t.ring() } else { t.border };
+        kit::hairline(p, rect, RADIUS_S, line);
+        let mid = rect.center().y;
+        icons::paint(
+            p,
+            egui::pos2(rect.left() + 20.0, mid),
+            icon,
+            kit::ICON,
+            t.text_dim,
+        );
+        let cap = kit::keycap(
+            p,
+            egui::pos2(rect.right() - 8.0, mid),
+            &(i + 1).to_string(),
+            t,
+        );
+        let font = FontId::proportional(kit::BODY);
+        let x = rect.left() + 36.0;
+        let text = sidebar::elide(ui, label, &font, cap.left() - 8.0 - x);
+        ui.painter()
+            .text(egui::pos2(x, mid), Align2::LEFT_CENTER, text, font, t.text);
+        if resp.clicked() {
+            out.push(tile_action(i));
+        }
+    }
 }
 
 pub fn show(
@@ -290,6 +433,7 @@ pub fn show(
     if !folder_exists(a.lib, &st.folder) {
         st.folder.clear();
     }
+    let empty = a.lib.profiles.is_empty() && a.lib.folders.is_empty();
     let inner = full.shrink2(vec2(PAD, 0.0));
     let mut ui = ui.new_child(
         egui::UiBuilder::new()
@@ -301,14 +445,17 @@ pub fn show(
 
     // Header: title, count, view switch, New host.
     ui.horizontal(|ui| {
-        kit::title(ui, "Hosts");
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(a.lib.profiles.len().to_string())
-                .size(14.0)
-                .color(t.text_dim),
-        );
+        ui.label(egui::RichText::new("Hosts").font(kit::semibold(24.0)));
+        if !empty {
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(a.lib.profiles.len().to_string())
+                    .size(14.0)
+                    .color(t.text_dim),
+            );
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
             let caret = kit::icon_button(
                 ui,
                 icons::CARET_DOWN,
@@ -317,18 +464,18 @@ pub fn show(
                 t,
             );
             egui::Popup::menu(&caret).show(|ui| new_kind_menu(ui, t, &mut out));
-            ui.spacing_mut().item_spacing.x = 2.0;
-            if kit::primary_button_icon(ui, icons::PLUS, "New host", t).clicked() {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            // The empty library has its own "New host" in the middle.
+            if !empty && kit::primary_button_icon(ui, icons::PLUS, "New host", t).clicked() {
                 out.push(Action::NewKind(FormKind::Ssh));
             }
-            ui.spacing_mut().item_spacing.x = 12.0;
             let mut view = a.view;
-            if kit::segmented(
+            if kit::segmented_icons(
                 ui,
                 &mut view,
                 &[
-                    (HomeView::List, Some(icons::LIST), ""),
-                    (HomeView::Grid, Some(icons::GRID), ""),
+                    (HomeView::List, icons::LIST, "List"),
+                    (HomeView::Grid, icons::GRID, "Cards"),
                 ],
                 t,
             ) {
@@ -386,23 +533,42 @@ pub fn show(
     }
     ui.add_space(14.0);
 
-    if a.lib.profiles.is_empty() && side.filter.trim().is_empty() && a.lib.folders.is_empty() {
+    let searching = !side.filter.trim().is_empty();
+    let as_list = a.view == HomeView::List;
+    // Where the tiles and the recent hosts show. The list has no folders to enter.
+    let at_root = !searching && (as_list || st.folder.is_empty());
+    if at_root
+        && keys_ok
+        && !typing
+        && !search_keys
+        && !egui::Popup::is_any_open(ui.ctx())
+        && let Some(i) = tile_key(ui)
+    {
+        out.push(tile_action(i));
+    }
+    if empty && !searching {
+        tiles(ui, t, &mut out);
         empty_state(ui, t, &mut out);
         return out;
     }
 
-    let searching = !side.filter.trim().is_empty();
-    let list = if a.view == HomeView::Grid || searching {
-        entries(a.lib, &st.folder, &side.filter)
+    let mut list = if at_root {
+        recent_entries(a.lib, a.recents)
     } else {
         Vec::new()
     };
+    let n_recent = list.len();
+    if !as_list || searching {
+        list.append(&mut entries(a.lib, &st.folder, &side.filter));
+    }
+    // A host can be there twice: as a recent one and in its place.
     let only_host = |list: &[Entry]| {
-        let mut hosts = list.iter().filter(|e| matches!(e, Entry::Host { .. }));
-        match (hosts.next(), hosts.next()) {
-            (Some(h), None) => Some(h.clone()),
+        let mut hosts = list.iter().filter_map(|e| match e {
+            Entry::Host { id, .. } => Some((id, e)),
             _ => None,
-        }
+        });
+        let (id, first) = hosts.next()?;
+        hosts.all(|(other, _)| other == id).then(|| first.clone())
     };
     // Enter in the search: connect to the address, or to the only match.
     if s_enter {
@@ -413,55 +579,33 @@ pub fn show(
             .or_else(|| only_host(&list));
         match target {
             Some(e) => activate(&e, st, &mut out),
-            None if a.view == HomeView::Grid && !list.is_empty() => {
+            None if !as_list && !list.is_empty() => {
                 st.selected = Some(0);
                 st.grid_focus = true;
+                if !searching {
+                    // This Enter only moves into the grid: the first card may
+                    // be a recent host, and opening it takes a second one.
+                    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+                }
             }
             None => {}
         }
         st.search_was_focused = false;
     }
 
-    if a.view == HomeView::List {
-        if let Some(Entry::Quick(q)) = list.first() {
-            let w = ui.available_width() - 2.0 * PAD;
-            ui.horizontal(|ui| {
-                ui.add_space(0.0);
-                let e = Entry::Quick(q.clone());
-                card(ui, usize::MAX, &e, w.min(CARD_W * 2.0), st, a, &mut out);
-            });
-            ui.add_space(10.0);
-        }
-        if s_down {
-            side.focus_first(a.lib, expanded);
-            ui.ctx().memory_mut(|m| m.surrender_focus(search_id));
-        }
-        let view = SidebarView {
-            lib: a.lib,
-            statuses: a.statuses,
-            active: a.active,
-            open_panes: a.open_panes,
-            t,
-            embedded: true,
-        };
-        let acts = if a.blocked {
-            // Draw only: a dialog owns the keyboard.
-            let mut copy = Vec::new();
-            for act in side.show(ui, &view, expanded) {
-                if !matches!(act, sidebar::Action::ExpandedChanged) {
-                    copy.push(act);
-                }
-            }
-            copy
-        } else {
-            side.show(ui, &view, expanded)
-        };
-        out.extend(acts.into_iter().map(Action::Session));
-        return out;
+    // The arrows cover the cards; in list mode those are the recent hosts,
+    // and the tree below them has its own keys.
+    let sections = sections(&list, n_recent, searching);
+    let cards = if as_list && searching { 0 } else { list.len() };
+    let cols = columns(full.width());
+    if as_list && side.has_focus() {
+        st.grid_focus = false;
+        st.selected = None;
     }
+    let mut to_tree = false;
 
     // Breadcrumb.
-    if !searching {
+    if !as_list && !searching && !st.folder.is_empty() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let crumb = |ui: &mut egui::Ui, label: &str, current: bool| {
@@ -476,20 +620,18 @@ pub fn show(
                     Sense::click()
                 }))
             };
-            if crumb(ui, "All hosts", st.folder.is_empty()).clicked() {
+            if crumb(ui, "All hosts", false).clicked() {
                 st.folder.clear();
                 st.selected = None;
             }
-            if !st.folder.is_empty() {
-                let folder = st.folder.clone();
-                let parts: Vec<&str> = folder.split('/').collect();
-                for (i, part) in parts.iter().enumerate() {
-                    ui.label(icons::rich(icons::CARET_RIGHT, 11.0).color(t.text_dim));
-                    let path = parts[..=i].join("/");
-                    if crumb(ui, part, i + 1 == parts.len()).clicked() {
-                        st.folder = path;
-                        st.selected = None;
-                    }
+            let folder = st.folder.clone();
+            let parts: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
+            for (i, part) in parts.iter().enumerate() {
+                ui.label(icons::rich(icons::CARET_RIGHT, 11.0).color(t.text_dim));
+                let path = parts[..=i].join("/");
+                if crumb(ui, part, i + 1 == parts.len()).clicked() {
+                    st.folder = path;
+                    st.selected = None;
                 }
             }
         });
@@ -497,13 +639,20 @@ pub fn show(
     }
 
     // Keyboard in the grid. Down from the search moves into it.
-    let cols = columns(full.width());
-    if s_down && !list.is_empty() {
+    if s_down && cards == 0 {
+        to_tree = as_list;
+    } else if s_down {
         st.selected = Some(0);
         st.grid_focus = true;
+        st.reveal = true;
+        side.set_focus(false);
         st.search_was_focused = false;
         ui.ctx().memory_mut(|m| m.surrender_focus(search_id));
-    } else if keys_ok && st.grid_focus && !typing && !s_esc {
+    } else if keys_ok
+        && !typing
+        && !s_esc
+        && (st.grid_focus || !(search_keys || (as_list && side.has_focus())))
+    {
         let (cmd_up, keys) = ui.input(|i| {
             let cmd = i.modifiers.command;
             (
@@ -518,12 +667,11 @@ pub fn show(
         });
         for (pressed, k) in keys {
             if pressed {
-                let cur = st.selected.unwrap_or(0);
-                st.selected = Some(if st.selected.is_none() {
-                    0
-                } else {
-                    grid_nav(cur, list.len(), cols, k)
-                });
+                let lens: Vec<usize> = sections.iter().map(|(_, n)| *n).collect();
+                let to = st.selected.map_or(0, |cur| grid_nav(cur, &lens, cols, k));
+                to_tree |= as_list && k == GridKey::Down && st.selected == Some(to);
+                st.selected = Some(to);
+                st.reveal = true;
             }
         }
         // Delete and Backspace delete, as in the tree (⌫ is the Mac delete key).
@@ -534,7 +682,12 @@ pub fn show(
                 i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
             )
         });
-        if let Some(e) = st.selected.and_then(|i| list.get(i)).cloned() {
+        if let Some(e) = st
+            .selected
+            .filter(|i| *i < cards)
+            .and_then(|i| list.get(i))
+            .cloned()
+        {
             if enter {
                 activate(&e, st, &mut out);
             } else if f2 {
@@ -557,80 +710,141 @@ pub fn show(
                 }
             }
         }
-        if cmd_up && !searching && !st.folder.is_empty() {
+        if cmd_up && !as_list && !searching && !st.folder.is_empty() {
             st.folder = parent(&st.folder).to_string();
             st.selected = None;
         }
     }
-    if st.selected.is_some_and(|i| i >= list.len()) {
-        st.selected = list.len().checked_sub(1);
+    if st.selected.is_some_and(|i| i >= cards) {
+        st.selected = cards.checked_sub(1);
     }
 
-    // The grid.
     let card_w = ((full.width() - 2.0 * PAD - GAP * (cols as f32 - 1.0)) / cols as f32).max(120.0);
+    if as_list {
+        if to_tree {
+            st.grid_focus = false;
+            st.selected = None;
+            side.focus_first(a.lib, expanded);
+            // The tree reads this frame's keys too: this one is spent.
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown));
+            ui.ctx().memory_mut(|m| m.surrender_focus(search_id));
+        }
+        if at_root {
+            tiles(ui, t, &mut out);
+            ui.add_space(12.0);
+            card_grid(ui, &list, &sections, cols, card_w, st, a, &mut out);
+            if n_recent > 0 {
+                kit::section_header(ui, "Hosts", t);
+            }
+        } else if let Some(e @ Entry::Quick(_)) = list.first() {
+            card(
+                ui,
+                usize::MAX,
+                e,
+                card_w.max(CARD_W * 2.0).min(inner.width()),
+                st,
+                a,
+                &mut out,
+            );
+            ui.add_space(8.0);
+        }
+        if st.grid_focus {
+            side.set_focus(false);
+        }
+        let view = SidebarView {
+            lib: a.lib,
+            statuses: a.statuses,
+            active: a.active,
+            open_panes: a.open_panes,
+            t,
+            embedded: true,
+        };
+        // A dialog owns the keyboard: the tree gets it back afterwards.
+        let had_focus = side.has_focus();
+        if a.blocked {
+            side.set_focus(false);
+        }
+        // The plates line up with the tiles, their inset hangs outside.
+        let area = ui.available_rect_before_wrap().expand2(vec2(6.0, 0.0));
+        let acts = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                side.show(ui, &view, expanded)
+            })
+            .inner;
+        if a.blocked && had_focus {
+            side.set_focus(true);
+        }
+        out.extend(acts.into_iter().map(Action::Session));
+        return out;
+    }
+
     egui::ScrollArea::vertical()
         .id_salt("home-grid")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let mut i = 0;
-            let mut section =
-                |ui: &mut egui::Ui, label: &str, from: usize, to: usize, i: &mut usize| {
-                    if from >= to {
-                        return;
-                    }
-                    kit::section_header(ui, label, t);
-                    ui.add_space(2.0);
-                    let rows = (to - from).div_ceil(cols);
-                    for r in 0..rows {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = GAP;
-                            for c in 0..cols {
-                                let idx = from + r * cols + c;
-                                if idx >= to {
-                                    break;
-                                }
-                                card(ui, idx, &list[idx], card_w, st, a, &mut out);
-                                *i += 1;
-                            }
-                        });
-                        ui.add_space(GAP - ui.spacing().item_spacing.y);
-                    }
-                    ui.add_space(8.0);
-                };
-            let n_quick = list
-                .iter()
-                .take_while(|e| matches!(e, Entry::Quick(_)))
-                .count();
-            let n_folders = list
-                .iter()
-                .filter(|e| matches!(e, Entry::Folder { .. }))
-                .count();
-            let tail_quick = matches!(list.last(), Some(Entry::Quick(_))) && n_quick == 0;
-            let hosts_end = if tail_quick {
-                list.len() - 1
-            } else {
-                list.len()
-            };
-            if n_quick > 0 {
-                section(ui, "Connect", 0, n_quick, &mut i);
+            if at_root {
+                tiles(ui, t, &mut out);
+                ui.add_space(12.0);
             }
-            section(ui, "Groups", n_quick, n_quick + n_folders, &mut i);
-            section(
-                ui,
-                if searching { "Results" } else { "Hosts" },
-                n_quick + n_folders,
-                hosts_end,
-                &mut i,
-            );
-            if tail_quick {
-                section(ui, "Connect", hosts_end, list.len(), &mut i);
+            if searching && !list.iter().any(|e| matches!(e, Entry::Host { .. })) {
+                ui.label(
+                    egui::RichText::new(format!("No saved host matches “{}”.", side.filter.trim()))
+                        .color(t.text_dim),
+                );
+                ui.add_space(8.0);
             }
-            if searching && list.is_empty() {
-                ui.add_space(24.0);
-                ui.label(egui::RichText::new("No host matches.").color(t.text_dim));
-            }
+            card_grid(ui, &list, &sections, cols, card_w, st, a, &mut out);
+            ui.add_space(PAD - GAP);
         });
     out
+}
+
+/// The titled groups of `list`, top to bottom, with their lengths.
+fn sections(list: &[Entry], n_recent: usize, searching: bool) -> Vec<(&'static str, usize)> {
+    let mut out: Vec<(&'static str, usize)> = Vec::new();
+    for (i, e) in list.iter().enumerate() {
+        let title = match e {
+            _ if i < n_recent => "Recent",
+            Entry::Quick(_) => "Connect",
+            Entry::Folder { .. } => "Folders",
+            Entry::Host { .. } if searching => "Results",
+            Entry::Host { .. } => "Hosts",
+        };
+        match out.last_mut() {
+            Some((last, n)) if *last == title => *n += 1,
+            _ => out.push((title, 1)),
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn card_grid(
+    ui: &mut egui::Ui,
+    list: &[Entry],
+    sections: &[(&str, usize)],
+    cols: usize,
+    card_w: f32,
+    st: &mut HomeState,
+    a: &HomeArgs,
+    out: &mut Vec<Action>,
+) {
+    let mut idx = 0;
+    for (title, n) in sections {
+        kit::section_header(ui, title, a.t);
+        let end = idx + n;
+        while idx < end {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                for _ in 0..cols.min(end - idx) {
+                    card(ui, idx, &list[idx], card_w, st, a, out);
+                    idx += 1;
+                }
+            });
+            ui.add_space(GAP - ui.spacing().item_spacing.y);
+        }
+        ui.add_space(8.0);
+    }
 }
 
 fn new_kind_menu(ui: &mut egui::Ui, t: &Tokens, out: &mut Vec<Action>) {
@@ -676,36 +890,25 @@ fn card(
     let t = a.t;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, CARD_H), Sense::click_and_drag());
     let selected = st.selected == Some(idx);
-    let hovered = resp.hovered();
-    let k = ui
-        .ctx()
-        .animate_bool_with_time(resp.id.with("h"), hovered, 0.12);
+    if selected && st.reveal {
+        resp.scroll_to_me(None);
+        st.reveal = false;
+    }
+    let k = ui.ctx().animate_bool_with_time(
+        resp.id.with("h"),
+        resp.hovered(),
+        kit::anim_time(ui.ctx()),
+    );
     let p = ui.painter();
-    p.rect_filled(
-        rect,
-        CornerRadius::same(RADIUS_M),
-        if t.dark { t.card } else { t.window },
-    );
-    let border = if selected {
-        Stroke::new(1.5, t.accent)
-    } else if k > 0.0 {
-        Stroke::new(1.0, t.accent.gamma_multiply(0.4 * k))
-    } else if t.dark {
-        Stroke::NONE
+    p.rect_filled(rect, RADIUS_M, t.selected().gamma_multiply(0.7 * k));
+    let line = if selected || resp.has_focus() {
+        t.ring()
     } else {
-        Stroke::new(1.0, t.border)
+        t.border
     };
-    p.rect_stroke(
-        rect,
-        CornerRadius::same(RADIUS_M),
-        border,
-        egui::StrokeKind::Inside,
-    );
-    let sq = Rect::from_center_size(
-        rect.left_center() + vec2(14.0 + 18.0, 0.0),
-        vec2(36.0, 36.0),
-    );
-    let text_x = sq.right() + 12.0;
+    kit::hairline(p, rect, RADIUS_M, line);
+    let icon_at = rect.left_center() + vec2(26.0, 0.0);
+    let text_x = rect.left() + 48.0;
     let (icon, tint, name, sub, status): (
         char,
         egui::Color32,
@@ -730,8 +933,8 @@ fn card(
             (*icon, tint, name.clone(), sub, a.statuses.get(id))
         }
         Entry::Folder { name, count, .. } => (
-            icons::FOLDER_SIMPLE,
-            t.accent,
+            icons::FOLDER,
+            t.text_dim,
             name.clone(),
             if *count == 1 {
                 "1 host".into()
@@ -751,18 +954,12 @@ fn card(
             None,
         ),
     };
-    p.rect_filled(
-        sq,
-        CornerRadius::same(RADIUS_S + 2),
-        tint.gamma_multiply(0.16),
-    );
-    if matches!(e, Entry::Folder { .. }) {
-        icons::paint_fill(p, sq.center(), icon, 18.0, tint);
-    } else {
-        icons::paint(p, sq.center(), icon, 18.0, tint);
-    }
-    let max_w = rect.right() - text_x - 18.0;
-    let name_font = semibold(13.0);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
+    icons::paint(p, icon_at, icon, 20.0, tint);
+    // Room at the right for the status dot or the chevron.
+    let marked = status.is_some() || matches!(e, Entry::Folder { .. });
+    let max_w = rect.right() - text_x - if marked { 28.0 } else { 14.0 };
+    let name_font = kit::medium(kit::BODY);
     let name = sidebar::elide(ui, &name, &name_font, max_w);
     ui.painter().text(
         egui::pos2(text_x, rect.center().y - 9.0),
@@ -771,7 +968,7 @@ fn card(
         name_font,
         t.text,
     );
-    let sub_font = FontId::proportional(11.5);
+    let sub_font = FontId::proportional(kit::META);
     let sub = sidebar::elide(ui, &sub, &sub_font, max_w);
     ui.painter().text(
         egui::pos2(text_x, rect.center().y + 9.0),
@@ -783,7 +980,7 @@ fn card(
     if let Some(s) = status {
         kit::status_dot(
             ui.painter(),
-            rect.right_top() + vec2(-12.0, 12.0),
+            rect.right_center() - vec2(16.0, 0.0),
             Some(s),
             t,
         );
@@ -791,7 +988,7 @@ fn card(
     if matches!(e, Entry::Folder { .. }) {
         icons::paint(
             ui.painter(),
-            rect.right_center() - vec2(14.0, 0.0),
+            rect.right_center() - vec2(16.0, 0.0),
             icons::CARET_RIGHT,
             12.0,
             t.text_dim,
@@ -854,36 +1051,21 @@ fn card(
 }
 
 fn empty_state(ui: &mut egui::Ui, t: &Tokens, out: &mut Vec<Action>) {
-    ui.add_space(80.0);
+    // Icon, sentence and button, centred in what is left of the screen.
+    ui.add_space(((ui.available_height() - 120.0) / 2.0).max(24.0));
     ui.vertical_centered(|ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
-        ui.painter()
-            .rect_filled(r, CornerRadius::same(18), t.accent.gamma_multiply(0.14));
-        icons::paint(ui.painter(), r.center(), icons::HARD_DRIVES, 34.0, t.accent);
-        ui.add_space(14.0);
-        ui.label(egui::RichText::new("No hosts yet").font(semibold(16.0)));
-        ui.add_space(4.0);
+        ui.label(icons::rich(icons::HARD_DRIVES, 28.0).color(t.text_dim));
+        ui.add_space(6.0);
         ui.label(
-            egui::RichText::new("Save the devices you connect to, or open a local terminal.")
-                .color(t.text_dim),
+            egui::RichText::new(
+                "No hosts yet. Save the devices you connect to and they show here.",
+            )
+            .size(kit::BODY)
+            .color(t.text_dim),
         );
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            let w = 260.0;
-            ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-            if kit::primary_button_icon(ui, icons::PLUS, "New host", t).clicked() {
-                out.push(Action::NewKind(FormKind::Ssh));
-            }
-            if kit::secondary_button_icon(ui, icons::TERMINAL, "Local terminal", t).clicked() {
-                out.push(Action::NewKind(FormKind::Local));
-            }
-        });
         ui.add_space(10.0);
-        if ui
-            .link("Import sessions (MobaXterm, Remmina, Royal TS, OpenSSH)…")
-            .clicked()
-        {
-            out.push(Action::Import);
+        if kit::primary_button_icon(ui, icons::PLUS, "New host", t).clicked() {
+            out.push(Action::NewKind(FormKind::Ssh));
         }
     });
 }
@@ -945,19 +1127,56 @@ mod tests {
     #[test]
     fn grid_nav_moves() {
         use GridKey::*;
-        assert_eq!(grid_nav(1, 10, 4, Down), 5);
+        let one = &[10][..];
+        assert_eq!(grid_nav(1, one, 4, Down), 5);
         assert_eq!(
-            grid_nav(6, 10, 4, Down),
+            grid_nav(6, one, 4, Down),
             9,
             "partial last row: go to its end"
         );
-        assert_eq!(grid_nav(9, 10, 4, Down), 9);
-        assert_eq!(grid_nav(5, 10, 4, Up), 1);
-        assert_eq!(grid_nav(2, 10, 4, Up), 2);
-        assert_eq!(grid_nav(0, 10, 4, Left), 0);
-        assert_eq!(grid_nav(3, 10, 4, Right), 4);
-        assert_eq!(grid_nav(9, 10, 4, Right), 9);
-        assert_eq!(grid_nav(0, 0, 4, Down), 0);
+        assert_eq!(grid_nav(9, one, 4, Down), 9);
+        assert_eq!(grid_nav(5, one, 4, Up), 1);
+        assert_eq!(grid_nav(2, one, 4, Up), 2);
+        assert_eq!(grid_nav(0, one, 4, Left), 0);
+        assert_eq!(grid_nav(3, one, 4, Right), 4);
+        assert_eq!(grid_nav(9, one, 4, Right), 9);
+        assert_eq!(grid_nav(0, &[], 4, Down), 0);
+    }
+
+    #[test]
+    fn grid_nav_keeps_the_column_across_sections() {
+        use GridKey::*;
+        // Lines: 0 1 | 2 3 4 | 5 6 7 8 | 9
+        let s = &[2, 3, 5][..];
+        assert_eq!(grid_nav(1, s, 4, Down), 3);
+        assert_eq!(grid_nav(4, s, 4, Down), 7);
+        assert_eq!(grid_nav(4, s, 4, Up), 1, "short line: its last card");
+        assert_eq!(grid_nav(5, s, 4, Up), 2);
+        assert_eq!(grid_nav(8, s, 4, Down), 9);
+        assert_eq!(grid_nav(1, s, 4, Right), 2);
+    }
+
+    #[test]
+    fn recents_keep_their_order_and_skip_deleted_hosts() {
+        let l = lib(["a", "b", "c", "d", "e"]
+            .map(|id| host(id, id, "Lab"))
+            .to_vec());
+        let ids = |recents: &[&str]| -> Vec<String> {
+            let recents: Vec<String> = recents.iter().map(|s| s.to_string()).collect();
+            recent_entries(&l, &recents)
+                .into_iter()
+                .map(|e| match e {
+                    Entry::Host { id, .. } => id,
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(ids(&["c", "gone", "a"]), ["c", "a"]);
+        assert_eq!(
+            ids(&["gone", "e", "d", "c", "b", "a"]),
+            ["e", "d", "c", "b"]
+        );
+        assert!(ids(&["gone"]).is_empty());
     }
 
     #[test]
@@ -1133,9 +1352,21 @@ mod keyboard_tests {
         view: HomeView,
         blocked: bool,
     ) -> Vec<Action> {
+        run_with(&lib(), &[], frames, st, side, view, blocked)
+    }
+
+    fn run_with(
+        l: &Library,
+        recents: &[&str],
+        frames: Vec<Vec<Event>>,
+        st: &mut HomeState,
+        side: &mut SidebarState,
+        view: HomeView,
+        blocked: bool,
+    ) -> Vec<Action> {
         let ctx = egui::Context::default();
         crate::fonts::install_fonts(&ctx);
-        let l = lib();
+        let recents: Vec<String> = recents.iter().map(|s| s.to_string()).collect();
         let statuses = HashMap::new();
         let mut expanded = None;
         let mut out = Vec::new();
@@ -1156,11 +1387,12 @@ mod keyboard_tests {
             };
             let mut o = ctx.run_ui(input, |ui| {
                 let a = HomeArgs {
-                    lib: &l,
+                    lib: l,
                     statuses: &statuses,
                     view,
                     active: None,
                     open_panes: 0,
+                    recents: &recents,
                     t: &DARK,
                     blocked,
                 };
@@ -1257,6 +1489,250 @@ mod keyboard_tests {
             true,
         );
         assert!(acts.is_empty(), "{acts:?}");
+    }
+
+    fn press(k: Key) -> Vec<Event> {
+        vec![key(k, Modifiers::NONE)]
+    }
+
+    fn open(id: &str) -> Action {
+        Action::Session(sidebar::Action::Open(id.into()))
+    }
+
+    #[test]
+    fn digits_open_the_tiles() {
+        for view in [HomeView::Grid, HomeView::List] {
+            let acts = run(
+                [
+                    Key::Num1,
+                    Key::Num2,
+                    Key::Num3,
+                    Key::Num4,
+                    Key::Num5,
+                    Key::Num6,
+                    Key::Num7,
+                ]
+                .map(press)
+                .to_vec(),
+                &mut HomeState::default(),
+                &mut SidebarState::default(),
+                view,
+                false,
+            );
+            assert_eq!(
+                acts,
+                [
+                    Action::NewKind(FormKind::Ssh),
+                    Action::NewKind(FormKind::Local),
+                    Action::NewKind(FormKind::Serial),
+                    Action::NewKind(FormKind::Telnet),
+                    Action::Tool(Tool::NetTools),
+                    Action::Import,
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn digits_of_an_azerty_keyboard_open_the_tiles_unshifted() {
+        let e = Event::Key {
+            key: Key::Quote,
+            physical_key: Some(Key::Num3),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let acts = run(
+            vec![vec![e]],
+            &mut HomeState::default(),
+            &mut SidebarState::default(),
+            HomeView::Grid,
+            false,
+        );
+        assert_eq!(acts, [Action::NewKind(FormKind::Serial)]);
+    }
+
+    #[test]
+    fn digits_are_text_in_the_search_and_belong_to_an_open_dialog() {
+        let mut st = HomeState {
+            focus_search: true,
+            ..Default::default()
+        };
+        let digit = vec![Event::Text("2".into()), key(Key::Num2, Modifiers::NONE)];
+        let mut side = SidebarState::default();
+        let acts = run(
+            vec![vec![], digit.clone()],
+            &mut st,
+            &mut side,
+            HomeView::Grid,
+            false,
+        );
+        assert!(acts.is_empty(), "{acts:?}");
+        assert_eq!(side.filter, "2");
+
+        let acts = run(
+            vec![digit],
+            &mut HomeState::default(),
+            &mut SidebarState::default(),
+            HomeView::Grid,
+            true,
+        );
+        assert!(acts.is_empty(), "{acts:?}");
+    }
+
+    #[test]
+    fn digits_do_nothing_inside_a_folder() {
+        let mut st = HomeState {
+            folder: "Lab".into(),
+            ..Default::default()
+        };
+        let acts = run(
+            vec![press(Key::Num1)],
+            &mut st,
+            &mut SidebarState::default(),
+            HomeView::Grid,
+            false,
+        );
+        assert!(acts.is_empty(), "{acts:?}");
+    }
+
+    #[test]
+    fn arrows_go_through_recents_then_folders_then_hosts() {
+        // Lines: recent "b" and "a" | folder "Lab" | host "web".
+        let after = |keys: &[Key]| {
+            let mut st = HomeState {
+                focus_search: true,
+                ..Default::default()
+            };
+            let frames = std::iter::once(vec![])
+                .chain(keys.iter().map(|k| press(*k)))
+                .collect();
+            let acts = run_with(
+                &lib(),
+                &["b", "gone", "a"],
+                frames,
+                &mut st,
+                &mut SidebarState::default(),
+                HomeView::Grid,
+                false,
+            );
+            (acts, st.folder)
+        };
+        use Key::{ArrowDown, ArrowRight, ArrowUp, Enter};
+        assert_eq!(after(&[ArrowDown, Enter]).0, [open("b")]);
+        assert_eq!(after(&[ArrowDown, ArrowRight, Enter]).0, [open("a")]);
+        assert_eq!(after(&[ArrowDown, ArrowDown, Enter]).1, "Lab");
+        assert_eq!(
+            after(&[ArrowDown, ArrowDown, ArrowDown, Enter]).0,
+            [open("c")]
+        );
+        assert_eq!(
+            after(&[ArrowDown, ArrowDown, ArrowUp, Enter]).0,
+            [open("b")]
+        );
+    }
+
+    #[test]
+    fn enter_in_an_empty_search_does_not_open_a_recent_host() {
+        let mut st = HomeState {
+            focus_search: true,
+            ..Default::default()
+        };
+        let acts = run_with(
+            &lib(),
+            &["b", "a"],
+            vec![vec![], press(Key::Enter), vec![]],
+            &mut st,
+            &mut SidebarState::default(),
+            HomeView::Grid,
+            false,
+        );
+        assert!(acts.is_empty(), "{acts:?}");
+        assert_eq!(st.selected, Some(0));
+    }
+
+    #[test]
+    fn list_arrows_go_from_the_recents_into_the_tree() {
+        let after = |keys: &[Key]| {
+            let mut st = HomeState {
+                focus_search: true,
+                ..Default::default()
+            };
+            let frames = std::iter::once(vec![])
+                .chain(keys.iter().map(|k| press(*k)))
+                .collect();
+            run_with(
+                &lib(),
+                &["b"],
+                frames,
+                &mut st,
+                &mut SidebarState::default(),
+                HomeView::List,
+                false,
+            )
+        };
+        use Key::{ArrowDown, End, Enter};
+        assert_eq!(after(&[ArrowDown, Enter]), [open("b")]);
+        // The first Down past the recents lands on the tree's first row.
+        assert_eq!(
+            after(&[ArrowDown, ArrowDown, Enter]),
+            [Action::Session(sidebar::Action::ExpandedChanged)]
+        );
+        assert_eq!(after(&[ArrowDown, ArrowDown, End, Enter]), [open("c")]);
+    }
+
+    #[test]
+    fn list_keys_ignored_while_a_dialog_is_open() {
+        let mut side = SidebarState::default();
+        side.focus_first(&lib(), &None);
+        let acts = run(
+            vec![press(Key::End), press(Key::Enter), press(Key::Delete)],
+            &mut HomeState::default(),
+            &mut side,
+            HomeView::List,
+            true,
+        );
+        assert!(acts.is_empty(), "{acts:?}");
+        assert!(side.has_focus(), "the tree gets the keyboard back");
+    }
+
+    #[test]
+    fn an_empty_library_offers_the_tiles_and_one_new_host_button() {
+        use egui_kittest::kittest::Queryable;
+        let acts = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = acts.clone();
+        let (l, statuses) = (Library::default(), HashMap::new());
+        let (mut st, mut side, mut expanded) = (
+            HomeState::default(),
+            SidebarState::default(),
+            None::<Vec<String>>,
+        );
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui(move |ui| {
+                if !std::mem::replace(&mut fonts, true) {
+                    crate::fonts::install_fonts(ui.ctx());
+                    return;
+                }
+                let a = HomeArgs {
+                    lib: &l,
+                    statuses: &statuses,
+                    view: HomeView::Grid,
+                    active: None,
+                    open_panes: 0,
+                    recents: &[],
+                    t: &DARK,
+                    blocked: false,
+                };
+                seen.borrow_mut()
+                    .extend(show(ui, &mut st, &mut side, &a, &mut expanded));
+            });
+        h.run_steps(2);
+        h.get_by_label("New host"); // fails when there are two
+        h.get_by_label("Network tools").click();
+        h.run_steps(2);
+        assert_eq!(*acts.borrow(), [Action::Tool(Tool::NetTools)]);
     }
 
     #[test]

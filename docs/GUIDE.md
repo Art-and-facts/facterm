@@ -1,14 +1,44 @@
-# facterm user guide (0.3)
+# facterm user guide
 
-The left rail opens the tools: Hosts, Files (SFTP), TFTP, **Tunnels**, **Network tools**, **Monitoring**, **Snippets and automation**, **Configuration backups**, **Import**, **Security center**, AI and Settings. Every tool is also in the command palette (`Cmd+P` / `Ctrl+Shift+P`).
+The left rail opens the tools: Hosts, Files (SFTP), TFTP, **Tunnels**, **Network tools**, **Monitoring**, **Snippets and automation**, **Configuration backups**, **Import**, **Security center**, AI and Settings. Every tool is also in the command palette (`Cmd+K` / `Ctrl+Shift+P`).
+
+## Finding your way
+
+- **Command palette** (`Cmd+K`, also `Cmd+P`; `Ctrl+Shift+P` elsewhere): tabs, hosts, commands, tools and workspaces in one list. Sessions you opened last come first. `Tab` moves between the categories, `Shift+Enter` opens a host in a split, and an address such as `admin@10.0.0.1:2222` connects at once.
+- **All tabs** (`Cmd+Shift+O` / `Ctrl+Shift+O`, or the button at the top right): every tab of every workspace with a live picture of its terminals. Type to filter, move with the arrows, `Enter` opens, `Delete` closes.
+- **Notifications** (`Cmd+Shift+I` / `Ctrl+Shift+J`, or the bell): lost connections, finished file transfers, bells and alerts from tabs you are not looking at. A card slides in at the top right; click it to go to its terminal. Errors stay until you close them, the rest leaves by itself and is kept in the list.
+- A **dot on a tab** means there is something to look at: new output (accent), a bell or a connection being made (amber), a failed session (red).
+
+## Tabs and panes
+
+- Double-click a tab to **rename** it; right-click for its **colour**, duplicate, reconnect and close. An empty name follows the session again.
+- `Cmd+Shift+T` / `Ctrl+Alt+Shift+T` **reopens the last closed tab** with its splits, name and colour (the last ten are remembered until facterm quits) and connects its sessions again.
+- **Drag a pane by its header** onto another pane: an edge puts it there, the middle makes the two trade places. Drop it on the tab strip to give it a tab of its own. Nothing is disconnected.
+- Drag the gap between two panes to resize them; double-click it to make them equal. Double-click a header to maximize the pane.
+
+## Terminal
+
+- Hold `Cmd` (`Ctrl` elsewhere) and click a **link** to open it. Only web, mail, FTP, SSH, SFTP and Telnet links open.
+- **Pasting several lines** into a program that would run each one as it arrives (most network devices) shows them first and asks. Text with hidden control characters always asks. Settings → Terminal → turn it off.
+- While you are scrolled back, a button at the bottom says how many lines arrived and takes you back down. The scrollbar shows where the find results are.
+- `Cmd+Shift+↑` / `Cmd+Shift+↓` (`Ctrl+Shift+↑` / `↓`) jump to the **previous or next command prompt**, for shells and for network devices (`core-sw-01#show run`).
+- Settings → Terminal: cursor shape, **copy on select**, OSC 52 clipboard, highlighting.
 
 ## Appearance
 
-Settings → Appearance: theme (System / Light / Dark), **neutral tint** (Graphite, Stone, Carbon), interface size (80–150 %) and terminal font size. The palette is neutral grey; green, orange and red only mark states. All colours come from `crates/facterm/src/theme.rs`; a test checks that no accent is blue and that every text pair meets WCAG AA contrast.
+Settings → Appearance:
+
+- **Theme**: System, Light or Dark. Terminals follow it.
+- **Accent**: Teal, Green, Amber, Rose or Neutral. It marks what has the keyboard and the main action.
+- **Neutral tint** (Graphite, Stone, Carbon), interface size (80–150 %) and terminal font size.
+- **Terminal colours**: match the interface, or a scheme (Nord, Dracula, One Dark, Tokyo Night, Catppuccin, Gruvbox, Solarized, Monokai, Rosé Pine, GitHub Light…). The choice is kept separately for the dark and the light interface, so a dark terminal in a light window is one click away. Colours a program picks for another background are adjusted just enough to stay readable.
+- **Dim inactive panes** and **Reduce motion**.
+
+All interface colours come from `crates/facterm/src/theme.rs`; tests check that no accent is blue and that every text pair meets WCAG AA contrast, for every tint and accent.
 
 ## Importing sessions
 
-Settings → Import → **Import sessions…**, the Hosts screen link, or the Import rail item.
+Settings → Import and backup → **Import sessions…**, the Hosts screen link, or the Import rail item.
 
 1. Pick a source card (MobaXterm, Remmina, Royal TS / Royal TSX, OpenSSH), or **Detect the format of a file…**.
    - MobaXterm: a `.mxtsessions` export or `MobaXterm.ini`.
@@ -59,4 +89,4 @@ Add devices (a saved SSH session + a device type: Cisco IOS/NX-OS/ASA, Arista EO
 
 Status of secret storage (system keychain or encrypted file), host-key policy, known hosts, agent connector, OSC 52. **App lock**: a password (PBKDF2-SHA256, never stored in clear), lock now or after *n* idle minutes; sessions and tunnels keep running while locked. **Audit log** (`audit.log`, 0600, redacted): imports, exports, tunnels, automation runs, lock events.
 
-**Encrypted backup** (Settings → Import → Export): sessions, and optionally passwords, sealed with ChaCha20-Poly1305 under a PBKDF2 key (600 000 rounds) from a passphrase of at least 10 characters. Restore merges into the library (existing sessions are kept).
+**Encrypted backup** (Settings → Import and backup → Export): sessions, and optionally passwords, sealed with ChaCha20-Poly1305 under a PBKDF2 key (600 000 rounds) from a passphrase of at least 10 characters. Restore merges into the library (existing sessions are kept).

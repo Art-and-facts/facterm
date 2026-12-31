@@ -4,7 +4,7 @@
 //!   (a literal `\r` in the value becomes Enter).
 //! - `FACTERM_SMOKE_SHOT=<file.png>`: after `FACTERM_SMOKE_DELAY` seconds
 //!   (default 3), save a screenshot of the window and exit.
-//! - `FACTERM_SMOKE_VIEW=home|home-list|settings[:<section>]|session:<kind>|tftp|palette|ai|about-panel`:
+//! - `FACTERM_SMOKE_VIEW=home|home-list|settings[:<section>]|session:<kind>|tool:<name>|tftp|palette|overview|inbox|ai|about-panel`:
 //!   open that screen first.
 //! - `FACTERM_SMOKE_THEME=light|dark`: force the theme.
 
@@ -20,13 +20,17 @@ pub enum View {
     Settings(crate::ui::settings::Section),
     Session(crate::ui::session_dialog::FormKind),
     Tftp,
+    Tool(crate::shortcuts::Tool),
     Palette,
+    Overview,
+    Inbox,
     Ai,
     /// The native About panel, opened through facterm → About facterm.
     AboutPanel,
 }
 
 pub fn parse_view(s: &str) -> Option<View> {
+    use crate::shortcuts::Tool as T;
     use crate::ui::session_dialog::FormKind as K;
     use crate::ui::settings::Section as S;
     let (head, arg) = match s.split_once(':') {
@@ -38,6 +42,18 @@ pub fn parse_view(s: &str) -> Option<View> {
         ("home-list", None) => View::HomeList,
         ("tftp", None) => View::Tftp,
         ("palette", None) => View::Palette,
+        ("overview", None) => View::Overview,
+        ("inbox", None) => View::Inbox,
+        ("tool", Some(a)) => View::Tool(match a {
+            "tunnels" => T::Tunnels,
+            "nettools" => T::NetTools,
+            "monitoring" => T::Monitoring,
+            "automation" => T::Automation,
+            "backups" => T::Backups,
+            "import" => T::Import,
+            "security" => T::Security,
+            _ => return None,
+        }),
         ("ai", None) => View::Ai,
         ("about-panel", None) => View::AboutPanel,
         ("settings", None) => View::Settings(S::General),
@@ -49,6 +65,7 @@ pub fn parse_view(s: &str) -> Option<View> {
             "logging" => S::Logging,
             "ai" => S::Ai,
             "agent" => S::Agent,
+            "keyboard" => S::Keyboard,
             "import" => S::Import,
             _ => return None,
         }),
@@ -212,6 +229,12 @@ mod tests {
         );
         assert_eq!(parse_view("tftp"), Some(View::Tftp));
         assert_eq!(parse_view("palette"), Some(View::Palette));
+        assert_eq!(parse_view("overview"), Some(View::Overview));
+        assert_eq!(
+            parse_view("tool:tunnels"),
+            Some(View::Tool(crate::shortcuts::Tool::Tunnels))
+        );
+        assert_eq!(parse_view("tool:nope"), None);
         assert_eq!(parse_view("ai"), Some(View::Ai));
         assert_eq!(parse_view("about-panel"), Some(View::AboutPanel));
         assert_eq!(parse_view("settings:nope"), None);

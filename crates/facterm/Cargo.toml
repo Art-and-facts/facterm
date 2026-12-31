@@ -44,6 +44,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 
 [dev-dependencies]
 tempfile.workspace = true
+egui_kittest.workspace = true
 
 # `cargo packager --release` (from this crate's directory): .app/.dmg, NSIS,
 # .deb and AppImage. Signing on macOS uses the APPLE_* environment variables

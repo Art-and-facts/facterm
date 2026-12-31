@@ -79,6 +79,20 @@ pub const EYE: char = '\u{e220}';
 pub const EYE_SLASH: char = '\u{e224}';
 pub const PLAY: char = '\u{e3d0}';
 pub const STOP: char = '\u{e46c}';
+pub const PAUSE: char = '\u{e39e}';
+pub const ARROW_UP: char = '\u{e08e}';
+pub const BELL_RINGING: char = '\u{e5e8}';
+pub const CHECK: char = '\u{e182}';
+pub const UNDO: char = '\u{e08a}';
+pub const CARDS: char = '\u{e0f8}';
+pub const SELECTION_ALL: char = '\u{e746}';
+pub const CLIPBOARD: char = '\u{e196}';
+pub const KEYBOARD: char = '\u{e2d8}';
+pub const ARROW_LEFT: char = '\u{e058}';
+pub const ARROW_RIGHT: char = '\u{e06c}';
+pub const CARET_LEFT: char = '\u{e138}';
+pub const TEXT_AA: char = '\u{e6ee}';
+pub const STACK: char = '\u{e466}';
 
 /// Every icon, by name (the coverage test checks each has a glyph).
 pub const ALL: &[(&str, char)] = &[
@@ -136,6 +150,21 @@ pub const ALL: &[(&str, char)] = &[
     ("EYE_SLASH", EYE_SLASH),
     ("PLAY", PLAY),
     ("STOP", STOP),
+    ("PAUSE", PAUSE),
+    ("ARROW_UP", ARROW_UP),
+    ("ARROW_LEFT", ARROW_LEFT),
+    ("ARROW_RIGHT", ARROW_RIGHT),
+    ("CARET_LEFT", CARET_LEFT),
+    ("TEXT_AA", TEXT_AA),
+    ("STACK", STACK),
+    ("BELL", BELL),
+    ("BELL_RINGING", BELL_RINGING),
+    ("CHECK", CHECK),
+    ("UNDO", UNDO),
+    ("CARDS", CARDS),
+    ("SELECTION_ALL", SELECTION_ALL),
+    ("CLIPBOARD", CLIPBOARD),
+    ("KEYBOARD", KEYBOARD),
 ];
 
 /// The icon for a session's connection type.

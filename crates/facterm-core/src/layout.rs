@@ -250,6 +250,56 @@ impl PaneNode {
         }
     }
 
+    /// Trade the places of two panes; the splits keep their shape.
+    pub fn swap(&mut self, x: PaneId, y: PaneId) -> bool {
+        let (Some(px), Some(py)) = (self.profile(x).cloned(), self.profile(y).cloned()) else {
+            return false;
+        };
+        self.for_each_leaf_mut(&mut |pane, profile| {
+            if *pane == x {
+                (*pane, *profile) = (y, py.clone());
+            } else if *pane == y {
+                (*pane, *profile) = (x, px.clone());
+            }
+        });
+        true
+    }
+
+    /// Take `pane` out of its place and split `target` with it in `dir`
+    /// (before `target` when `first`). False when either is missing.
+    pub fn move_beside(
+        &mut self,
+        pane: PaneId,
+        target: PaneId,
+        dir: SplitDir,
+        first: bool,
+    ) -> bool {
+        if pane == target || !self.contains(target) {
+            return false;
+        }
+        let Some(profile) = self.profile(pane).cloned() else {
+            return false;
+        };
+        let Some(mut rest) = self.clone().remove(pane) else {
+            return false;
+        };
+        if !rest.split(target, dir, pane, profile, first) {
+            return false;
+        }
+        *self = rest;
+        true
+    }
+
+    fn for_each_leaf_mut(&mut self, f: &mut impl FnMut(&mut PaneId, &mut SessionProfile)) {
+        match self {
+            PaneNode::Leaf { pane, profile } => f(pane, profile),
+            PaneNode::Split { a, b, .. } => {
+                a.for_each_leaf_mut(f);
+                b.for_each_leaf_mut(f);
+            }
+        }
+    }
+
     /// Replace the profile of a leaf (e.g. after the saved profile is edited).
     pub fn set_profile(&mut self, target: PaneId, new: SessionProfile) -> bool {
         match self {
@@ -323,6 +373,48 @@ mod tests {
     }
     fn ids(n: &PaneNode) -> Vec<u64> {
         n.leaves().into_iter().map(|p| p.0).collect()
+    }
+
+    /// 1 | (2 over 3), each pane named after its id.
+    fn three() -> PaneNode {
+        let named = |n: u64| SessionProfile {
+            name: format!("s{n}"),
+            ..SessionProfile::local_default()
+        };
+        let mut root = PaneNode::Leaf {
+            pane: PaneId(1),
+            profile: named(1),
+        };
+        root.split(PaneId(1), SplitDir::Row, PaneId(2), named(2), false);
+        root.split(PaneId(2), SplitDir::Col, PaneId(3), named(3), false);
+        root
+    }
+
+    #[test]
+    fn swap_moves_panes_with_their_sessions() {
+        let mut root = three();
+        assert!(root.swap(PaneId(1), PaneId(3)));
+        assert_eq!(ids(&root), vec![3, 2, 1]);
+        assert_eq!(root.profile(PaneId(1)).unwrap().name, "s1");
+        assert_eq!(root.profile(PaneId(3)).unwrap().name, "s3");
+        let before = root.clone();
+        assert!(!root.swap(PaneId(1), PaneId(9)));
+        assert_eq!(root, before);
+    }
+
+    #[test]
+    fn move_beside_takes_the_pane_out_and_splits_the_target() {
+        let mut root = three();
+        assert!(root.move_beside(PaneId(3), PaneId(1), SplitDir::Col, true));
+        assert_eq!(ids(&root), vec![3, 1, 2]);
+        assert_eq!(root.profile(PaneId(3)).unwrap().name, "s3");
+        let before = root.clone();
+        assert!(!root.move_beside(PaneId(3), PaneId(3), SplitDir::Row, false));
+        assert!(!root.move_beside(PaneId(9), PaneId(1), SplitDir::Row, false));
+        assert!(!root.move_beside(PaneId(1), PaneId(9), SplitDir::Row, false));
+        assert_eq!(root, before, "a refused move changes nothing");
+        let mut one = leaf(1);
+        assert!(!one.move_beside(PaneId(1), PaneId(1), SplitDir::Row, false));
     }
 
     #[test]

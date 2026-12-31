@@ -11,6 +11,7 @@ fn sample_state() -> WorkspaceState {
         s.workspaces[0].tabs.push(Tab {
             id: tab_id,
             title: None,
+            color: None,
             root: PaneNode::Leaf {
                 pane,
                 profile: SessionProfile::local_default(),
@@ -115,6 +116,7 @@ fn tab_with(pane: u64, tab_id: u64) -> Tab {
     Tab {
         id: tab_id,
         title: None,
+        color: None,
         root: PaneNode::Leaf {
             pane: PaneId(pane),
             profile: SessionProfile::local_default(),

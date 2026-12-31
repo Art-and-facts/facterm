@@ -21,6 +21,9 @@ pub struct Tab {
     /// User-set title; `None` follows the focused pane.
     #[serde(default)]
     pub title: Option<String>,
+    /// User-set colour; `None` follows the focused pane's session.
+    #[serde(default)]
+    pub color: Option<crate::profile::TagColor>,
     pub root: PaneNode,
     pub focused: PaneId,
     #[serde(default)]
