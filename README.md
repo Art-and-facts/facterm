@@ -58,8 +58,8 @@ Release builds are not notarized by Apple yet. After moving facterm to Applicati
 xattr -dr com.apple.quarantine /Applications/facterm.app
 ```
 
-On Windows, if SmartScreen appears, choose **More info** → **Run anyway**.
-</details>
+- **macOS:** right-click facterm in Applications → **Open** → **Open** (or System Settings → Privacy & Security → **Open Anyway**). If macOS says facterm "is damaged", run `xattr -dr com.apple.quarantine /Applications/facterm.app`.
+- **Windows:** in the SmartScreen dialog choose **More info** → **Run anyway**.
 
 <details>
 <summary><b>Build from source</b></summary>
