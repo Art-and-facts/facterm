@@ -1,11 +1,13 @@
-//! The 24 px status bar (baseline §9.10).
+//! The status bar: the focused session on the left, the window's state on the
+//! right, quiet text on the ground. What can be acted on is a button.
 
 use crate::session::PaneStatus;
+use crate::shortcuts::AppCommand;
 use crate::theme::Tokens;
-use egui::{Align2, FontFamily, FontId, Sense, vec2};
+use egui::{Align2, Color32, FontId, Rect, Sense, vec2};
 use facterm_core::profile::{SessionKind, SessionProfile};
 
-pub const HEIGHT: f32 = 24.0;
+pub const HEIGHT: f32 = 26.0;
 
 pub struct Info<'a> {
     pub pane: Option<(&'a SessionProfile, PaneStatus)>,
@@ -20,10 +22,12 @@ pub struct Info<'a> {
     pub agents: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusAction {
     AgentQueue,
     AgentActivity,
     DisconnectAgents,
+    Command(AppCommand),
 }
 
 /// `[user@]host:port` for SSH, `localhost` for local shells.
@@ -71,143 +75,152 @@ pub fn endpoint(p: &SessionProfile) -> String {
 
 pub fn kind_label(p: &SessionProfile) -> &'static str {
     match p.kind {
-        SessionKind::Local { .. } => "LOCAL shell",
-        SessionKind::Ssh(_) => "SSH · real connection",
-        SessionKind::Telnet(_) => "TELNET · real connection",
-        SessionKind::Serial(_) => "SERIAL · real connection",
-        SessionKind::Sim { .. } => "SIMULATED, no network",
-        SessionKind::Rdp(_) => "RDP · remote desktop",
-        SessionKind::Vnc(_) => "VNC · remote desktop",
-        SessionKind::Web(_) => "WEB · opens in the browser",
+        SessionKind::Local { .. } => "Local shell",
+        SessionKind::Ssh(_) => "SSH",
+        SessionKind::Telnet(_) => "Telnet, not encrypted",
+        SessionKind::Serial(_) => "Serial",
+        SessionKind::Sim { .. } => "Simulated, no network",
+        SessionKind::Rdp(_) => "RDP, remote desktop",
+        SessionKind::Vnc(_) => "VNC, remote desktop",
+        SessionKind::Web(_) => "Web, opens in the browser",
         SessionKind::Unsupported { .. } => "not supported by facterm",
     }
 }
 
 pub fn status_word(s: &PaneStatus) -> &'static str {
     match s {
-        PaneStatus::Idle => "idle",
-        PaneStatus::Connecting => "connecting",
-        PaneStatus::Connected => "connected",
-        PaneStatus::Closed => "closed",
-        PaneStatus::Error(_) => "error",
+        PaneStatus::Idle => "Not connected",
+        PaneStatus::Connecting => "Connecting",
+        PaneStatus::Connected => "Connected",
+        PaneStatus::Closed => "Closed",
+        PaneStatus::Error(_) => "Failed",
     }
 }
 
 pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) -> Option<StatusAction> {
-    use crate::ui::icons;
+    use crate::ui::{icons, kit};
     let mut action = None;
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(bar, 0.0, t.rail);
-    p.line_segment(
-        [bar.left_top(), bar.right_top()],
-        egui::Stroke::new(1.0, t.border),
-    );
-    let font = FontId::new(11.5, FontFamily::Proportional);
+    let font = FontId::proportional(kit::META);
     let y = bar.center().y;
-    let mut x = bar.left() + 12.0;
-    let put = |text: &str, color: egui::Color32, x: &mut f32| {
-        let r = p.text(
-            egui::pos2(*x, y),
-            Align2::LEFT_CENTER,
-            text,
-            font.clone(),
-            color,
+
+    // Right side, from the edge inwards. Each item: optional icon, then text.
+    let mut rx = bar.right() - 8.0;
+    let mut right = |ui: &egui::Ui,
+                     icon: Option<char>,
+                     text: String,
+                     color: Color32,
+                     click: Option<(StatusAction, &str)>| {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.clone(), font.clone(), color);
+        let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
+        let r = Rect::from_min_max(
+            egui::pos2(rx - galley.size().x - icon_w - 12.0, y - 10.0),
+            egui::pos2(rx, y + 10.0),
         );
-        *x = r.right() + 12.0;
-    };
-    match &info.pane {
-        Some((profile, status)) => {
-            crate::ui::kit::status_dot(p, egui::pos2(x + 3.0, y), Some(status), t);
-            x += 12.0;
-            put(status_word(status), t.text, &mut x);
-            icons::paint(
-                p,
-                egui::pos2(x + 6.0, y),
-                icons::for_kind(&profile.kind),
-                12.0,
-                t.text_dim,
-            );
-            x += 16.0;
-            put(&endpoint(profile), t.text_dim, &mut x);
-            put(kind_label(profile), t.text_dim, &mut x);
-            if let PaneStatus::Error(e) = status {
-                let first = e.lines().next().unwrap_or(e);
-                put(first, t.danger, &mut x);
+        if let Some((what, tip)) = click {
+            let resp = ui.interact(r, ui.scope_id().with(("status", tip)), Sense::click());
+            kit::name(&resp, &text);
+            if resp.hovered() {
+                ui.painter().rect_filled(r, 5.0, t.selected());
+            }
+            if resp.on_hover_text(tip).clicked() {
+                action = Some(what);
             }
         }
-        None => put("No session", t.text_dim, &mut x),
-    }
-    // Right side, from the edge inwards. Each item: optional icon, then text.
-    let mut rx = bar.right() - 12.0;
-    let mut right = |icon: Option<char>, text: String, color: egui::Color32| -> egui::Rect {
-        let r = p.text(
-            egui::pos2(rx, y),
-            Align2::RIGHT_CENTER,
-            text,
-            font.clone(),
+        if let Some(i) = icon {
+            icons::paint(ui.painter(), egui::pos2(r.left() + 12.0, y), i, 13.0, color);
+        }
+        ui.painter().galley(
+            egui::pos2(r.left() + 6.0 + icon_w, y - galley.size().y / 2.0),
+            galley,
             color,
         );
-        let mut left = r.left();
-        if let Some(i) = icon {
-            icons::paint(p, egui::pos2(left - 9.0, y), i, 12.0, color);
-            left -= 18.0;
-        }
-        rx = left - 14.0;
-        egui::Rect::from_min_max(egui::pos2(left, r.top()), r.max)
+        rx = r.left() - 2.0;
     };
     right(
+        ui,
         None,
         format!("{} tab{}", info.tabs, if info.tabs == 1 { "" } else { "s" }),
         t.text_dim,
+        Some((
+            StatusAction::Command(AppCommand::ToggleOverview),
+            "Show all tabs",
+        )),
     );
-    right(None, format!("{}px", info.font as u32), t.text_dim);
+    right(
+        ui,
+        None,
+        format!("{} px", info.font as u32),
+        t.text_dim,
+        Some((
+            StatusAction::Command(AppCommand::FontReset),
+            "Terminal font size. Click to reset it.",
+        )),
+    );
     if let Some((c, r)) = info.size {
-        right(None, format!("{c}×{r}"), t.text_dim);
+        right(ui, None, format!("{c} × {r}"), t.text_dim, None);
     }
-    let mut hits: Vec<(egui::Rect, StatusAction, &str)> = Vec::new();
     if let Some(pending) = info.agents {
-        let r = right(Some(icons::X), "Disconnect agents".to_string(), t.danger);
-        hits.push((
-            r,
-            StatusAction::DisconnectAgents,
-            "Stop the agent connector and deny waiting requests",
-        ));
-        let (text, color) = if pending > 0 {
-            (
+        right(
+            ui,
+            Some(icons::X),
+            "Disconnect agents".to_string(),
+            t.danger,
+            Some((
+                StatusAction::DisconnectAgents,
+                "Stop the agent connector and deny waiting requests",
+            )),
+        );
+        if pending > 0 {
+            right(
+                ui,
+                Some(icons::ROBOT),
                 format!(
                     "{pending} agent request{}",
                     if pending == 1 { "" } else { "s" }
                 ),
                 t.warning,
-            )
+                Some((StatusAction::AgentQueue, "Answer the waiting requests")),
+            );
         } else {
-            ("Agents on".to_string(), t.success)
-        };
-        let r = right(Some(icons::ROBOT), text, color);
-        let what = if pending > 0 {
-            StatusAction::AgentQueue
-        } else {
-            StatusAction::AgentActivity
-        };
-        hits.push((r, what, "Agent requests and activity"));
+            right(
+                ui,
+                Some(icons::ROBOT),
+                "Agents on".to_string(),
+                t.success,
+                Some((StatusAction::AgentActivity, "Agent activity")),
+            );
+        }
     }
     if let Some(n) = info.multiexec {
         right(
+            ui,
             Some(icons::BROADCAST),
-            format!("MultiExec · {n} pane{}", if n == 1 { "" } else { "s" }),
+            format!("MultiExec to {n} pane{}", if n == 1 { "" } else { "s" }),
             t.multiexec,
+            Some((
+                StatusAction::Command(AppCommand::ToggleMultiExec),
+                "Typing goes to all of them. Click to turn MultiExec off.",
+            )),
         );
     }
     if let Some(port) = info.tftp_port {
         right(
+            ui,
             Some(icons::ARROWS_DOWN_UP),
-            format!("TFTP :{port}"),
+            format!("TFTP on port {port}"),
             t.success,
+            Some((
+                StatusAction::Command(AppCommand::ToggleTftp),
+                "The TFTP server is running",
+            )),
         );
     }
     if info.transfers > 0 {
         right(
+            ui,
             Some(icons::DOWNLOAD),
             format!(
                 "{} transfer{}",
@@ -215,17 +228,46 @@ pub fn show(ui: &mut egui::Ui, info: &Info, t: &Tokens) -> Option<StatusAction> 
                 if info.transfers == 1 { "" } else { "s" }
             ),
             t.accent,
+            None,
         );
     }
-    for (r, what, tip) in hits {
-        let resp = ui.interact(
-            r.expand(3.0),
-            ui.scope_id().with(("status-agent", tip)),
-            Sense::click(),
-        );
-        if resp.on_hover_text(tip).clicked() {
-            action = Some(what);
+
+    // Left side, in the room that is left.
+    let mut x = bar.left() + 12.0;
+    if let Some((_, status)) = &info.pane {
+        kit::status_dot(ui.painter(), egui::pos2(x + 3.0, y), Some(status), t);
+        x += 13.0;
+    }
+    let mut put = |text: &str, color: Color32| {
+        let room = rx - x - 12.0;
+        if room < 24.0 {
+            return;
         }
+        let text = crate::ui::sidebar::elide(ui, text, &font, room);
+        let r = ui.painter().text(
+            egui::pos2(x, y),
+            Align2::LEFT_CENTER,
+            text,
+            font.clone(),
+            color,
+        );
+        x = r.right() + 12.0;
+    };
+    match &info.pane {
+        Some((profile, status)) => {
+            let word = status_word(status);
+            match status {
+                // First: an error is what the user needs to read.
+                PaneStatus::Error(e) => {
+                    let first = e.lines().next().unwrap_or(e);
+                    put(&format!("{word}: {first}"), t.danger);
+                }
+                _ => put(word, t.text),
+            }
+            put(&endpoint(profile), t.text_dim);
+            put(kind_label(profile), t.text_dim);
+        }
+        None => put("No session", t.text_dim),
     }
     action
 }

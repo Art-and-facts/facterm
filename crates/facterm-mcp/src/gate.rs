@@ -227,6 +227,13 @@ impl AuditLog {
     }
 }
 
+/// Control characters, and the invisible format characters (bidi overrides,
+/// zero-width, line separators) that could disguise what is being approved.
+pub fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c as u32, 0xAD | 0x61C | 0x180E | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF)
+}
+
 /// Text for the approval banner: control characters made visible.
 pub fn escape_for_banner(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -237,11 +244,7 @@ pub fn escape_for_banner(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
-            // Invisible format characters (bidi overrides, zero-width, line
-            // separators) could disguise what is being approved.
-            c if matches!(c as u32, 0xAD | 0x61C | 0x180E | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF) => {
-                out.push_str(&format!("\\u{{{:x}}}", c as u32))
-            }
+            c if is_hidden(c) => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
             c => out.push(c),
         }
     }

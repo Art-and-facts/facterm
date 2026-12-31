@@ -3,7 +3,7 @@
 //! nothing here scans networks.
 
 use crate::theme::Tokens;
-use crate::ui::{icons, kit};
+use crate::ui::{icons, kit, tool_parts as parts};
 use facterm_net::Report;
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -26,20 +26,68 @@ pub enum NetTool {
     Subnet,
 }
 
-const TOOLS: &[(NetTool, &str)] = &[
-    (NetTool::Ping, "Ping"),
-    (NetTool::Traceroute, "Traceroute"),
-    (NetTool::Dns, "DNS lookup"),
-    (NetTool::Reverse, "Reverse DNS"),
-    (NetTool::Whois, "Whois"),
-    (NetTool::Tcp, "TCP port test"),
-    (NetTool::Tls, "TLS / certificate"),
-    (NetTool::Http, "HTTP analysis"),
-    (NetTool::Mtu, "Path MTU"),
-    (NetTool::Interfaces, "Interfaces"),
-    (NetTool::Routes, "Routing table"),
-    (NetTool::Neighbors, "ARP / NDP"),
-    (NetTool::Subnet, "Subnet calculator"),
+const TOOLS: &[(NetTool, &str, &str)] = &[
+    (
+        NetTool::Ping,
+        "Ping",
+        "Checks that a host answers, and how fast.",
+    ),
+    (
+        NetTool::Traceroute,
+        "Traceroute",
+        "Lists the routers on the way to a host.",
+    ),
+    (
+        NetTool::Dns,
+        "DNS lookup",
+        "Asks a DNS server for the records of a name.",
+    ),
+    (
+        NetTool::Reverse,
+        "Reverse DNS",
+        "Finds the name that belongs to an address.",
+    ),
+    (
+        NetTool::Whois,
+        "Whois",
+        "Shows who registered a domain or an address.",
+    ),
+    (
+        NetTool::Tcp,
+        "TCP port test",
+        "Checks that a TCP port accepts connections.",
+    ),
+    (
+        NetTool::Tls,
+        "TLS / certificate",
+        "Shows the certificate and protocol a server offers.",
+    ),
+    (
+        NetTool::Http,
+        "HTTP analysis",
+        "Shows how a web server answers, with redirects and headers.",
+    ),
+    (
+        NetTool::Mtu,
+        "Path MTU",
+        "Finds the largest packet that reaches a host whole.",
+    ),
+    (
+        NetTool::Interfaces,
+        "Interfaces",
+        "Network interfaces of this computer.",
+    ),
+    (NetTool::Routes, "Routing table", "Routes of this computer."),
+    (
+        NetTool::Neighbors,
+        "ARP / NDP",
+        "Devices this computer has seen on its local networks.",
+    ),
+    (
+        NetTool::Subnet,
+        "Subnet calculator",
+        "Range, mask and size of a network.",
+    ),
 ];
 
 #[derive(Default)]
@@ -61,6 +109,8 @@ pub struct NetToolsUi {
     count: u32,
     out: Arc<Mutex<Output>>,
     running: Option<tokio::task::JoinHandle<()>>,
+    /// What the output on screen belongs to.
+    ran: String,
 }
 
 impl Default for NetToolsUi {
@@ -75,6 +125,7 @@ impl Default for NetToolsUi {
             count: 4,
             out: Default::default(),
             running: None,
+            ran: String::new(),
         }
     }
 }
@@ -122,6 +173,14 @@ fn finish_json<T: serde::Serialize>(out: &Mutex<Output>, r: facterm_net::Result<
 }
 
 impl NetToolsUi {
+    /// Name and description of the chosen tool.
+    fn info(&self) -> (&'static str, &'static str) {
+        TOOLS
+            .iter()
+            .find(|(k, ..)| *k == self.tool)
+            .map_or(("", ""), |(_, name, about)| (name, about))
+    }
+
     fn needs_target(&self) -> bool {
         !matches!(
             self.tool,
@@ -136,6 +195,12 @@ impl NetToolsUi {
         let out = Arc::new(Mutex::new(Output::default()));
         self.out = out.clone();
         let target = self.target.trim().to_string();
+        let name = self.info().0;
+        self.ran = if self.needs_target() {
+            format!("{name} · {target}")
+        } else {
+            name.to_string()
+        };
         let (tool, port, ipv6, count) = (self.tool, self.port, self.ipv6, self.count);
         let qtype = QTYPES[self.qtype.min(QTYPES.len() - 1)].1;
         let server = self.server.trim().to_string();
@@ -208,6 +273,145 @@ impl NetToolsUi {
     }
 }
 
+/// The target and options of the chosen tool. True when Enter was pressed.
+fn options(ui: &mut egui::Ui, st: &mut NetToolsUi, t: &Tokens) -> bool {
+    let mut go = false;
+    if st.needs_target() {
+        let hint = match st.tool {
+            NetTool::Subnet => "192.0.2.0/24 or 2001:db8::/48",
+            NetTool::Http => "https://example.com/",
+            NetTool::Reverse => "192.0.2.10",
+            _ => "Host name or address",
+        };
+        let label = match st.tool {
+            NetTool::Subnet => "Network",
+            NetTool::Http => "Address",
+            NetTool::Reverse => "IP address",
+            NetTool::Dns | NetTool::Whois => "Name",
+            _ => "Host",
+        };
+        parts::form_row(ui, label, |ui| {
+            let width = ui.available_width();
+            let edit = egui::TextEdit::singleline(&mut st.target)
+                .hint_text(hint)
+                .font(egui::FontId::monospace(kit::BODY));
+            let r = parts::named(parts::field(ui, edit, width, t), label);
+            go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        });
+    }
+    if matches!(st.tool, NetTool::Tcp | NetTool::Tls) {
+        parts::form_row(ui, "Port", |ui| {
+            let r = ui.add(egui::DragValue::new(&mut st.port).range(1..=65535));
+            parts::named(r, "Port");
+        });
+    }
+    if st.tool == NetTool::Ping {
+        parts::form_row(ui, "Count", |ui| {
+            let r = ui.add(egui::DragValue::new(&mut st.count).range(1..=100));
+            parts::named(r, "Count");
+        });
+    }
+    if matches!(st.tool, NetTool::Ping | NetTool::Traceroute | NetTool::Mtu) {
+        parts::form_row(ui, "Protocol", |ui| {
+            kit::segmented(
+                ui,
+                &mut st.ipv6,
+                &[(false, None, "IPv4"), (true, None, "IPv6")],
+                t,
+            );
+        });
+    }
+    if st.tool == NetTool::Dns {
+        parts::form_row(ui, "Record", |ui| {
+            let r = egui::ComboBox::from_id_salt("qtype")
+                .width(96.0)
+                .selected_text(QTYPES[st.qtype].0)
+                .show_ui(ui, |ui| {
+                    for (i, (n, _)) in QTYPES.iter().enumerate() {
+                        ui.selectable_value(&mut st.qtype, i, *n);
+                    }
+                });
+            parts::named(r.response, "Record");
+        });
+    }
+    if matches!(st.tool, NetTool::Dns | NetTool::Reverse) {
+        parts::form_row(ui, "DNS server", |ui| {
+            let width = ui.available_width();
+            let edit = egui::TextEdit::singleline(&mut st.server).hint_text("Empty: the system's");
+            parts::named(parts::field(ui, edit, width, t), "DNS server");
+        });
+    }
+    go
+}
+
+/// Copy and export of what the last run printed.
+fn output_actions(ui: &mut egui::Ui, o: &Output, text: &str, t: &Tokens) {
+    if kit::icon_button(ui, icons::FLOPPY, "Export…", false, t).clicked()
+        && let Some(p) = rfd::FileDialog::new()
+            .add_filter("Text", &["txt"])
+            .add_filter("JSON", &["json"])
+            .set_file_name("facterm-network.txt")
+            .save_file()
+    {
+        let json = p.extension().is_some_and(|e| e == "json") && !o.json.is_empty();
+        let _ = std::fs::write(p, if json { &o.json } else { text });
+    }
+    if kit::icon_button(ui, icons::COPY, "Copy", false, t).clicked() {
+        ui.ctx().copy_text(text.to_string());
+    }
+}
+
+fn output(ui: &mut egui::Ui, st: &NetToolsUi, t: &Tokens) {
+    let o = st.out.lock();
+    let joined;
+    let mut text: &str = if o.text.is_empty() {
+        joined = o.lines.join("\n");
+        &joined
+    } else {
+        &o.text
+    };
+    if let Some(e) = &o.error {
+        parts::error(ui, e, t);
+    }
+    if text.is_empty() {
+        if o.error.is_none() && !st.ran.is_empty() {
+            parts::help(
+                ui,
+                if o.done {
+                    "Nothing to show."
+                } else {
+                    "Waiting for an answer…"
+                },
+                t,
+            );
+        }
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            output_actions(ui, &o, text, t);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(parts::meta(&st.ran, t)).truncate());
+            });
+        });
+    });
+    parts::code_frame(ui, t, |ui| {
+        egui::ScrollArea::both()
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                let r = ui.add(
+                    egui::TextEdit::multiline(&mut text)
+                        .font(egui::FontId::monospace(kit::META))
+                        .frame(egui::Frame::NONE)
+                        .desired_width(f32::INFINITY),
+                );
+                parts::named(r, "Result");
+            });
+    });
+}
+
 pub fn show(
     ctx: &egui::Context,
     open: &mut bool,
@@ -215,140 +419,54 @@ pub fn show(
     rt: &tokio::runtime::Handle,
     t: &Tokens,
 ) {
-    egui::Window::new("Network tools")
-        .open(open)
-        .collapsible(false)
-        .default_size([760.0, 520.0])
+    parts::window(ctx, "Network tools", open, [760.0, 520.0])
+        .min_width(560.0)
         .show(ctx, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(150.0);
-                    for (tool, label) in TOOLS {
-                        if ui.selectable_label(st.tool == *tool, *label).clicked() {
+            let [mut list, mut main] = parts::split(ui, 160.0, t);
+            egui::ScrollArea::vertical()
+                .id_salt("net-tools")
+                .auto_shrink([false, false])
+                .show(&mut list, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (tool, label, _) in TOOLS {
+                        let on = st.tool == *tool;
+                        let r = parts::row(ui, label, on, 28.0, t, |ui| {
+                            ui.label(*label);
+                        });
+                        if r.clicked() {
                             st.tool = *tool;
                         }
                     }
                 });
-                ui.separator();
-                ui.vertical(|ui| {
-                    let mut go = false;
-                    ui.horizontal(|ui| {
-                        if st.needs_target() {
-                            let hint = match st.tool {
-                                NetTool::Subnet => "192.0.2.0/24 or 2001:db8::/48",
-                                NetTool::Http => "https://example.com/",
-                                NetTool::Reverse => "192.0.2.10",
-                                _ => "host name or address",
-                            };
-                            let r = ui.add_sized(
-                                [280.0, 26.0],
-                                egui::TextEdit::singleline(&mut st.target)
-                                    .hint_text(hint)
-                                    .font(egui::TextStyle::Monospace),
-                            );
-                            go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        }
-                        if matches!(st.tool, NetTool::Tcp | NetTool::Tls) {
-                            ui.label("Port");
-                            ui.add(egui::DragValue::new(&mut st.port).range(1..=65535));
-                        }
-                        if matches!(st.tool, NetTool::Ping | NetTool::Traceroute | NetTool::Mtu) {
-                            ui.checkbox(&mut st.ipv6, "IPv6");
-                        }
-                        if st.tool == NetTool::Ping {
-                            ui.label("Count");
-                            ui.add(egui::DragValue::new(&mut st.count).range(1..=100));
-                        }
-                    });
-                    if matches!(st.tool, NetTool::Dns | NetTool::Reverse) {
-                        ui.horizontal(|ui| {
-                            if st.tool == NetTool::Dns {
-                                egui::ComboBox::from_id_salt("qtype")
-                                    .width(80.0)
-                                    .selected_text(QTYPES[st.qtype].0)
-                                    .show_ui(ui, |ui| {
-                                        for (i, (n, _)) in QTYPES.iter().enumerate() {
-                                            ui.selectable_value(&mut st.qtype, i, *n);
-                                        }
-                                    });
-                            }
-                            ui.add_sized(
-                                [200.0, 24.0],
-                                egui::TextEdit::singleline(&mut st.server)
-                                    .hint_text("DNS server (empty: system)"),
-                            );
-                        });
+            let ui = &mut main;
+            let (name, about) = st.info();
+            ui.label(egui::RichText::new(name).font(kit::semibold(15.0)));
+            parts::help(ui, about, t);
+            ui.add_space(4.0);
+            let go = options(ui, st, t);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let busy = st.running.as_ref().is_some_and(|h| !h.is_finished());
+                let ok = !st.needs_target() || !st.target.trim().is_empty();
+                if busy {
+                    if kit::secondary_button_icon(ui, icons::STOP, "Stop", t).clicked()
+                        && let Some(h) = st.running.take()
+                    {
+                        h.abort();
+                        st.out.lock().done = true;
                     }
-                    ui.horizontal(|ui| {
-                        let busy = st.running.as_ref().is_some_and(|h| !h.is_finished());
-                        let ok = !st.needs_target() || !st.target.trim().is_empty();
-                        if busy {
-                            ui.spinner();
-                            if kit::secondary_button_icon(ui, icons::STOP, "Stop", t).clicked()
-                                && let Some(h) = st.running.take()
-                            {
-                                h.abort();
-                                st.out.lock().done = true;
-                            }
-                        } else if ui
-                            .add_enabled_ui(ok, |ui| {
-                                kit::primary_button_icon(ui, icons::PLAY, "Run", t)
-                            })
-                            .inner
-                            .clicked()
-                            || (go && ok)
-                        {
-                            st.run(rt, ctx);
-                        }
-                        let o = st.out.lock();
-                        let text = if o.text.is_empty() {
-                            o.lines.join("\n")
-                        } else {
-                            o.text.clone()
-                        };
-                        if !text.is_empty() {
-                            if kit::secondary_button_icon(ui, icons::COPY, "Copy", t).clicked() {
-                                ui.ctx().copy_text(text.clone());
-                            }
-                            if kit::secondary_button_icon(ui, icons::FLOPPY, "Export…", t).clicked()
-                                && let Some(p) = rfd::FileDialog::new()
-                                    .add_filter("Text", &["txt"])
-                                    .add_filter("JSON", &["json"])
-                                    .set_file_name("facterm-network.txt")
-                                    .save_file()
-                            {
-                                let json = p.extension().is_some_and(|e| e == "json");
-                                let body = if json && !o.json.is_empty() {
-                                    o.json.clone()
-                                } else {
-                                    text.clone()
-                                };
-                                let _ = std::fs::write(p, body);
-                            }
-                        }
-                    });
-                    ui.separator();
-                    let o = st.out.lock();
-                    if let Some(e) = &o.error {
-                        ui.colored_label(t.danger, e);
-                    }
-                    egui::ScrollArea::both()
-                        .auto_shrink([false, false])
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            let mut body = if o.text.is_empty() {
-                                o.lines.join("\n")
-                            } else {
-                                o.text.clone()
-                            };
-                            ui.add(
-                                egui::TextEdit::multiline(&mut body)
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(f32::INFINITY)
-                                    .interactive(true),
-                            );
-                        });
-                });
+                    ui.spinner();
+                } else if ui
+                    .add_enabled_ui(ok, |ui| kit::primary_button_icon(ui, icons::PLAY, "Run", t))
+                    .inner
+                    .on_disabled_hover_text("Enter what to test first")
+                    .clicked()
+                    || (go && ok)
+                {
+                    st.run(rt, ctx);
+                }
             });
+            ui.add_space(4.0);
+            output(ui, st, t);
         });
 }

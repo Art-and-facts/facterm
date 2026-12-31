@@ -9,7 +9,9 @@ use crate::shortcuts::{AppCommand, Os, take_commands};
 use crate::theme::{self, Tokens};
 use crate::ui::dialogs::{self, Answer, Modal, Pending};
 use crate::ui::explorer::{self, ExplorerState, TransferRow};
-use crate::ui::panes::{self, PaneEvent, PaneOpts};
+use crate::ui::notify::{self, Level};
+use crate::ui::overview::{self, OverviewState};
+use crate::ui::panes::{self, PaneDrag, PaneEvent, PaneOpts};
 use crate::ui::session_dialog::{self, Form, Outcome};
 use crate::ui::sidebar::{self, SessionDrag, SidebarState, SidebarView};
 use crate::ui::statusbar;
@@ -31,6 +33,40 @@ use std::sync::Arc;
 const WORKSPACES_FILE: &str = "workspaces";
 const SAVE_QUIET: std::time::Duration = std::time::Duration::from_millis(300);
 
+/// How many closed tabs can be reopened.
+const CLOSED_TABS: usize = 10;
+/// Shortest time between two notifications for the same pane's bell.
+const BELL_QUIET: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A closed tab, as "Reopen closed tab" brings it back.
+struct ClosedTab {
+    /// Workspace id and place in it.
+    ws: u64,
+    at: usize,
+    tab: Tab,
+}
+
+/// What was last seen of a pane, to tell what happened behind the user's back.
+#[derive(Default)]
+struct Watched {
+    status: Option<PaneStatus>,
+    /// [`SessionRuntime::output`] when the pane was last on screen.
+    output: u64,
+    bell: bool,
+    last_bell: Option<std::time::Instant>,
+}
+
+impl Watched {
+    /// Whether a bell may call the user now: a program can ring without end.
+    fn may_ring(&mut self) -> bool {
+        let quiet = self.last_bell.is_none_or(|t| t.elapsed() >= BELL_QUIET);
+        if quiet {
+            self.last_bell = Some(std::time::Instant::now());
+        }
+        quiet
+    }
+}
+
 struct FindState {
     pane: PaneId,
     query: String,
@@ -41,7 +77,7 @@ struct FindState {
 
 pub struct FactermApp {
     _rt: tokio::runtime::Runtime,
-    sessions: SessionRuntime,
+    pub(crate) sessions: SessionRuntime,
     pub(crate) library: LibraryState,
     known_hosts: Arc<KnownHostsFile>,
     sims: crate::connect::SimStore,
@@ -58,36 +94,46 @@ pub struct FactermApp {
     /// False when the layout file exists but could not be read: never save over it.
     layout_writable: bool,
     settings_writable: bool,
-    /// A one-line notice shown above the panes (e.g. a layout file that could not be read).
-    notice: Option<String>,
+    pub(crate) notes: notify::Center,
+    /// The overview of all tabs, while it shows.
+    pub(crate) overview: Option<OverviewState>,
+    closed: Vec<ClosedTab>,
+    watched: HashMap<PaneId, Watched>,
+    /// Panes on screen last frame.
+    visible: Vec<PaneId>,
+    /// Transfers finished out of sight: done, failed, last name. Reported
+    /// once the pane has none left.
+    finished: HashMap<PaneId, (usize, usize, String)>,
     os: Os,
     tokens: Tokens,
     smoke: crate::smoke::Smoke,
     /// Last known terminal size of each pane, used to start new sessions at the right size.
-    sizes: HashMap<PaneId, TermSize>,
+    pub(crate) sizes: HashMap<PaneId, TermSize>,
     grab_focus: Option<PaneId>,
     terminal_focused: bool,
     find: Option<FindState>,
     clipboard: Option<arboard::Clipboard>,
-    sidebar_ui: SidebarState,
+    pub(crate) sidebar_ui: SidebarState,
     /// The open session dialog, if any.
-    dialog: Option<Form>,
+    pub(crate) dialog: Option<Form>,
     /// The open confirm / prompt dialog, if any.
-    modal: Option<Modal>,
-    settings_open: bool,
+    pub(crate) modal: Option<Modal>,
+    pub(crate) settings_open: bool,
+    /// The window is wide enough for the sidebar beside what is open.
+    sidebar_fits: bool,
     serial_pick: Option<SerialPick>,
     tftp_open: bool,
     /// The Hosts home screen shows instead of the active workspace's tabs.
-    home: bool,
+    pub(crate) home: bool,
     home_ui: crate::ui::home::HomeState,
-    settings_section: crate::ui::settings::Section,
+    pub(crate) settings_section: crate::ui::settings::Section,
     tftp: Option<facterm_tftp::ServerHandle>,
     tftp_rx: Option<tokio::sync::broadcast::Receiver<facterm_tftp::TftpEvent>>,
     tftp_log: Vec<facterm_tftp::TftpEvent>,
     tftp_error: Option<String>,
     /// Compiled highlight rules and the settings they came from.
     highlighter: Option<(facterm_core::highlight::Highlighter, String)>,
-    palette: Option<crate::ui::palette::Palette>,
+    pub(crate) palette: Option<crate::ui::palette::Palette>,
     egui_ctx: egui::Context,
     /// File explorer state per pane (survives reconnects).
     explorers: HashMap<PaneId, ExplorerState>,
@@ -114,7 +160,7 @@ pub struct FactermApp {
     unlock_input: String,
     unlock_error: Option<String>,
     last_activity: std::time::Instant,
-    security_ui: (String, String, Option<String>),
+    security_ui: crate::ui::security::State,
     backup: Option<BackupDialog>,
     /// The authentication question shown now, with the typed answer.
     question: Option<(crate::headless::Question, String)>,
@@ -235,6 +281,63 @@ pub fn drop_zone(rect: egui::Rect, pos: egui::Pos2) -> DropZone {
         DropZone::Bottom
     } else {
         DropZone::Center
+    }
+}
+
+impl DropZone {
+    pub fn label(self) -> &'static str {
+        match self {
+            DropZone::Left => "Left",
+            DropZone::Right => "Right",
+            DropZone::Top => "Top",
+            DropZone::Bottom => "Bottom",
+            DropZone::Center => "Middle",
+        }
+    }
+}
+
+/// A one-line message as a title and the rest: "Could not save x: disk full"
+/// reads as "Could not save x" over "disk full".
+fn split_note(msg: &str) -> (String, String) {
+    const LONGEST_TITLE: usize = 80;
+    let cut = [": ", ". ", "\n"]
+        .iter()
+        .filter_map(|sep| msg.find(sep).map(|i| (i, sep.len())))
+        .filter(|(i, _)| msg[..*i].chars().count() <= LONGEST_TITLE)
+        .min();
+    let (title, body) = match cut {
+        Some((i, sep)) => (&msg[..i], msg[i + sep..].trim()),
+        None => (msg.trim_end_matches('.'), ""),
+    };
+    (title.trim().to_string(), body.to_string())
+}
+
+/// Width kept for the terminals beside the side panels.
+const MIN_TERMINALS: f32 = 400.0;
+
+/// The widths a side panel may take of `free`, given its narrowest and widest.
+fn room_for(free: f32, (min, _, max): (f32, f32, f32)) -> std::ops::RangeInclusive<f32> {
+    min..=max.min(free - MIN_TERMINALS).max(min)
+}
+
+/// Whether to show a paste before sending it. `unprotected`: at least one
+/// program it goes to would run each line as it arrives. Control characters
+/// other than tabs and line ends can act as keys, and invisible ones can
+/// disguise a command, so they always ask.
+fn paste_needs_asking(text: &str, unprotected: bool) -> bool {
+    let several = text.trim_end_matches(['\r', '\n']).contains(['\r', '\n']);
+    let hidden = text
+        .chars()
+        .any(|c| facterm_mcp::gate::is_hidden(c) && !matches!(c, '\t' | '\r' | '\n'));
+    hidden || (several && unprotected)
+}
+
+/// Bounces the dock icon or flashes the taskbar when the user is elsewhere.
+fn ask_attention(ctx: &egui::Context, here: bool) {
+    if !here {
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+            egui::UserAttentionType::Informational,
+        ));
     }
 }
 
@@ -382,14 +485,22 @@ fn local_user() -> String {
 
 impl FactermApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> FactermApp {
-        crate::fonts::install_fonts(&cc.egui_ctx);
         #[cfg(target_os = "macos")]
         crate::about_panel::install();
-        let store = Store::new(
-            std::env::var_os("FACTERM_DATA_DIR")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(Store::default_dir),
-        );
+        let throwaway = std::env::var_os("FACTERM_DATA_DIR").is_some();
+        FactermApp::open(cc, crate::data_dir(), throwaway)
+    }
+
+    /// The app on the data folder `dir`. A `throwaway` folder (tests, smoke
+    /// runs) keeps its secrets in an encrypted file there instead of the
+    /// system keychain.
+    pub fn open(
+        cc: &eframe::CreationContext<'_>,
+        dir: std::path::PathBuf,
+        throwaway: bool,
+    ) -> FactermApp {
+        crate::fonts::install_fonts(&cc.egui_ctx);
+        let store = Store::new(dir);
         let mut notices = Vec::new();
         let settings_out = store.load::<Settings>(Settings::FILE);
         let settings_writable = !matches!(settings_out, LoadOutcome::Failed { .. });
@@ -427,16 +538,10 @@ impl FactermApp {
         state.repair();
         notices.extend(notice);
 
-        // Secrets: the OS keychain, except for throwaway data folders (tests,
-        // smoke runs), which use an encrypted file there.
-        let (secrets, secret_notice) = if std::env::var_os("FACTERM_DATA_DIR").is_some() {
-            facterm_core::secrets::open_store(store.dir(), false)
-        } else {
-            facterm_core::secrets::open_store(
-                store.dir(),
-                facterm_core::secrets::keychain_available(),
-            )
-        };
+        let (secrets, secret_notice) = facterm_core::secrets::open_store(
+            store.dir(),
+            !throwaway && facterm_core::secrets::keychain_available(),
+        );
         notices.extend(secret_notice);
         let (mut library, lib_notice) =
             LibraryState::load(Store::new(store.dir().to_path_buf()), secrets);
@@ -469,9 +574,14 @@ impl FactermApp {
             }
             known_hosts.save();
         }
-        let notice = (!notices.is_empty()).then(|| notices.join(" "));
+        let mut notes = notify::Center::default();
+        for n in notices {
+            let (title, body) = split_note(&n);
+            notes.push(Level::Warning, title, body, None);
+        }
         let layout_json = serde_json::to_string(&state).unwrap_or_default();
         theme::set_tint(settings.tint);
+        theme::set_accent(settings.accent);
         let tokens = theme::tokens(theme::resolve(settings.theme, theme::os_dark(&cc.egui_ctx)));
         theme::apply(&cc.egui_ctx, &tokens);
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -541,7 +651,12 @@ impl FactermApp {
             layout_save: Debounce::new(layout_json, SAVE_QUIET),
             layout_writable,
             settings_writable,
-            notice,
+            notes,
+            overview: None,
+            closed: Vec::new(),
+            watched: HashMap::new(),
+            visible: Vec::new(),
+            finished: HashMap::new(),
             os: Os::current(),
             tokens,
             smoke: crate::smoke::Smoke::from_env(),
@@ -554,6 +669,7 @@ impl FactermApp {
             dialog: None,
             modal: None,
             settings_open: false,
+            sidebar_fits: true,
             serial_pick: None,
             tftp_open: false,
             home: false,
@@ -647,6 +763,12 @@ impl FactermApp {
                     app.dialog = Some(f);
                 }
                 View::Tftp => app.tftp_open = true,
+                View::Tool(tool) => app.open_tool(tool),
+                View::Overview => {
+                    let (ws, tab) = (app.state.active, app.ws().active_tab);
+                    app.overview = Some(OverviewState::open_at(ws, tab));
+                }
+                View::Inbox => app.notes.open = true,
                 View::Palette => {
                     app.palette = Some(crate::ui::palette::Palette::new(app.palette_items()));
                 }
@@ -767,10 +889,12 @@ impl FactermApp {
         let id = self.state.alloc_id();
         self.start(pane, &profile);
         let explorer = matches!(profile.kind, facterm_core::profile::SessionKind::Ssh(_));
+        self.overview = None;
         let ws = self.ws_mut();
         ws.tabs.push(Tab {
             id,
             title: None,
+            color: None,
             root: PaneNode::Leaf { pane, profile },
             focused: pane,
             zoomed: None,
@@ -809,18 +933,161 @@ impl FactermApp {
         }
     }
 
-    fn close_pane(&mut self, pane: PaneId) {
+    /// Ends a pane's session and forgets what was kept about it.
+    fn drop_pane(&mut self, pane: PaneId) {
         self.sessions.close(pane);
         self.sizes.remove(&pane);
         self.explorers.remove(&pane);
+        self.watched.remove(&pane);
+        self.finished.remove(&pane);
+        self.notes.forget(pane);
         if self.find.as_ref().is_some_and(|f| f.pane == pane) {
             self.find = None;
         }
+    }
+
+    /// Remembers a tab about to close, for "Reopen closed tab".
+    fn remember_closed(&mut self, ws: u64, at: usize, tab: Tab) {
+        self.closed.push(ClosedTab { ws, at, tab });
+        if self.closed.len() > CLOSED_TABS {
+            self.closed.remove(0);
+        }
+    }
+
+    /// Brings the last closed tab back with its splits, name and colour, and
+    /// connects its sessions again.
+    fn reopen_tab(&mut self) {
+        let Some(ClosedTab { ws, at, mut tab }) = self.closed.pop() else {
+            self.info("No closed tab to reopen.".into());
+            return;
+        };
+        // Its workspace may be gone: then it comes back in this one.
+        if let Some(i) = self.state.workspaces.iter().position(|w| w.id == ws) {
+            self.state.switch(i);
+        }
+        tab.id = self.state.alloc_id();
+        let (focused, zoomed) = (tab.focused, tab.zoomed);
+        let state = &mut self.state;
+        tab.root.for_each_pane_mut(&mut |p| {
+            let new = PaneId(state.alloc_id());
+            // A device kept out of MultiExec stays out of it.
+            let excluded = &mut state.workspaces[state.active].multiexec.excluded;
+            if excluded.remove(p) {
+                excluded.insert(new);
+            }
+            if *p == focused {
+                tab.focused = new;
+            }
+            if Some(*p) == zoomed {
+                tab.zoomed = Some(new);
+            }
+            *p = new;
+        });
+        let panes: Vec<(PaneId, SessionProfile)> = tab
+            .root
+            .leaves()
+            .into_iter()
+            .filter_map(|p| Some((p, tab.root.profile(p)?.clone())))
+            .collect();
+        let ws = self.ws_mut();
+        let at = at.min(ws.tabs.len());
+        ws.tabs.insert(at, tab);
+        self.overview = None;
+        self.select_tab(at);
+        for (p, profile) in panes {
+            self.start(p, &profile);
+        }
+    }
+
+    /// Takes a pane out of its split into a tab of its own; its session goes on.
+    fn pane_to_tab(&mut self, pane: PaneId) {
+        let id = self.state.alloc_id();
         let ws = self.ws_mut();
         let Some(ti) = ws.tabs.iter().position(|t| t.root.contains(pane)) else {
             return;
         };
         let tab = &mut ws.tabs[ti];
+        let (Some(profile), Some(rest)) = (
+            tab.root.profile(pane).cloned(),
+            tab.root.clone().remove(pane),
+        ) else {
+            return;
+        };
+        tab.root = rest;
+        if tab.focused == pane {
+            tab.focused = tab.root.leaves()[0];
+        }
+        if tab.zoomed == Some(pane) {
+            tab.zoomed = None;
+        }
+        let explorer = tab.explorer;
+        ws.tabs.insert(
+            ti + 1,
+            Tab {
+                id,
+                title: None,
+                color: None,
+                root: PaneNode::Leaf { pane, profile },
+                focused: pane,
+                zoomed: None,
+                explorer,
+            },
+        );
+        self.select_tab(ti + 1);
+    }
+
+    /// Shows `pane`, wherever it is.
+    fn go_to(&mut self, pane: PaneId) {
+        let found = self
+            .state
+            .workspaces
+            .iter()
+            .enumerate()
+            .find_map(|(w, ws)| {
+                let t = ws.tabs.iter().position(|t| t.root.contains(pane))?;
+                Some((w, t))
+            });
+        if let Some((w, t)) = found {
+            self.show_tab(w, t, Some(pane));
+        }
+    }
+
+    fn show_tab(&mut self, ws: usize, tab: usize, pane: Option<PaneId>) {
+        self.overview = None;
+        self.state.switch(ws);
+        if let Some(p) = pane
+            && let Some(t) = self.ws_mut().tabs.get_mut(tab)
+            && t.root.contains(p)
+        {
+            t.focused = p;
+            if t.zoomed.is_some_and(|z| z != p) {
+                t.zoomed = None;
+            }
+        }
+        self.select_tab(tab);
+    }
+
+    /// The name a pane goes by: its session's.
+    fn pane_name(&self, pane: PaneId) -> String {
+        self.state
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .find_map(|t| t.root.profile(pane))
+            .map_or_else(|| "Terminal".into(), |p| p.name.clone())
+    }
+
+    fn close_pane(&mut self, pane: PaneId) {
+        let ws = self.ws_mut();
+        let Some(ti) = ws.tabs.iter().position(|t| t.root.contains(pane)) else {
+            return;
+        };
+        if ws.tabs[ti].root.leaves().len() == 1 {
+            self.remove_tab(ti);
+            return;
+        }
+        self.drop_pane(pane);
+        let tab = &mut self.ws_mut().tabs[ti];
         let root = std::mem::replace(
             &mut tab.root,
             PaneNode::Leaf {
@@ -828,19 +1095,16 @@ impl FactermApp {
                 profile: SessionProfile::local_default(),
             },
         );
-        match root.remove(pane) {
-            Some(rest) => {
-                tab.root = rest;
-                if tab.zoomed == Some(pane) {
-                    tab.zoomed = None;
-                }
-                if tab.focused == pane {
-                    tab.focused = tab.root.leaves()[0];
-                }
-                let f = tab.focused;
-                self.grab_focus = Some(f);
+        if let Some(rest) = root.remove(pane) {
+            tab.root = rest;
+            if tab.zoomed == Some(pane) {
+                tab.zoomed = None;
             }
-            None => self.remove_tab(ti),
+            if tab.focused == pane {
+                tab.focused = tab.root.leaves()[0];
+            }
+            let f = tab.focused;
+            self.grab_focus = Some(f);
         }
     }
 
@@ -850,16 +1114,16 @@ impl FactermApp {
             return;
         }
         let tab = ws.tabs.remove(ti);
+        let ws_id = ws.id;
         if ws.active_tab >= ws.tabs.len() {
             ws.active_tab = ws.tabs.len().saturating_sub(1);
         } else if ws.active_tab > ti {
             ws.active_tab -= 1;
         }
         for p in tab.root.leaves() {
-            self.sessions.close(p);
-            self.sizes.remove(&p);
-            self.explorers.remove(&p);
+            self.drop_pane(p);
         }
+        self.remember_closed(ws_id, ti, tab);
         if self.find.as_ref().is_some_and(|f| {
             !self
                 .state
@@ -918,19 +1182,44 @@ impl FactermApp {
             .filter(|s| !s.is_empty())
     }
 
+    /// Live panes a paste in `pane` goes to (all of MultiExec's when it is on).
+    fn paste_targets(&self, pane: PaneId) -> Vec<PaneId> {
+        let sessions = &self.sessions;
+        let live = |p: PaneId| matches!(sessions.status(p), PaneStatus::Connected);
+        input_targets(self.ws(), facterm_core::input::Source::Paste, pane, &live)
+    }
+
     fn paste(&mut self, pane: PaneId) {
         let Some(text) = self.read_clipboard() else {
             return;
         };
-        let sessions = &self.sessions;
-        let live = |p: PaneId| matches!(sessions.status(p), PaneStatus::Connected);
-        let targets = input_targets(self.ws(), facterm_core::input::Source::Paste, pane, &live);
-        for p in targets {
+        let targets = self.paste_targets(pane);
+        let unprotected = targets.iter().any(|p| {
+            self.sessions
+                .model(*p)
+                .is_some_and(|m| !m.lock().mode().bracketed_paste)
+        });
+        if self.settings.paste_guard && paste_needs_asking(&text, unprotected) {
+            let target = match targets.as_slice() {
+                [one] => self.pane_name(*one),
+                many => format!("{} sessions", many.len()),
+            };
+            self.modal = Some(dialogs::paste_modal(targets, &target, text));
+            return;
+        }
+        self.paste_text(&targets, &text);
+    }
+
+    fn paste_text(&mut self, targets: &[PaneId], text: &str) {
+        for &p in targets {
+            if self.sessions.status(p) != PaneStatus::Connected {
+                continue;
+            }
             // Each pane gets the paste encoded for its own mode (bracketed or not).
             if let Some(model) = self.sessions.model(p) {
                 let mode = model.lock().mode();
                 self.sessions
-                    .input(p, facterm_term::keys::encode_paste(&text, mode));
+                    .input(p, facterm_term::keys::encode_paste(text, mode));
             }
         }
     }
@@ -1023,10 +1312,26 @@ impl FactermApp {
         }
     }
 
-    fn run(&mut self, ctx: &egui::Context, cmd: AppCommand) {
+    pub(crate) fn run(&mut self, ctx: &egui::Context, cmd: AppCommand) {
         use AppCommand::*;
         if self.home && crate::ui::home::targets_terminal(cmd) && !self.ws().tabs.is_empty() {
             self.home = false;
+        }
+        if self.overview.is_some()
+            && (crate::ui::home::targets_terminal(cmd)
+                || matches!(
+                    cmd,
+                    ShowHome
+                        | QuickConnect
+                        | GotoWorkspace(_)
+                        | GotoTab(_)
+                        | NextTab
+                        | PrevTab
+                        | PrevPrompt
+                        | NextPrompt
+                ))
+        {
+            self.overview = None;
         }
         let focused = self.focused_pane();
         match cmd {
@@ -1119,6 +1424,12 @@ impl FactermApp {
                     self.connect(p);
                 }
             }
+            ToggleSidebar if self.settings.sidebar && !self.sidebar_fits => {
+                self.info(
+                    "No room for the sidebar. Widen the window, or close the files or the assistant."
+                        .into(),
+                );
+            }
             ToggleSidebar => {
                 self.settings.sidebar = !self.settings.sidebar;
                 if self.settings.sidebar {
@@ -1182,12 +1493,49 @@ impl FactermApp {
                 }
             }
             OpenSettings => self.settings_open = true,
+            ToggleOverview => {
+                self.overview = match self.overview {
+                    Some(_) => {
+                        self.grab_focus = self.focused_pane();
+                        None
+                    }
+                    None => Some(OverviewState::open_at(
+                        self.state.active,
+                        self.ws().active_tab,
+                    )),
+                };
+            }
+            ToggleInbox => self.notes.open = !self.notes.open,
+            ReopenTab => self.reopen_tab(),
+            RenameTab => {
+                if !self.ws().tabs.is_empty() {
+                    self.ask_rename_tab(self.ws().active_tab);
+                }
+            }
+            PrevPrompt | NextPrompt => {
+                if let Some(m) = focused.and_then(|p| self.sessions.model(p)) {
+                    m.lock().jump_prompt(cmd == PrevPrompt);
+                }
+            }
+        }
+    }
+
+    fn ask_rename_tab(&mut self, i: usize) {
+        if let Some(tab) = self.ws().tabs.get(i) {
+            let now = tab.title.clone().unwrap_or_default();
+            self.modal = Some(Modal::prompt(
+                "Rename tab",
+                "Name (empty: follow the session)",
+                &now,
+                Pending::RenameTab(tab.id),
+            ));
         }
     }
 
     /// Open a saved session in a new tab.
     fn open_profile(&mut self, id: &str) {
         if let Some(p) = self.library.lib.get(id).cloned() {
+            self.settings.remember(id);
             self.new_tab(p);
         }
     }
@@ -1197,6 +1545,7 @@ impl FactermApp {
         let Some(profile) = self.library.lib.get(id).cloned() else {
             return;
         };
+        self.settings.remember(id);
         if self.open_remote(&profile) {
             return;
         }
@@ -1236,11 +1585,16 @@ impl FactermApp {
         self.new_tab(profile);
     }
 
+    /// Tells the user about something that went wrong or needs a look.
     fn note(&mut self, msg: String) {
-        self.notice = Some(match self.notice.take() {
-            Some(old) if !old.contains(&msg) => format!("{old} {msg}"),
-            _ => msg,
-        });
+        let (title, body) = split_note(&msg);
+        self.notes.push(Level::Warning, title, body, None);
+    }
+
+    /// Tells the user about something that went as asked.
+    fn info(&mut self, msg: String) {
+        let (title, body) = split_note(&msg);
+        self.notes.push(Level::Info, title, body, None);
     }
 
     fn handle_sidebar(&mut self, actions: Vec<sidebar::Action>) {
@@ -1347,7 +1701,7 @@ impl FactermApp {
         }
     }
 
-    fn handle_answer(&mut self, then: Pending, value: Option<String>) {
+    pub(crate) fn handle_answer(&mut self, then: Pending, value: Option<String>) {
         let join = |parent: &str, name: &str| {
             if parent.is_empty() {
                 name.to_string()
@@ -1404,6 +1758,22 @@ impl FactermApp {
                 for j in std::mem::take(&mut self.pending_jobs) {
                     self.start_job(j);
                 }
+                Ok(())
+            }
+            (Pending::RenameTab(id), Some(name)) => {
+                let mut tabs = self.state.workspaces.iter_mut().flat_map(|w| &mut w.tabs);
+                if let Some(tab) = tabs.find(|t| t.id == id) {
+                    tab.title = (!name.is_empty()).then_some(name);
+                }
+                self.grab_focus = self.focused_pane();
+                Ok(())
+            }
+            (Pending::Paste(targets, text), never) => {
+                if never.is_some() {
+                    self.settings.paste_guard = false;
+                }
+                self.paste_text(&targets, &text);
+                self.grab_focus = self.focused_pane();
                 Ok(())
             }
             _ => Ok(()),
@@ -1524,6 +1894,7 @@ impl FactermApp {
         ws.tabs.push(Tab {
             id,
             title: None,
+            color: None,
             root: PaneNode::Leaf { pane, profile },
             focused: pane,
             zoomed: None,
@@ -1683,6 +2054,11 @@ impl FactermApp {
         let t = self.tokens;
         let mut actions = Vec::new();
         if self.ai.open {
+            let others = if self.explorer_shown() {
+                crate::settings::EXPLORER_W.0
+            } else {
+                0.0
+            };
             let cfg = self.ai_config();
             let label = cfg
                 .as_ref()
@@ -1696,14 +2072,17 @@ impl FactermApp {
                 .unwrap_or_default();
             egui::Panel::right("ai-panel")
                 .resizable(true)
-                .default_size(ai_panel::WIDTH)
-                .size_range(300.0..=640.0)
-                .frame(
-                    egui::Frame::new()
-                        .fill(t.surface)
-                        .inner_margin(egui::Margin::same(8)),
-                )
+                .default_size(ai_panel::WIDTH.1)
+                .size_range(room_for(ui.available_width() - others, ai_panel::WIDTH))
+                .show_separator_line(false)
+                .frame(egui::Frame::new().inner_margin(egui::Margin {
+                    left: 4,
+                    right: 12,
+                    top: 0,
+                    bottom: 4,
+                }))
                 .show(ui, |ui| {
+                    ui.reset_style();
                     actions = ai_panel::show(ui, &mut self.ai, cfg.is_some(), &label, &t);
                 });
         }
@@ -1728,7 +2107,7 @@ impl FactermApp {
                             Some(b) => self.ai_input(p, b),
                             None => {
                                 ctx.copy_text(text.trim_end().to_string());
-                                self.note(
+                                self.info(
                                     "This session cannot take several lines without running them, so they were copied instead. Paste them line by line, or use Run.".into(),
                                 );
                             }
@@ -1831,12 +2210,18 @@ impl FactermApp {
         }
     }
 
-    fn close_tabs_cmd(&mut self, what: TabClose) {
+    pub(crate) fn close_tabs_cmd(&mut self, what: TabClose) {
+        let before = self.ws().tabs.clone();
         let gone = close_tabs(self.ws_mut(), what);
-        for p in gone {
-            self.sessions.close(p);
-            self.sizes.remove(&p);
-            self.explorers.remove(&p);
+        for p in &gone {
+            self.drop_pane(*p);
+        }
+        let ws = self.ws().id;
+        // The leftmost last, so reopening puts each one back in its place.
+        for (i, tab) in before.into_iter().enumerate().rev() {
+            if gone.contains(&tab.focused) {
+                self.remember_closed(ws, i, tab);
+            }
         }
         self.find = None;
         self.grab_focus = self.focused_pane();
@@ -1885,13 +2270,26 @@ impl FactermApp {
     fn close_workspace(&mut self, i: usize) {
         if let Some(w) = self.state.remove(i) {
             for p in workspace_panes(&w) {
-                self.sessions.close(p);
-                self.sizes.remove(&p);
-                self.explorers.remove(&p);
+                self.drop_pane(p);
             }
         }
         self.find = None;
         self.grab_focus = self.focused_pane();
+    }
+
+    /// What a tab is called: the name the user gave it, the title its
+    /// program set, or its session's name.
+    fn tab_title(&self, tab: &Tab) -> String {
+        tab.title
+            .clone()
+            .or_else(|| {
+                self.sessions
+                    .model(tab.focused)
+                    .and_then(|m| m.lock().title())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| tab.root.profile(tab.focused).map(|p| p.name.clone()))
+            .unwrap_or_else(|| "Terminal".into())
     }
 
     fn palette_items(&self) -> Vec<crate::ui::palette::Item> {
@@ -1899,17 +2297,15 @@ impl FactermApp {
         let mut items = Vec::new();
         for (wi, w) in self.state.workspaces.iter().enumerate() {
             for (ti, tab) in w.tabs.iter().enumerate() {
-                let name = tab
-                    .root
-                    .profile(tab.focused)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| "Terminal".into());
+                let profile = tab.root.profile(tab.focused);
+                let label = self.tab_title(tab);
                 let n = tab.root.leaves().len();
-                let mut detail = format!(
-                    "{} · {}",
-                    ti + 1,
-                    statusbar::status_word(&self.sessions.status(tab.focused))
-                );
+                let mut detail = match profile {
+                    // The program changed the title: say which session it is.
+                    Some(p) if p.name != label => format!("{} · ", p.name),
+                    _ => String::new(),
+                };
+                detail.push_str(statusbar::status_word(&self.sessions.status(tab.focused)));
                 if n > 1 {
                     detail.push_str(&format!(" · {n} panes"));
                 }
@@ -1917,11 +2313,17 @@ impl FactermApp {
                     detail.push_str(&format!(" · {}", w.name));
                 }
                 items.push(Item {
-                    label: name,
+                    label,
                     detail,
-                    hint: "tab".into(),
+                    hint: if wi == self.state.active && ti < 9 {
+                        crate::shortcuts::label(AppCommand::GotoTab(ti), self.os)
+                            .replace("1…9", &(ti + 1).to_string())
+                    } else {
+                        String::new()
+                    },
                     target: Target::Tab { ws: wi, tab: ti },
-                    icon: None,
+                    icon: profile.map(|p| crate::ui::icons::for_kind(&p.kind)),
+                    recent: None,
                 });
             }
         }
@@ -1935,9 +2337,10 @@ impl FactermApp {
             items.push(Item {
                 label: p.name.clone(),
                 detail,
-                hint: "Enter: tab · Shift: split".into(),
+                hint: String::new(),
                 target: Target::Session(p.id.clone()),
                 icon: Some(crate::ui::icons::for_kind(&p.kind)),
+                recent: self.settings.recents.iter().position(|r| *r == p.id),
             });
         }
         items.push(Item {
@@ -1946,15 +2349,20 @@ impl FactermApp {
             hint: crate::shortcuts::label(AppCommand::NewLocalTab, self.os),
             target: Target::Local,
             icon: None,
+            recent: None,
         });
         if self.state.workspaces.len() > 1 {
             for (i, w) in self.state.workspaces.iter().enumerate() {
                 items.push(Item {
-                    label: format!("Workspace: {}", w.name),
-                    detail: format!("{} tabs", w.tabs.len()),
+                    label: w.name.clone(),
+                    detail: match w.tabs.len() {
+                        1 => "1 tab".into(),
+                        n => format!("{n} tabs"),
+                    },
                     hint: String::new(),
                     target: Target::Workspace(i),
                     icon: None,
+                    recent: None,
                 });
             }
         }
@@ -1965,6 +2373,7 @@ impl FactermApp {
                 hint: crate::shortcuts::label(*cmd, self.os),
                 target: Target::Command(*cmd),
                 icon: None,
+                recent: None,
             });
         }
         items
@@ -1980,19 +2389,14 @@ impl FactermApp {
                 Some(Outcome::Run(target, alt)) => {
                     self.palette = None;
                     match target {
-                        Target::Tab { ws, tab } => {
-                            self.state.switch(ws);
-                            self.select_tab(tab);
-                        }
+                        Target::Tab { ws, tab } => self.show_tab(ws, tab, None),
+                        Target::Quick(q) => self.quick_connect(q),
                         Target::Session(id) if alt => {
                             self.open_split(None, &id, SplitDir::Row, false)
                         }
                         Target::Session(id) => self.open_profile(&id),
                         Target::Local => self.new_local_tab(),
-                        Target::Workspace(i) => {
-                            self.state.switch(i);
-                            self.grab_focus = self.focused_pane();
-                        }
+                        Target::Workspace(i) => self.run(ctx, AppCommand::GotoWorkspace(i)),
                         Target::Command(c) => self.run(ctx, c),
                     }
                 }
@@ -2001,60 +2405,59 @@ impl FactermApp {
         }
         if let Some(pick) = &mut self.serial_pick {
             let mut outcome: Option<bool> = None;
-            let resp = egui::Modal::new(egui::Id::unique("serial-pick"))
-                .backdrop_color(egui::Color32::from_black_alpha(128))
-                .show(ctx, |ui| {
-                    ui.set_width(380.0);
-                    ui.heading(format!("Connect “{}”", pick.profile.name));
-                    ui.label("Which serial port?");
-                    ui.add_space(4.0);
-                    if pick.ports.is_empty() {
-                        ui.colored_label(
-                            t.warning,
-                            "No serial ports found. Plug the adapter in and press Refresh.",
-                        );
-                    }
-                    for p in &pick.ports {
-                        let label = if p.description.is_empty() {
-                            p.name.clone()
-                        } else {
-                            format!("{}   {}", p.name, p.description)
-                        };
-                        ui.radio_value(&mut pick.choice, Some(p.name.clone()), label);
-                    }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if crate::ui::kit::icon_button(
-                            ui,
-                            crate::ui::icons::REFRESH,
-                            "Refresh",
-                            false,
-                            &t,
-                        )
-                        .clicked()
+            let resp = dialogs::sheet("serial-pick", 20, &t).show(ctx, |ui| {
+                ui.set_width(380.0);
+                crate::ui::kit::title(ui, &format!("Connect “{}”", pick.profile.name));
+                ui.label(egui::RichText::new("Which serial port?").color(t.text_dim));
+                ui.add_space(8.0);
+                if pick.ports.is_empty() {
+                    crate::ui::tool_parts::notice(
+                        ui,
+                        crate::ui::icons::WARNING,
+                        t.warning,
+                        "No serial port found. Plug the adapter in and press Refresh.",
+                    );
+                }
+                for p in &pick.ports {
+                    let label = if p.description.is_empty() {
+                        p.name.clone()
+                    } else {
+                        format!("{}   {}", p.name, p.description)
+                    };
+                    ui.radio_value(&mut pick.choice, Some(p.name.clone()), label);
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if crate::ui::kit::icon_button(
+                        ui,
+                        crate::ui::icons::REFRESH,
+                        "Refresh",
+                        false,
+                        &t,
+                    )
+                    .clicked()
+                    {
+                        pick.ports = facterm_transports::serial::list_ports();
+                        if pick
+                            .choice
+                            .as_ref()
+                            .is_none_or(|c| !pick.ports.iter().any(|p| &p.name == c))
                         {
-                            pick.ports = facterm_transports::serial::list_ports();
-                            if pick
-                                .choice
-                                .as_ref()
-                                .is_none_or(|c| !pick.ports.iter().any(|p| &p.name == c))
-                            {
-                                pick.choice = pick.ports.first().map(|p| p.name.clone());
-                            }
+                            pick.choice = pick.ports.first().map(|p| p.name.clone());
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add_enabled(pick.choice.is_some(), egui::Button::new("Connect"))
-                                .clicked()
-                            {
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_enabled_ui(pick.choice.is_some(), |ui| {
+                            if crate::ui::kit::primary_button(ui, "Connect", &t).clicked() {
                                 outcome = Some(true);
                             }
-                            if crate::ui::kit::secondary_button(ui, "Cancel", &t).clicked() {
-                                outcome = Some(false);
-                            }
                         });
+                        if crate::ui::kit::secondary_button(ui, "Cancel", &t).clicked() {
+                            outcome = Some(false);
+                        }
                     });
                 });
+            });
             if outcome.is_none() && resp.should_close() {
                 outcome = Some(false);
             }
@@ -2137,6 +2540,64 @@ impl FactermApp {
         }
     }
 
+    /// Where a drop would land, named.
+    fn drop_preview(&self, ctx: &egui::Context, rect: egui::Rect, label: &str) {
+        let t = self.tokens;
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("drop-preview"),
+        ));
+        painter.rect_filled(rect, 8.0, t.accent.gamma_multiply(0.22));
+        crate::ui::kit::hairline(&painter, rect, 8.0, t.accent);
+        let galley = painter.layout_no_wrap(
+            label.to_string(),
+            crate::ui::kit::medium(crate::ui::kit::META),
+            t.on_accent,
+        );
+        let plate = egui::Rect::from_center_size(rect.center(), galley.size() + vec2(18.0, 8.0));
+        painter.rect_filled(plate, plate.height() / 2.0, t.accent);
+        painter.galley(plate.min + vec2(9.0, 4.0), galley, t.on_accent);
+    }
+
+    /// A pane dragged by its header over another one: preview, then move it
+    /// there (or trade places, in the middle) on release.
+    fn pane_drop(&mut self, ctx: &egui::Context, cards: &[(PaneId, egui::Rect)]) {
+        let Some(d) = egui::DragAndDrop::payload::<PaneDrag>(ctx) else {
+            return;
+        };
+        let Some(pos) = ctx.pointer_latest_pos() else {
+            return;
+        };
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        let hit = cards.iter().find(|(p, r)| *p != d.0 && r.contains(pos));
+        let Some((target, rect)) = hit.copied() else {
+            return;
+        };
+        let zone = drop_zone(rect, pos);
+        let label = match zone {
+            DropZone::Center => "Swap",
+            z => z.label(),
+        };
+        self.drop_preview(ctx, zone_preview(rect, zone), label);
+        if ctx.input(|i| i.pointer.any_released()) {
+            egui::DragAndDrop::clear_payload(ctx);
+            let Some(tab) = self.active_tab_mut() else {
+                return;
+            };
+            let moved = match zone {
+                DropZone::Center => tab.root.swap(d.0, target),
+                DropZone::Left => tab.root.move_beside(d.0, target, SplitDir::Row, true),
+                DropZone::Right => tab.root.move_beside(d.0, target, SplitDir::Row, false),
+                DropZone::Top => tab.root.move_beside(d.0, target, SplitDir::Col, true),
+                DropZone::Bottom => tab.root.move_beside(d.0, target, SplitDir::Col, false),
+            };
+            if moved {
+                tab.focused = d.0;
+                self.grab_focus = Some(d.0);
+            }
+        }
+    }
+
     /// A sidebar session dragged over the panes: preview, then open on release.
     fn session_drop(&mut self, ctx: &egui::Context, rects: &[(PaneId, egui::Rect)]) {
         if !egui::DragAndDrop::has_payload_of_type::<SessionDrag>(ctx) {
@@ -2153,19 +2614,11 @@ impl FactermApp {
         } else {
             drop_zone(rect, pos)
         };
-        let t = self.tokens;
-        let painter = ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::unique("drop-preview"),
-        ));
-        let preview = zone_preview(rect, zone);
-        painter.rect_filled(preview, 4.0, t.accent.gamma_multiply(0.25));
-        painter.rect_stroke(
-            preview,
-            4.0,
-            egui::Stroke::new(1.5, t.accent),
-            egui::StrokeKind::Inside,
-        );
+        let label = match zone {
+            DropZone::Center => "New tab",
+            z => z.label(),
+        };
+        self.drop_preview(ctx, zone_preview(rect, zone), label);
         if ctx.input(|i| i.pointer.any_released())
             && let Some(d) = egui::DragAndDrop::take_payload::<SessionDrag>(ctx)
         {
@@ -2259,36 +2712,25 @@ impl FactermApp {
         let Some(text) = self.import_report.clone() else {
             return;
         };
+        let t = self.tokens;
         let mut open = true;
-        let mut close = false;
-        egui::Window::new("Import report")
-            .open(&mut open)
-            .default_width(560.0)
-            .show(ctx, |ui| {
+        crate::ui::tool_parts::window(ctx, "Import report", &mut open, [560.0, 380.0]).show(
+            ctx,
+            |ui| {
+                if crate::ui::kit::secondary_button_icon(ui, crate::ui::icons::COPY, "Copy", &t)
+                    .clicked()
+                {
+                    ctx.copy_text(text.clone());
+                }
+                ui.add_space(8.0);
                 egui::ScrollArea::vertical()
-                    .max_height(360.0)
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.add(egui::Label::new(&text).wrap());
                     });
-                ui.horizontal(|ui| {
-                    if crate::ui::kit::secondary_button_icon(
-                        ui,
-                        crate::ui::icons::COPY,
-                        "Copy",
-                        &crate::ui::kit::tokens(ui),
-                    )
-                    .clicked()
-                    {
-                        ctx.copy_text(text.clone());
-                    }
-                    if crate::ui::kit::secondary_button(ui, "Close", &crate::ui::kit::tokens(ui))
-                        .clicked()
-                    {
-                        close = true;
-                    }
-                });
-            });
-        if !open || close {
+            },
+        );
+        if !open {
             self.import_report = None;
         }
     }
@@ -2319,7 +2761,7 @@ impl FactermApp {
                         base_url: ai.base_url,
                     });
                 }
-                self.note(import_summary(&r));
+                self.info(import_summary(&r));
             }
             Err(e) => self.note(format!("Import failed: {e}")),
         }
@@ -2370,12 +2812,20 @@ impl FactermApp {
                     match ev.state {
                         TransferState::Done => {
                             row.outcome = Some(Ok(()));
-                            if row.up {
-                                let pane = *pane;
+                            let (pane, up) = (*pane, row.up);
+                            let f = self.finished.entry(pane).or_default();
+                            f.0 += 1;
+                            f.2 = row.name.clone();
+                            if up {
                                 self.refresh_explorer(pane);
                             }
                         }
-                        TransferState::Error(e) => row.outcome = Some(Err(e)),
+                        TransferState::Error(e) => {
+                            let f = self.finished.entry(*pane).or_default();
+                            f.1 += 1;
+                            f.2 = format!("{}: {e}", row.name);
+                            row.outcome = Some(Err(e));
+                        }
                         TransferState::Cancelled => row.cancelled = true,
                         _ => {}
                     }
@@ -2384,6 +2834,7 @@ impl FactermApp {
                 Err(_) => break,
             }
         }
+        self.report_transfers();
         let checks: Vec<UploadCheck> = std::mem::take(&mut *self.upload_checks.lock());
         for c in checks {
             if c.existing.is_empty() {
@@ -2395,6 +2846,116 @@ impl FactermApp {
                 self.modal = Some(overwrite_modal(&c.existing));
             }
         }
+    }
+
+    /// Says how a pane's transfers went once they are all over, unless its
+    /// file explorer (which lists them) is on screen.
+    fn report_transfers(&mut self) {
+        let rows = &self.transfer_rows;
+        let running = |p: PaneId| {
+            rows.iter()
+                .any(|(o, r)| *o == p && r.outcome.is_none() && !r.cancelled)
+        };
+        let over: Vec<PaneId> = self
+            .finished
+            .keys()
+            .copied()
+            .filter(|p| !running(*p))
+            .collect();
+        for pane in over {
+            let Some((ok, failed, last)) = self.finished.remove(&pane) else {
+                continue;
+            };
+            let watching = !self.home
+                && self.overview.is_none()
+                && self
+                    .active_tab()
+                    .is_some_and(|t| t.explorer && t.focused == pane);
+            if watching {
+                continue;
+            }
+            let name = self.pane_name(pane);
+            let files = |n: usize| match n {
+                1 => "1 file".to_string(),
+                n => format!("{n} files"),
+            };
+            if failed > 0 {
+                let title = format!("{name}: {} not copied", files(failed));
+                self.notes.push(Level::Danger, title, last, Some(pane));
+            } else {
+                let title = format!("{name}: {} copied", files(ok));
+                let body = if ok == 1 { last } else { String::new() };
+                self.notes.push(Level::Success, title, body, Some(pane));
+            }
+        }
+    }
+
+    /// Notices what happened in panes that are not on screen: lost sessions,
+    /// bells, new output. `visible` are the panes on screen now.
+    fn watch_panes(&mut self, ctx: &egui::Context, visible: Vec<PaneId>) {
+        let here = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        for p in &visible {
+            if !self.visible.contains(p) {
+                self.notes.seen(*p);
+            }
+        }
+        let panes: Vec<PaneId> = self
+            .state
+            .workspaces
+            .iter()
+            .flat_map(workspace_panes)
+            .collect();
+        for p in panes {
+            let status = self.sessions.status(p);
+            let output = self.sessions.output(p);
+            let shown = visible.contains(&p);
+            let model = (!shown).then(|| self.sessions.model(p)).flatten();
+            // A busy session holds the lock; its bell can wait a frame.
+            let rang = model
+                .and_then(|m| m.try_lock().map(|mut m| m.take_bell()))
+                .unwrap_or(false);
+            let w = self.watched.entry(p).or_default();
+            let was = w.status.replace(status.clone());
+            if shown {
+                w.output = output;
+                w.bell = false;
+            } else {
+                // A restarted session counts from zero again.
+                w.output = w.output.min(output);
+            }
+            let mut ring = false;
+            if rang {
+                w.bell = true;
+                ring = w.may_ring();
+            }
+            if ring {
+                let name = self.pane_name(p);
+                self.notes.push(Level::Info, name, "Rang the bell", Some(p));
+                ask_attention(ctx, here);
+            }
+            let was_up = matches!(was, Some(PaneStatus::Connected | PaneStatus::Connecting));
+            if !was_up || (shown && here) {
+                continue;
+            }
+            let name = self.pane_name(p);
+            match &status {
+                PaneStatus::Error(e) => {
+                    let title = if was == Some(PaneStatus::Connecting) {
+                        format!("{name} could not connect")
+                    } else {
+                        format!("{name} disconnected")
+                    };
+                    self.notes.push(Level::Danger, title, e.clone(), Some(p));
+                    ask_attention(ctx, here);
+                }
+                PaneStatus::Closed => {
+                    let title = format!("{name} closed");
+                    self.notes.push(Level::Info, title, "", Some(p));
+                }
+                _ => {}
+            }
+        }
+        self.visible = visible;
     }
 
     fn refresh_explorer(&mut self, pane: PaneId) {
@@ -2640,7 +3201,18 @@ impl FactermApp {
                 }
             }
             PaneEvent::Find(p) => self.open_find(p),
-            PaneEvent::Bell(_) => {}
+            // It rang in front of the user, unless the window is behind another.
+            PaneEvent::Bell(p) => {
+                if self.watched.entry(p).or_default().may_ring() {
+                    ask_attention(ctx, ctx.input(|i| i.viewport().focused.unwrap_or(true)));
+                }
+            }
+            PaneEvent::CopyText(text) => ctx.copy_text(text),
+            PaneEvent::OpenLink(url) => {
+                if let Err(e) = crate::remote::open_url(&url) {
+                    self.note(e);
+                }
+            }
             PaneEvent::SendBreak(p) => self.sessions.send_break(p),
             PaneEvent::QuickScan(p) => self.quick_scan(p),
             PaneEvent::Analyze(p) => self.analyze(ctx, p),
@@ -2658,10 +3230,21 @@ impl FactermApp {
     fn update_theme(&mut self, ctx: &egui::Context) {
         let dark = theme::resolve(self.settings.theme, theme::os_dark(ctx));
         theme::set_tint(self.settings.tint);
+        theme::set_accent(self.settings.accent);
         let want = theme::tokens(dark);
         if want != self.tokens {
             self.tokens = want;
             theme::apply(ctx, &self.tokens);
+        }
+        let palette = self.settings.terminal_palette(want.dark, want.surface);
+        self.sessions.set_palette(palette);
+        let anim = if self.settings.reduce_motion {
+            0.0
+        } else {
+            theme::ANIMATION
+        };
+        if ctx.global_style().animation_time != anim {
+            ctx.global_style_mut(|s| s.animation_time = anim);
         }
         let scale = self.settings.ui_scale.clamp(0.8, 1.5);
         if (ctx.zoom_factor() - scale).abs() > 0.001 {
@@ -2679,7 +3262,7 @@ impl FactermApp {
             return;
         }
         if let Err(e) = self.store.save(WORKSPACES_FILE, &self.state) {
-            self.notice = Some(format!("Could not save the layout: {e:#}"));
+            self.note(format!("Could not save the layout: {e:#}"));
         }
     }
 
@@ -2688,7 +3271,11 @@ impl FactermApp {
             self.settings = self.settings.clone().normalized();
             match self.store.save(Settings::FILE, &self.settings) {
                 Ok(()) => self.saved_settings = self.settings.clone(),
-                Err(e) => self.notice = Some(format!("Could not save settings: {e:#}")),
+                Err(e) => {
+                    // Tried again at the next change, not at every frame.
+                    self.saved_settings = self.settings.clone();
+                    self.note(format!("Could not save settings: {e:#}"));
+                }
             }
         }
         if self
@@ -2709,25 +3296,25 @@ impl FactermApp {
             .iter()
             .map(|t| {
                 let profile = t.root.profile(t.focused);
-                let live_title = self
-                    .sessions
-                    .model(t.focused)
-                    .and_then(|m| m.lock().title())
-                    .filter(|s| !s.trim().is_empty());
+                let leaves = t.root.leaves();
+                let unseen = |p: &PaneId| {
+                    self.watched
+                        .get(p)
+                        .is_some_and(|w| self.sessions.output(*p) > w.output)
+                };
                 TabInfo {
-                    title: t
-                        .title
-                        .clone()
-                        .or(live_title)
-                        .or_else(|| profile.map(|p| p.name.clone()))
-                        .unwrap_or_else(|| "Terminal".into()),
+                    title: self.tab_title(t),
                     type_label: profile.map(|p| p.type_label()).unwrap_or(""),
                     kind_icon: profile
                         .map(|p| crate::ui::icons::for_kind(&p.kind))
                         .unwrap_or(crate::ui::icons::TERMINAL),
                     status: self.sessions.status(t.focused),
-                    extra: t.root.leaves().len().saturating_sub(1),
-                    color: profile.and_then(|p| p.color),
+                    extra: leaves.len().saturating_sub(1),
+                    fresh: leaves.iter().any(unseen),
+                    bell: leaves
+                        .iter()
+                        .any(|p| self.watched.get(p).is_some_and(|w| w.bell)),
+                    color: t.color.or_else(|| profile.and_then(|p| p.color)),
                     multi: self.ws().multiexec.on
                         && crate::ui::panes::tab_has_multi_targets(t, &self.ws().multiexec),
                 }
@@ -2914,22 +3501,21 @@ impl FactermApp {
         let t = self.tokens;
         let mut close = false;
         let mut go = false;
-        egui::Modal::new(egui::Id::unique("backup-dialog")).show(ctx, |ui| {
+        dialogs::sheet("backup-dialog", 20, &t).show(ctx, |ui| {
+            use crate::ui::{kit, tool_parts as parts};
             ui.set_width(420.0);
             let restoring = d.restore.is_some();
-            crate::ui::kit::title(
-                ui,
-                if restoring {
-                    "Restore a backup"
-                } else {
-                    "Export an encrypted backup"
-                },
-            );
-            ui.add_space(6.0);
-            if let Some((p, _)) = &d.restore {
-                ui.label(egui::RichText::new(p).monospace().color(t.text_dim));
+            let (title, ok) = if restoring {
+                ("Restore a backup", "Restore")
             } else {
-                crate::ui::kit::toggle_row(
+                ("Export an encrypted backup", "Export…")
+            };
+            kit::title(ui, title);
+            ui.add_space(8.0);
+            if let Some((p, _)) = &d.restore {
+                ui.add(egui::Label::new(parts::meta(p.as_str(), &t)).truncate());
+            } else {
+                kit::toggle_row(
                     ui,
                     &mut d.with_secrets,
                     "Include saved passwords and passphrases",
@@ -2937,42 +3523,27 @@ impl FactermApp {
                     &t,
                 );
             }
-            ui.label("Passphrase");
-            ui.add(
-                egui::TextEdit::singleline(&mut d.pass)
-                    .password(true)
-                    .desired_width(f32::INFINITY),
-            );
+            ui.add_space(8.0);
+            let mut secret = |ui: &mut egui::Ui, label: &str, text: &mut String| {
+                parts::form_row(ui, label, |ui| {
+                    let edit = egui::TextEdit::singleline(text).password(true);
+                    let w = ui.available_width();
+                    let r = parts::field(ui, edit, w, &t);
+                    go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                });
+            };
+            secret(ui, "Passphrase", &mut d.pass);
             if !restoring {
-                ui.label("Repeat the passphrase");
-                ui.add(
-                    egui::TextEdit::singleline(&mut d.pass2)
-                        .password(true)
-                        .desired_width(f32::INFINITY),
-                );
-                ui.label(
-                    egui::RichText::new("There is no way to recover a forgotten passphrase.")
-                        .size(11.0)
-                        .color(t.text_dim),
-                );
+                secret(ui, "Repeat it", &mut d.pass2);
+                parts::help(ui, "There is no way to recover a forgotten passphrase.", &t);
             }
             if let Some(e) = &d.error {
-                ui.colored_label(t.danger, e);
+                parts::error(ui, e, &t);
             }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if crate::ui::kit::primary_button(
-                    ui,
-                    if restoring { "Restore" } else { "Export…" },
-                    &t,
-                )
-                .clicked()
-                {
-                    go = true;
-                }
-                if crate::ui::kit::secondary_button(ui, "Cancel", &t).clicked() {
-                    close = true;
-                }
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                go |= kit::primary_button(ui, ok, &t).clicked();
+                close = kit::secondary_button(ui, "Cancel", &t).clicked();
             });
         });
         if close {
@@ -3176,171 +3747,49 @@ impl FactermApp {
     }
 
     fn security_window(&mut self, ctx: &egui::Context, open: &mut bool) {
-        let t = self.tokens;
-        let store_kind = self.library.secrets.kind();
-        let hosts = self.known_hosts.hosts.lock().entries.len();
-        let agent_on = self.settings.agent.enabled;
-        let mut lock_now = false;
-        let mut set_pw: Option<Option<String>> = None;
-        let entries = self.audit.tail(200);
-        let audit_path = self.audit.path().to_path_buf();
-        egui::Window::new("Security center")
-            .open(open)
-            .collapsible(false)
-            .default_size([720.0, 560.0])
-            .show(ctx, |ui| {
-                use crate::ui::kit;
-                let ok = |b: bool| if b { t.success } else { t.warning };
-                kit::section_header(ui, "Status", &t);
-                egui::Grid::new("sec-status")
-                    .num_columns(2)
-                    .spacing([16.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.label("Secret storage");
-                        ui.colored_label(
-                            ok(store_kind == facterm_core::secrets::StoreKind::Keychain),
-                            crate::ui::session_dialog::store_note(store_kind),
-                        );
-                        ui.end_row();
-                        ui.label("Unknown host keys");
-                        ui.colored_label(
-                            ok(self.settings.host_key_policy
-                                != facterm_core::known_hosts::HostKeyPolicy::AcceptNew),
-                            self.settings.host_key_policy.label(),
-                        );
-                        ui.end_row();
-                        ui.label("Known hosts");
-                        ui.label(format!("{hosts} key(s); a changed key is always refused"));
-                        ui.end_row();
-                        ui.label("AI agent connector");
-                        ui.colored_label(
-                            ok(!agent_on),
-                            if agent_on {
-                                "on (127.0.0.1, token, per-workspace access)"
-                            } else {
-                                "off"
-                            },
-                        );
-                        ui.end_row();
-                        ui.label("OSC 52 clipboard");
-                        ui.colored_label(
-                            ok(!self.settings.osc52_clipboard),
-                            if self.settings.osc52_clipboard {
-                                "allowed"
-                            } else {
-                                "blocked"
-                            },
-                        );
-                        ui.end_row();
-                        ui.label("App lock");
-                        ui.colored_label(
-                            ok(self.settings.lock_hash.is_some()),
-                            if self.settings.lock_hash.is_some() {
-                                "set"
-                            } else {
-                                "not set"
-                            },
-                        );
-                        ui.end_row();
-                    });
-                ui.add_space(8.0);
-                kit::section_header(ui, "App lock", &t);
-                let (pw, pw2, err) = &mut self.security_ui;
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(pw)
-                            .password(true)
-                            .hint_text("new password")
-                            .desired_width(160.0),
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(pw2)
-                            .password(true)
-                            .hint_text("repeat")
-                            .desired_width(160.0),
-                    );
-                    if kit::secondary_button(ui, "Set password", &t).clicked() {
-                        if pw != pw2 {
-                            *err = Some("The passwords differ.".into());
+        use crate::ui::security::{self, Action};
+        let audit = self.audit.tail(200);
+        let view = security::View {
+            store: self.library.secrets.kind(),
+            policy: self.settings.host_key_policy,
+            known_hosts: self.known_hosts.hosts.lock().entries.len(),
+            agent_on: self.settings.agent.enabled,
+            osc52: self.settings.osc52_clipboard,
+            locked_by_password: self.settings.lock_hash.is_some(),
+            audit: &audit,
+            audit_path: self.audit.path(),
+        };
+        let actions = security::show(
+            ctx,
+            open,
+            &mut self.security_ui,
+            &mut self.settings.lock_after_mins,
+            &view,
+            &self.tokens,
+        );
+        for a in actions {
+            match a {
+                Action::SetLock(hash) => {
+                    self.audit(
+                        "lock",
+                        if hash.is_some() {
+                            "lock password set"
                         } else {
-                            match facterm_core::security::hash_password(pw) {
-                                Ok(h) => {
-                                    set_pw = Some(Some(h));
-                                    *err = None;
-                                }
-                                Err(e) => *err = Some(e),
-                            }
-                        }
-                        pw.clear();
-                        pw2.clear();
-                    }
-                    if self.settings.lock_hash.is_some() {
-                        if kit::secondary_button(ui, "Remove", &t).clicked() {
-                            set_pw = Some(None);
-                        }
-                        if kit::primary_button_icon(ui, crate::ui::icons::LOCK, "Lock now", &t)
-                            .clicked()
-                        {
-                            lock_now = true;
-                        }
-                    }
-                });
-                if let Some(e) = err {
-                    ui.colored_label(t.danger, e.as_str());
+                            "lock password removed"
+                        },
+                    );
+                    self.settings.lock_hash = hash;
                 }
-                ui.horizontal(|ui| {
-                    ui.label("Lock after");
-                    ui.add(
-                        egui::DragValue::new(&mut self.settings.lock_after_mins)
-                            .range(0..=480)
-                            .suffix(" min idle"),
-                    );
-                    ui.label(egui::RichText::new("(0 = only by hand)").color(t.text_dim));
-                });
-                ui.add_space(8.0);
-                kit::section_header(ui, "Audit log", &t);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(audit_path.display().to_string())
-                            .monospace()
-                            .size(11.0)
-                            .color(t.text_dim),
-                    );
-                    if ui.small_button("Open folder").clicked()
-                        && let Some(d) = audit_path.parent()
-                    {
+                Action::LockNow => {
+                    self.locked = true;
+                    self.audit("lock", "locked by hand");
+                }
+                Action::OpenAuditFolder => {
+                    if let Some(d) = self.audit.path().parent() {
                         open_in_file_manager(d);
                     }
-                });
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for e in &entries {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{}  [{}]  {}",
-                                    e.at, e.kind, e.message
-                                ))
-                                .monospace()
-                                .size(11.0),
-                            );
-                        }
-                    });
-            });
-        if let Some(h) = set_pw {
-            self.audit(
-                "lock",
-                if h.is_some() {
-                    "lock password set"
-                } else {
-                    "lock password removed"
-                },
-            );
-            self.settings.lock_hash = h;
-        }
-        if lock_now {
-            self.locked = true;
-            self.audit("lock", "locked by hand");
+                }
+            }
         }
     }
 
@@ -3544,7 +3993,10 @@ impl FactermApp {
                 self.note(format!("Snippets could not be saved: {e}"));
             }
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        // Only while a run is going: an idle window must not keep drawing.
+        if !ids.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
     }
 
     fn tick_backups(&mut self, ctx: &egui::Context) {
@@ -3623,7 +4075,7 @@ impl FactermApp {
                                     self.library.lib.upsert(p);
                                     match self.library.save() {
                                         Ok(()) => self
-                                            .note("The forwards were saved in the session.".into()),
+                                            .info("The forwards were saved in the session.".into()),
                                         Err(e) => self.note(e),
                                     }
                                 }
@@ -3670,24 +4122,23 @@ impl FactermApp {
         };
         let t = self.tokens;
         let mut done: Option<Option<String>> = None;
-        egui::Modal::new(egui::Id::unique("headless-question")).show(ctx, |ui| {
+        dialogs::sheet("headless-question", 20, &t).show(ctx, |ui| {
+            use crate::ui::{kit, tool_parts as parts};
             ui.set_width(380.0);
-            crate::ui::kit::title(ui, &q.session);
-            ui.add_space(6.0);
+            kit::title(ui, &q.session);
+            ui.add_space(8.0);
             ui.label(q.req.text.trim());
-            let r = ui.add(
-                egui::TextEdit::singleline(answer)
-                    .password(!q.req.echo)
-                    .desired_width(f32::INFINITY),
-            );
+            let edit = egui::TextEdit::singleline(answer).password(!q.req.echo);
+            let w = ui.available_width();
+            let r = parts::field(ui, edit, w, &t);
             r.request_focus();
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if crate::ui::kit::primary_button(ui, "Continue", &t).clicked() || enter {
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if kit::primary_button(ui, "Continue", &t).clicked() || enter {
                     done = Some(Some(std::mem::take(answer)));
                 }
-                if crate::ui::kit::secondary_button(ui, "Cancel", &t).clicked() {
+                if kit::secondary_button(ui, "Cancel", &t).clicked() {
                     done = Some(None);
                 }
             });
@@ -3699,22 +4150,97 @@ impl FactermApp {
         }
     }
 
-    fn overlay_open(&self) -> bool {
+    /// The file list lies beside the terminals.
+    fn explorer_shown(&self) -> bool {
+        !self.home && self.overview.is_none() && self.active_tab().is_some_and(|t| t.explorer)
+    }
+
+    /// A command from the keyboard.
+    fn shortcut(&mut self, ctx: &egui::Context, cmd: AppCommand) {
+        // A question is about what lies behind it, which must not change
+        // before the answer.
+        if self.asking() {
+            return;
+        }
+        if self.palette.take().is_some() && cmd == AppCommand::OpenPalette {
+            return;
+        }
+        let closes = matches!(
+            cmd,
+            AppCommand::OpenSettings | AppCommand::ClosePane | AppCommand::CloseTab
+        );
+        if self.settings_open && closes {
+            self.settings_open = false;
+            return;
+        }
+        self.run(ctx, cmd);
+    }
+
+    /// A dialog waits for an answer.
+    fn asking(&self) -> bool {
         self.modal.is_some()
             || self.dialog.is_some()
             || self.serial_pick.is_some()
+            || self.question.is_some()
+            || self.backup.is_some()
+            || self.ai.settings.is_some()
+            || self.ai.confirm_run.is_some()
+    }
+
+    fn overlay_open(&self) -> bool {
+        self.asking()
             || self.palette.is_some()
             || self.settings_open
             || self.tftp_open
+            || self.notes.open
             || !self.tools_open.is_empty()
-            || self.question.is_some()
             || self.import_report.is_some()
-            || self.ai.settings.is_some()
-            || self.ai.confirm_run.is_some()
             || self
                 .agent
                 .as_ref()
                 .is_some_and(|a| a.queue_open || a.activity_open)
+    }
+
+    fn overview_screen(&mut self, ui: &mut egui::Ui) {
+        let Some(mut st) = self.overview.take() else {
+            return;
+        };
+        let t = self.tokens;
+        let action = overview::show(
+            ui,
+            &mut st,
+            &overview::View {
+                workspaces: &self.state.workspaces,
+                active_ws: self.state.active,
+                sessions: &self.sessions,
+                title: &|w, i| self.tab_title(&self.state.workspaces[w].tabs[i]),
+                t: &t,
+                ground: self.settings.terminal_palette(t.dark, t.surface).bg,
+            },
+        );
+        self.overview = Some(st);
+        match action {
+            Some(overview::Action::Close) => {
+                self.overview = None;
+                self.grab_focus = self.focused_pane();
+            }
+            Some(overview::Action::Select { ws, tab, pane }) => self.show_tab(ws, tab, pane),
+            Some(overview::Action::CloseTab { ws, tab }) => {
+                let (active, home) = (self.state.active, self.home);
+                self.state.switch(ws);
+                self.remove_tab(tab);
+                if ws != active {
+                    self.state.switch(active);
+                    self.home = home;
+                    self.grab_focus = self.focused_pane();
+                }
+            }
+            Some(overview::Action::NewTab { ws }) => {
+                self.state.switch(ws);
+                self.new_local_tab();
+            }
+            None => {}
+        }
     }
 
     fn home_screen(&mut self, ui: &mut egui::Ui) {
@@ -3731,6 +4257,7 @@ impl FactermApp {
             open_panes: open,
             t: &t,
             blocked: self.overlay_open(),
+            recents: &self.settings.recents,
         };
         let actions = home::show(
             ui,
@@ -3751,6 +4278,7 @@ impl FactermApp {
                     self.dialog = Some(form);
                 }
                 H::Import => self.open_tool(crate::shortcuts::Tool::Import),
+                H::Tool(tool) => self.open_tool(tool),
                 H::SetView(v) => self.settings.home_view = Some(v),
             }
         }
@@ -3772,13 +4300,19 @@ impl FactermApp {
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style())
-                    .inner_margin(4.0)
+                    .inner_margin(egui::Margin::symmetric(10, 5))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(
+                                crate::ui::icons::rich(crate::ui::icons::SEARCH, 14.0)
+                                    .color(crate::ui::kit::tokens(ui).text_dim),
+                            );
                             let edit = ui.add(
                                 egui::TextEdit::singleline(&mut f.query)
                                     .hint_text("Find")
-                                    .desired_width(176.0),
+                                    .frame(egui::Frame::NONE)
+                                    .desired_width(168.0),
                             );
                             if f.focus_input {
                                 edit.request_focus();
@@ -3911,10 +4445,25 @@ impl eframe::App for FactermApp {
         }
         self.smoke.tick(&ctx);
         for cmd in take_commands(&ctx, self.os) {
-            self.run(&ctx, cmd);
+            self.shortcut(&ctx, cmd);
+        }
+        // The terminal behind the notifications still has the keyboard: the
+        // Escape that closes them must not reach its program.
+        if self.notes.open
+            && self.modal.is_none()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.notes.open = false;
         }
         self.update_theme(&ctx);
         let t = self.tokens;
+        // One ground under the whole window; panels add nothing to it. Their
+        // edges show only while they are dragged, in the accent.
+        ui.painter()
+            .rect_filled(ui.max_rect(), egui::CornerRadius::ZERO, t.window);
+        let edge = egui::Stroke::new(2.0, t.ring());
+        ui.visuals_mut().widgets.hovered.fg_stroke = edge;
+        ui.visuals_mut().widgets.active.fg_stroke = edge;
 
         let explorer_on = self.active_tab().is_some_and(|tab| tab.explorer);
         let explorer_ok = explorer_on
@@ -3965,6 +4514,7 @@ impl eframe::App for FactermApp {
         };
         let status_action = egui::Panel::bottom("statusbar")
             .exact_size(statusbar::HEIGHT)
+            .show_separator_line(false)
             .frame(egui::Frame::new())
             .show(ui, |ui| statusbar::show(ui, &status_info, &t))
             .inner;
@@ -3984,8 +4534,9 @@ impl eframe::App for FactermApp {
                 if let Some(a) = &mut self.agent {
                     a.stop();
                 }
-                self.note("Agents were disconnected. Turn the connector back on in Settings → Agent connector.".into());
+                self.info("Agents were disconnected. Turn the connector back on in Settings → Agent connector.".into());
             }
+            Some(statusbar::StatusAction::Command(cmd)) => self.run(&ctx, cmd),
             None => {}
         }
 
@@ -4000,13 +4551,15 @@ impl eframe::App for FactermApp {
         let active_ws = self.state.active;
         let strip_h = crate::ui::chrome::strip_height(self.os);
         let fullscreen = crate::ui::chrome::fullscreen(&ctx);
-        let term_state = (!self.home && self.active_tab().is_some()).then(|| tabbar::TermState {
+        let in_tab = !self.home && self.overview.is_none() && self.active_tab().is_some();
+        let term_state = in_tab.then(|| tabbar::TermState {
             multiexec_on: self.ws().multiexec.on,
             highlight_on: self.settings.highlight,
             find_on: self.find.is_some(),
         });
         egui::Panel::top("tabbar")
             .exact_size(strip_h)
+            .show_separator_line(false)
             .frame(egui::Frame::new())
             .show(ui, |ui| {
                 let agent_view = (self.ws().agent_access, self.ws().agent_raw);
@@ -4029,7 +4582,10 @@ impl eframe::App for FactermApp {
                     pending: &pending,
                     term: term_state,
                     inset,
-                    sidebar: (!self.home).then_some(self.settings.sidebar),
+                    sidebar: (!self.home).then_some(self.settings.sidebar && self.sidebar_fits),
+                    overview: self.overview.is_some(),
+                    inbox: self.notes.open,
+                    unread: self.notes.unread(),
                 };
                 match tabbar::show(ui, &view, &t, self.os) {
                     Some(TabBarAction::SwitchWorkspace(i)) => {
@@ -4077,12 +4633,21 @@ impl eframe::App for FactermApp {
                             self.connect(p);
                         }
                     }
+                    Some(TabBarAction::Rename(i)) => self.ask_rename_tab(i),
+                    Some(TabBarAction::Color(i, color)) => {
+                        if let Some(tab) = self.ws_mut().tabs.get_mut(i) {
+                            tab.color = color;
+                        }
+                    }
+                    Some(TabBarAction::DropPane(pane)) => self.pane_to_tab(pane),
+                    Some(TabBarAction::Overview) => self.run(&ctx, AppCommand::ToggleOverview),
+                    Some(TabBarAction::Inbox) => self.run(&ctx, AppCommand::ToggleInbox),
                     Some(TabBarAction::CloseOthers(i)) => self.close_tabs_cmd(TabClose::Others(i)),
                     Some(TabBarAction::CloseRight(i)) => self.close_tabs_cmd(TabClose::ToRight(i)),
                     Some(TabBarAction::Move { from, to }) => {
                         move_tab(self.ws_mut(), from, to);
                     }
-                    Some(TabBarAction::Select(i)) => self.select_tab(i),
+                    Some(TabBarAction::Select(i)) => self.show_tab(self.state.active, i, None),
                     Some(TabBarAction::Close(i)) => self.remove_tab(i),
                     Some(TabBarAction::New) => self.new_local_tab(),
                     Some(TabBarAction::Home) => self.run(&ctx, AppCommand::ShowHome),
@@ -4134,7 +4699,8 @@ impl eframe::App for FactermApp {
         let rail_item = egui::Panel::left("rail")
             .exact_size(crate::ui::rail::WIDTH)
             .resizable(false)
-            .frame(egui::Frame::new().fill(t.rail))
+            .show_separator_line(false)
+            .frame(egui::Frame::new())
             .show(ui, |ui| crate::ui::rail::show(ui, &rail_view, &t, self.os))
             .inner;
         match rail_item {
@@ -4155,7 +4721,22 @@ impl eframe::App for FactermApp {
         }
 
         // Sessions sidebar (Home already lists the hosts).
-        if self.settings.sidebar && !self.home {
+        let panes_shown = !self.home && self.overview.is_none();
+        let explorer_w = if self.explorer_shown() {
+            self.settings.explorer_w
+        } else {
+            0.0
+        };
+        let ai_w = if self.ai.open {
+            crate::ui::ai_panel::WIDTH.1
+        } else {
+            0.0
+        };
+        // In a narrow window the terminals come first, then the panels opened
+        // for them; the hosts are one shortcut away.
+        let sidebar_room = ui.available_width() - explorer_w - ai_w - MIN_TERMINALS;
+        self.sidebar_fits = !panes_shown || sidebar_room >= self.settings.sidebar_w;
+        if self.settings.sidebar && panes_shown && self.sidebar_fits {
             let statuses = self.profile_statuses();
             let active = focused_profile.as_ref().and_then(|p| {
                 matches!(
@@ -4169,9 +4750,14 @@ impl eframe::App for FactermApp {
             let resp = egui::Panel::left("sidebar")
                 .resizable(true)
                 .default_size(self.settings.sidebar_w)
-                .size_range(crate::settings::SIDEBAR_W.0..=crate::settings::SIDEBAR_W.2)
-                .frame(egui::Frame::new().fill(t.surface))
+                .size_range(room_for(
+                    ui.available_width() - explorer_w - ai_w,
+                    crate::settings::SIDEBAR_W,
+                ))
+                .show_separator_line(false)
+                .frame(egui::Frame::new())
                 .show(ui, |ui| {
+                    ui.reset_style();
                     let view = SidebarView {
                         lib: &self.library.lib,
                         statuses: &statuses,
@@ -4189,48 +4775,6 @@ impl eframe::App for FactermApp {
             self.handle_sidebar(actions);
         }
 
-        if let Some(msg) = self.notice.clone() {
-            egui::Panel::top("notice")
-                .frame(
-                    egui::Frame::new()
-                        .fill(t.surface)
-                        .inner_margin(egui::Margin::symmetric(12, 8)),
-                )
-                .show(ui, |ui| {
-                    let full = ui.max_rect();
-                    ui.painter().rect_filled(
-                        egui::Rect::from_min_size(
-                            full.left_top() - vec2(12.0, 8.0),
-                            vec2(3.0, full.height() + 16.0),
-                        ),
-                        0.0,
-                        t.warning,
-                    );
-                    // Button first (right-aligned) so long messages wrap instead of
-                    // pushing it off-screen.
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if crate::ui::kit::icon_button(
-                            ui,
-                            crate::ui::icons::X,
-                            "Dismiss",
-                            false,
-                            &t,
-                        )
-                        .clicked()
-                        {
-                            self.notice = None;
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.label(
-                                crate::ui::icons::rich(crate::ui::icons::WARNING, 15.0)
-                                    .color(t.warning),
-                            );
-                            ui.add(egui::Label::new(msg).wrap());
-                        });
-                    });
-                });
-        }
-
         self.poll_transfers();
         self.refresh_highlighter();
         for n in self.sessions.take_notices() {
@@ -4243,11 +4787,25 @@ impl eframe::App for FactermApp {
         let mut explorer_actions: Option<(PaneId, Vec<explorer::Action>)> = None;
         let mut central = egui::Rect::NOTHING;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(t.window))
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                left: 2,
+                right: 8,
+                top: 2,
+                bottom: 0,
+            }))
             .show(ui, |ui| {
                 central = ui.max_rect();
+                ui.reset_style();
+                if self.overview.is_some() {
+                    self.overview_screen(ui);
+                    return;
+                }
                 if self.home || self.active_tab().is_none() {
+                    let radius = egui::CornerRadius::same(theme::RADIUS_M);
+                    ui.painter().rect_filled(central, radius, t.surface);
                     self.home_screen(ui);
+                    crate::ui::kit::round_corners(ui.painter(), central, radius, t.window);
+                    crate::ui::kit::hairline(ui.painter(), central, radius, t.border);
                     return;
                 }
                 let grab = self.grab_focus.take();
@@ -4265,12 +4823,14 @@ impl eframe::App for FactermApp {
                     let resp = egui::Panel::left("explorer")
                         .resizable(true)
                         .default_size(self.settings.explorer_w)
-                        .size_range(crate::settings::EXPLORER_W.0..=crate::settings::EXPLORER_W.2)
-                        .frame(
-                            egui::Frame::new()
-                                .fill(t.surface)
-                                .inner_margin(egui::Margin::symmetric(4, 2)),
-                        )
+                        .size_range(room_for(ui.available_width(), crate::settings::EXPLORER_W))
+                        .show_separator_line(false)
+                        .frame(egui::Frame::new().inner_margin(egui::Margin {
+                            left: 4,
+                            right: 8,
+                            top: 0,
+                            bottom: 2,
+                        }))
                         .show(ui, |ui| match self.sessions.files(focused_pane) {
                             Some(fs) => {
                                 let rt = self.sessions.runtime();
@@ -4323,13 +4883,17 @@ impl eframe::App for FactermApp {
                             }
                         });
                     let w = resp.response.rect.width().round();
-                    if (w - self.settings.explorer_w).abs() >= 1.0 {
+                    // Only what the user drags is kept, not what a narrow
+                    // window leaves.
+                    let held = ui.input(|i| i.pointer.any_down());
+                    if held && (w - self.settings.explorer_w).abs() >= 1.0 {
                         self.settings.explorer_w = w;
                     }
                 }
                 let mx = Some(self.state.workspaces[ws_i].multiexec.clone()).filter(|m| m.on);
                 let list_owns_keys = self.sidebar_ui.has_focus()
                     || self.explorers.get(&focused_pane).is_some_and(|e| e.focused);
+                let palette = self.settings.terminal_palette(t.dark, t.surface);
                 let opts = PaneOpts {
                     font_size: self.settings.font_size,
                     grab_focus: grab,
@@ -4341,13 +4905,24 @@ impl eframe::App for FactermApp {
                     } else {
                         None
                     },
+                    palette,
+                    // A scheme's own ground is kept as its authors made it.
+                    inactive_bg: (palette.bg == t.surface).then_some(t.rail),
+                    dim_inactive: self.settings.dim_inactive,
+                    cursor: self.settings.cursor,
+                    copy_on_select: self.settings.copy_on_select,
                 };
                 let tab = &mut self.state.workspaces[ws_i].tabs[ti];
                 frame_out = Some(panes::show(ui, tab, &self.sessions, &opts, &t));
             });
 
+        let visible = frame_out
+            .as_ref()
+            .map_or_else(Vec::new, |out| out.rects.iter().map(|(p, _)| *p).collect());
+        self.watch_panes(&ctx, visible);
         if let Some(out) = &frame_out {
-            self.session_drop(&ctx, &out.rects);
+            self.session_drop(&ctx, &out.cards);
+            self.pane_drop(&ctx, &out.cards);
         } else if egui::DragAndDrop::has_payload_of_type::<SessionDrag>(&ctx)
             && ctx.input(|i| i.pointer.any_released())
             && let Some(d) = egui::DragAndDrop::take_payload::<SessionDrag>(&ctx)
@@ -4480,6 +5055,9 @@ impl eframe::App for FactermApp {
         self.question_dialog(&ctx);
         self.backup_dialog(&ctx);
         self.dialogs(&ctx);
+        if let Some(notify::Action::GoTo(p)) = self.notes.show(&ctx, central, &t) {
+            self.go_to(p);
+        }
         self.persist(&ctx);
 
         let all_panes: Vec<egui::Id> = self
@@ -4543,6 +5121,7 @@ mod multiexec_tests {
                 );
             }
             w.tabs.push(Tab {
+                color: None,
                 id: chunk[0] + 100,
                 title: None,
                 root,
@@ -4668,7 +5247,7 @@ impl crate::agent::Host for FactermApp {
                             SessionKind::Web(_) => "web",
                             SessionKind::Unsupported { .. } => "unsupported",
                         },
-                        state: crate::ui::statusbar::status_word(&self.sessions.status(p)),
+                        state: self.sessions.status(p).name(),
                     });
                 }
             }
@@ -4698,9 +5277,7 @@ impl crate::agent::Host for FactermApp {
         };
         let status = self.sessions.status(pane);
         if !matches!(status, PaneStatus::Connected) {
-            return Err(crate::agent::not_connected(
-                crate::ui::statusbar::status_word(&status),
-            ));
+            return Err(crate::agent::not_connected(status.name()));
         }
         let sessions = &self.sessions;
         let live = |p: PaneId| matches!(sessions.status(p), PaneStatus::Connected);

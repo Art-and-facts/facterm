@@ -45,6 +45,14 @@ pub enum AppCommand {
     ToggleTftp,
     OpenSettings,
     OpenTool(Tool),
+    /// Every tab of every workspace at a glance.
+    ToggleOverview,
+    /// The notification center.
+    ToggleInbox,
+    ReopenTab,
+    RenameTab,
+    PrevPrompt,
+    NextPrompt,
 }
 
 /// The tool windows of the left rail.
@@ -67,6 +75,10 @@ pub const COMMANDS: &[(AppCommand, &str)] = &[
     (AppCommand::QuickConnect, "Quick connect…"),
     (AppCommand::Reconnect, "Reconnect session"),
     (AppCommand::CloseTab, "Close tab"),
+    (AppCommand::ReopenTab, "Reopen closed tab"),
+    (AppCommand::RenameTab, "Rename tab…"),
+    (AppCommand::ToggleOverview, "Show all tabs"),
+    (AppCommand::ToggleInbox, "Notifications"),
     (AppCommand::MoveTabLeft, "Move tab left"),
     (AppCommand::MoveTabRight, "Move tab right"),
     (AppCommand::ExportOutput, "Export terminal output…"),
@@ -84,6 +96,8 @@ pub const COMMANDS: &[(AppCommand, &str)] = &[
     (AppCommand::ToggleMultiExec, "Toggle MultiExec"),
     (AppCommand::Find, "Find in terminal"),
     (AppCommand::Clear, "Clear terminal"),
+    (AppCommand::PrevPrompt, "Jump to previous prompt"),
+    (AppCommand::NextPrompt, "Jump to next prompt"),
     (AppCommand::FontBigger, "Increase font size"),
     (AppCommand::FontSmaller, "Decrease font size"),
     (AppCommand::FontReset, "Reset font size"),
@@ -172,6 +186,12 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
                 return Some(GotoTab(i));
             }
             Some(match (key, m.shift) {
+                (Key::Comma, false) => OpenSettings,
+                (Key::T, true) => ReopenTab,
+                (Key::O, true) => ToggleOverview,
+                (Key::I, true) => ToggleInbox,
+                (Key::ArrowUp, true) => PrevPrompt,
+                (Key::ArrowDown, true) => NextPrompt,
                 (Key::T, false) => NewLocalTab,
                 (Key::D, false) => SplitRight,
                 (Key::D, true) => SplitDown,
@@ -183,7 +203,8 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
                 (Key::C, false) => Copy,
                 (Key::V, false) => Paste,
                 (Key::F, false) => Find,
-                (Key::K, false) => Clear,
+                (Key::K, false) => OpenPalette,
+                (Key::K, true) => Clear,
                 (Key::Enter, true) => ToggleZoom,
                 (Key::OpenBracket, true) => PrevTab,
                 (Key::CloseBracket, true) => NextTab,
@@ -209,7 +230,14 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
                 return arrow(key).map(Focus);
             }
             if m.ctrl && m.alt && m.shift {
-                return digit(key).map(GotoWorkspace);
+                return match key {
+                    Key::T => Some(ReopenTab),
+                    _ => digit(key).map(GotoWorkspace),
+                };
+            }
+            // No shell gives Ctrl+comma a meaning, and other apps use it for this.
+            if m.ctrl && !m.shift && !m.alt && key == Key::Comma {
+                return Some(OpenSettings);
             }
             if !(m.ctrl && m.shift) || m.alt {
                 return None;
@@ -236,6 +264,10 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
                 Key::M => ToggleMultiExec,
                 Key::P => OpenPalette,
                 Key::I => ToggleAi,
+                Key::O => ToggleOverview,
+                Key::J => ToggleInbox,
+                Key::ArrowUp => PrevPrompt,
+                Key::ArrowDown => NextPrompt,
                 Key::PageUp => MoveTabLeft,
                 Key::PageDown => MoveTabRight,
                 _ => return None,
@@ -244,7 +276,28 @@ pub fn match_shortcut(key: Key, m: Modifiers, os: Os) -> Option<AppCommand> {
     }
 }
 
-/// Label for menus and tooltips, e.g. "Cmd+D" or "Ctrl+Shift+D".
+/// "Cmd+Shift+D" the way macOS writes it: "⇧⌘D".
+fn mac_symbols(combo: &str) -> String {
+    let mut parts: Vec<&str> = combo.split('+').collect();
+    let key = parts.pop().unwrap_or_default();
+    let mut out = String::new();
+    for (name, symbol) in [("Ctrl", '⌃'), ("Alt", '⌥'), ("Shift", '⇧'), ("Cmd", '⌘')] {
+        if parts.contains(&name) {
+            out.push(symbol);
+        }
+    }
+    out.push_str(match key {
+        "Enter" => "↩",
+        "Tab" => "⇥",
+        "Up" => "↑",
+        "Down" => "↓",
+        "Arrows" => " arrows",
+        k => k,
+    });
+    out
+}
+
+/// Label for menus and tooltips, e.g. "⌘D" or "Ctrl+Shift+D".
 pub fn label(cmd: AppCommand, os: Os) -> String {
     use AppCommand::*;
     let (mac, other) = match cmd {
@@ -264,23 +317,29 @@ pub fn label(cmd: AppCommand, os: Os) -> String {
         Copy => ("Cmd+C", "Ctrl+Shift+C"),
         Paste => ("Cmd+V", "Ctrl+Shift+V"),
         Find => ("Cmd+F", "Ctrl+Shift+F"),
-        Clear => ("Cmd+K", "Ctrl+Shift+K"),
+        Clear => ("Cmd+Shift+K", "Ctrl+Shift+K"),
         NewSession => ("Cmd+N", "Ctrl+Shift+N"),
         QuickConnect => ("Cmd+L", "Ctrl+Shift+L"),
         Reconnect => ("Cmd+Shift+R", "Ctrl+Shift+R"),
         ToggleSidebar => ("Cmd+B", "Ctrl+Shift+S"),
         ToggleExplorer => ("Cmd+E", "Ctrl+Shift+B"),
         ToggleMultiExec => ("Cmd+Shift+M", "Ctrl+Shift+M"),
-        OpenPalette => ("Cmd+P", "Ctrl+Shift+P"),
+        OpenPalette => ("Cmd+K", "Ctrl+Shift+P"),
+        OpenSettings => ("Cmd+,", "Ctrl+,"),
+        ToggleOverview => ("Cmd+Shift+O", "Ctrl+Shift+O"),
+        ToggleInbox => ("Cmd+Shift+I", "Ctrl+Shift+J"),
+        ReopenTab => ("Cmd+Shift+T", "Ctrl+Alt+Shift+T"),
+        PrevPrompt => ("Cmd+Shift+Up", "Ctrl+Shift+Up"),
+        NextPrompt => ("Cmd+Shift+Down", "Ctrl+Shift+Down"),
         GotoWorkspace(_) => ("Cmd+Ctrl+1…9", "Ctrl+Alt+Shift+1…9"),
         MoveTabLeft => ("Cmd+Alt+Shift+[", "Ctrl+Shift+PageUp"),
         MoveTabRight => ("Cmd+Alt+Shift+]", "Ctrl+Shift+PageDown"),
         ExportOutput | QuickScan | AnalyzeDevice | ShowHome | ToggleHighlight | ToggleTftp
-        | OpenSettings | OpenTool(_) => ("", ""),
+        | RenameTab | OpenTool(_) => ("", ""),
         ToggleAi => ("Cmd+I", "Ctrl+Shift+I"),
     };
     match os {
-        Os::Mac => mac.to_string(),
+        Os::Mac => mac_symbols(mac),
         Os::Other => other.to_string(),
     }
 }
@@ -359,7 +418,7 @@ mod tests {
             AppCommand::ShowHome,
             AppCommand::ToggleHighlight,
             AppCommand::ToggleTftp,
-            AppCommand::OpenSettings,
+            AppCommand::RenameTab,
         ];
         for os in [Os::Mac, Os::Other] {
             for key in Key::ALL {
@@ -431,7 +490,22 @@ mod tests {
         assert_eq!(mac(Key::C, cmd()), Some(Copy));
         assert_eq!(mac(Key::V, cmd()), Some(Paste));
         assert_eq!(mac(Key::F, cmd()), Some(Find));
-        assert_eq!(mac(Key::K, cmd()), Some(Clear));
+        assert_eq!(mac(Key::K, cmd()), Some(OpenPalette));
+        assert_eq!(mac(Key::K, plus(cmd(), Modifiers::SHIFT)), Some(Clear));
+        assert_eq!(mac(Key::Comma, cmd()), Some(OpenSettings));
+        assert_eq!(mac(Key::T, plus(cmd(), Modifiers::SHIFT)), Some(ReopenTab));
+        assert_eq!(
+            mac(Key::O, plus(cmd(), Modifiers::SHIFT)),
+            Some(ToggleOverview)
+        );
+        assert_eq!(
+            mac(Key::I, plus(cmd(), Modifiers::SHIFT)),
+            Some(ToggleInbox)
+        );
+        assert_eq!(
+            mac(Key::ArrowUp, plus(cmd(), Modifiers::SHIFT)),
+            Some(PrevPrompt)
+        );
         assert_eq!(
             mac(Key::Enter, plus(cmd(), Modifiers::SHIFT)),
             Some(ToggleZoom)
@@ -468,6 +542,11 @@ mod tests {
         assert_eq!(oth(Key::Minus, cs), Some(FontSmaller));
         assert_eq!(oth(Key::Num0, cs), Some(FontReset));
         assert_eq!(oth(Key::Enter, cs), Some(ToggleZoom));
+        assert_eq!(oth(Key::Comma, ctrl()), Some(OpenSettings));
+        assert_eq!(oth(Key::T, plus(cs, Modifiers::ALT)), Some(ReopenTab));
+        assert_eq!(oth(Key::O, cs), Some(ToggleOverview));
+        assert_eq!(oth(Key::J, cs), Some(ToggleInbox));
+        assert_eq!(oth(Key::ArrowDown, cs), Some(NextPrompt));
         // Shift+Insert pastes, as in most terminals.
         assert_eq!(oth(Key::Insert, Modifiers::SHIFT), Some(Paste));
     }
@@ -489,6 +568,11 @@ mod tests {
         // Split down keeps Ctrl+Shift+E.
         assert_eq!(oth(Key::E, cs), Some(SplitDown));
         assert_eq!(label(ToggleSidebar, Os::Other), "Ctrl+Shift+S");
+        assert_eq!(label(ToggleSidebar, Os::Mac), "⌘B");
+        assert_eq!(label(ToggleZoom, Os::Mac), "⇧⌘↩");
+        assert_eq!(label(MoveTabLeft, Os::Mac), "⌥⇧⌘[");
+        assert_eq!(label(FontSmaller, Os::Mac), "⌘-");
+        assert_eq!(label(NextTab, Os::Mac), "⌃⇥");
     }
 
     #[test]
@@ -529,7 +613,7 @@ mod tests {
                         | AppCommand::ShowHome
                         | AppCommand::ToggleHighlight
                         | AppCommand::ToggleTftp
-                        | AppCommand::OpenSettings
+                        | AppCommand::RenameTab
                         | AppCommand::OpenTool(_)
                 ),
                 "{l}"

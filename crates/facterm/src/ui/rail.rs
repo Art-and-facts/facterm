@@ -5,8 +5,16 @@ use crate::theme::{RADIUS_S, Tokens};
 use crate::ui::{icons, kit};
 use egui::{CornerRadius, Rect, Sense, vec2};
 
-pub const WIDTH: f32 = 52.0;
-const ITEM: f32 = 38.0;
+pub const WIDTH: f32 = 48.0;
+const ITEM: f32 = 34.0;
+/// Distance between two items when there is room.
+const PITCH: f32 = 39.0;
+
+/// Distance between item centres so that `n` of them and the settings button
+/// fit in `height` (small windows pack them tighter instead of overlapping).
+fn pitch(height: f32, n: usize) -> f32 {
+    ((height - 16.0 - ITEM) / n.max(1) as f32).min(PITCH)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Item {
@@ -72,7 +80,7 @@ fn tip(text: &str, cmd: Option<AppCommand>, os: Os) -> String {
     }
 }
 
-/// Draws one item; returns true when clicked.
+/// Draws one item.
 fn item(
     ui: &mut egui::Ui,
     center: egui::Pos2,
@@ -89,27 +97,25 @@ fn item(
         Sense::hover()
     };
     let resp = ui.interact(rect, ui.scope_id().with(("rail", text)), sense);
+    kit::name(&resp, text);
     let hovered = enabled && resp.hovered();
     let k = ui
         .ctx()
-        .animate_bool_with_time(resp.id.with("h"), hovered, 0.12);
+        .animate_bool_with_time(resp.id.with("h"), hovered, kit::anim_time(ui.ctx()));
     let p = ui.painter();
+    let radius = CornerRadius::same(RADIUS_S + 2);
     if selected {
-        p.rect_filled(rect, CornerRadius::same(RADIUS_S + 2), t.selected());
-        icons::paint_fill(p, center, icon, 19.0, t.accent);
+        p.rect_filled(rect, radius, t.selected());
+        icons::paint_fill(p, center, icon, 18.0, t.accent);
     } else {
         if k > 0.0 {
-            p.rect_filled(
-                rect,
-                CornerRadius::same(RADIUS_S + 2),
-                t.hover.gamma_multiply(k),
-            );
+            p.rect_filled(rect, radius, t.selected().gamma_multiply(k * 0.7));
         }
         icons::paint(
             p,
             center,
             icon,
-            19.0,
+            18.0,
             kit::icon_color(false, hovered, enabled, t),
         );
     }
@@ -117,103 +123,88 @@ fn item(
 }
 
 pub fn show(ui: &mut egui::Ui, v: &View, t: &Tokens, os: Os) -> Option<Item> {
+    use crate::shortcuts::Tool;
     let full = ui.max_rect();
-    ui.painter().rect_filled(full, 0.0, t.rail);
-    let x = full.center().x;
-    let mut y = full.top() + 8.0 + ITEM / 2.0;
-    let mut out = None;
-    let mut add = |ui: &mut egui::Ui, y: f32, it: Item, icon, text: &str, sel, enabled| {
-        let r = item(ui, egui::pos2(x, y), icon, text, sel, enabled, t);
-        let r = r.on_hover_text(tip(text, item_command(it), os));
-        if r.clicked() {
-            out = Some(it);
-        }
-    };
-    add(
-        ui,
-        y,
-        Item::Hosts,
-        icons::HARD_DRIVES,
-        "Hosts",
-        v.home,
-        true,
-    );
-    y += ITEM + 6.0;
-    add(
-        ui,
-        y,
-        Item::Files,
-        icons::FOLDER_SIMPLE,
-        "Files",
-        v.files_on && !v.home,
-        v.files_ok && !v.home,
-    );
-    y += ITEM + 6.0;
-    add(
-        ui,
-        y,
-        Item::Tftp,
-        icons::ARROWS_DOWN_UP,
-        "TFTP server",
-        v.tftp_open,
-        true,
-    );
-    if v.tftp_running {
-        ui.painter()
-            .circle_filled(egui::pos2(x + 11.0, y - 11.0), 3.5, t.success);
-    }
-    y += ITEM + 6.0;
+    let mut items: Vec<(Item, char, &str, bool, bool)> = vec![
+        (Item::Hosts, icons::HARD_DRIVES, "Hosts", v.home, true),
+        (
+            Item::Files,
+            icons::FOLDER_SIMPLE,
+            "Files",
+            v.files_on && !v.home,
+            v.files_ok && !v.home,
+        ),
+        (
+            Item::Tftp,
+            icons::ARROWS_DOWN_UP,
+            "TFTP server",
+            v.tftp_open,
+            true,
+        ),
+    ];
     for tool in &v.tools {
         let (icon, text) = tool_face(*tool);
-        add(
-            ui,
-            y,
+        items.push((
             Item::Tool(*tool),
             icon,
             text,
             v.tools_open.contains(tool),
             true,
-        );
-        if *tool == crate::shortcuts::Tool::Tunnels && v.tunnels_active > 0 {
-            ui.painter()
-                .circle_filled(egui::pos2(x + 11.0, y - 11.0), 3.5, t.success);
-        }
-        y += ITEM + 6.0;
+        ));
     }
-    add(
-        ui,
-        y,
-        Item::Ai,
-        icons::SPARKLE,
-        "AI assistant",
-        v.ai_on,
-        true,
-    );
-    if let Some(pending) = v.agent {
-        y += ITEM + 6.0;
-        add(
-            ui,
-            y,
-            Item::Agent,
-            icons::ROBOT,
-            "Agent activity",
-            false,
-            true,
-        );
-        if pending > 0 {
-            kit::badge(ui.painter(), egui::pos2(x + 11.0, y - 11.0), pending, t);
-        }
+    items.push((Item::Ai, icons::SPARKLE, "AI assistant", v.ai_on, true));
+    if v.agent.is_some() {
+        items.push((Item::Agent, icons::ROBOT, "Agent activity", false, true));
     }
-    let bottom = full.bottom() - 8.0 - ITEM / 2.0;
-    add(
+
+    let x = full.center().x;
+    let step = pitch(full.height(), items.len());
+    let mut y = full.top() + 4.0 + ITEM / 2.0;
+    let mut out = None;
+    for (it, icon, text, selected, enabled) in items {
+        let at = egui::pos2(x, y);
+        let r = item(ui, at, icon, text, selected, enabled, t);
+        let tip = if enabled {
+            tip(text, item_command(it), os)
+        } else {
+            "Files: open a session that has them (SSH or local)".into()
+        };
+        if r.on_hover_text(tip).clicked() {
+            out = Some(it);
+        }
+        let mark = at + vec2(10.0, -10.0);
+        let running = match it {
+            Item::Tftp => v.tftp_running,
+            Item::Tool(Tool::Tunnels) => v.tunnels_active > 0,
+            _ => false,
+        };
+        if running {
+            // Ringed in the ground's colour so it reads over the icon.
+            ui.painter().circle_filled(mark, 5.0, t.window);
+            ui.painter().circle_filled(mark, 3.5, t.success);
+        }
+        if it == Item::Agent
+            && let Some(pending) = v.agent.filter(|n| *n > 0)
+        {
+            kit::badge(ui.painter(), mark, pending, t);
+        }
+        y += step;
+    }
+    let bottom = egui::pos2(x, full.bottom() - 6.0 - ITEM / 2.0);
+    let r = item(
         ui,
         bottom,
-        Item::Settings,
         icons::GEAR,
         "Settings",
         v.settings_open,
         true,
+        t,
     );
+    if r.on_hover_text(tip("Settings", item_command(Item::Settings), os))
+        .clicked()
+    {
+        out = Some(Item::Settings);
+    }
     out
 }
 
@@ -221,6 +212,17 @@ pub fn show(ui: &mut egui::Ui, v: &View, t: &Tokens, os: Os) -> Option<Item> {
 mod tests {
     use super::*;
     use crate::shortcuts::AppCommand;
+
+    #[test]
+    fn items_never_reach_the_settings_button() {
+        for height in [440.0, 496.0, 860.0] {
+            let step = pitch(height, 12);
+            let last = 4.0 + ITEM / 2.0 + 11.0 * step + ITEM / 2.0;
+            let settings = height - 6.0 - ITEM;
+            assert!(last <= settings, "{height}: {last} over {settings}");
+        }
+        assert_eq!(pitch(2000.0, 12), PITCH);
+    }
 
     #[test]
     fn item_command_map() {

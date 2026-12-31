@@ -12,3 +12,8 @@ facterm-core.workspace = true
 alacritty_terminal.workspace = true
 egui.workspace = true
 parking_lot.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+# Cells need a font to have a size.
+egui = { workspace = true, features = ["default_fonts"] }

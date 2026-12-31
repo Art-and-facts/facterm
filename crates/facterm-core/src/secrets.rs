@@ -137,8 +137,14 @@ impl FileStore {
     pub fn open(dir: &Path) -> Result<FileStore, SecretError> {
         std::fs::create_dir_all(dir).map_err(err)?;
         let key = load_or_create_key(&dir.join(KEY_FILE))?;
-        let cipher = ChaCha20Poly1305::new_from_slice(&key).map_err(err)?;
-        let data = dir.join(DATA_FILE);
+        FileStore::open_keyed(dir, DATA_FILE, &key)
+    }
+
+    /// Opens `dir/name` sealed with `key` (32 bytes).
+    fn open_keyed(dir: &Path, name: &str, key: &[u8]) -> Result<FileStore, SecretError> {
+        std::fs::create_dir_all(dir).map_err(err)?;
+        let cipher = ChaCha20Poly1305::new_from_slice(key).map_err(err)?;
+        let data = dir.join(name);
         let map = match std::fs::read(&data) {
             Ok(bytes) => match decrypt(&cipher, &bytes) {
                 Some(map) => map,
@@ -240,6 +246,97 @@ impl SecretStore for FileStore {
     }
 }
 
+// ------------------------------------------------------------------- vault
+
+const VAULT_FILE: &str = "vault.bin";
+const VAULT_KEY: &str = "vault-key";
+
+/// Secrets in an encrypted file whose key is a single keychain item.
+///
+/// One keychain item instead of one per password: macOS asks for keychain
+/// access once per launch (and "Always Allow" covers everything) rather than
+/// once per saved password. Items written by older versions (one keychain
+/// item per secret) are read on demand and copied into the vault.
+pub struct VaultStore {
+    file: FileStore,
+    legacy: Box<dyn SecretStore>,
+    /// Keys already looked up in `legacy`, so a miss costs one query per run.
+    checked: Mutex<std::collections::BTreeSet<String>>,
+}
+
+impl VaultStore {
+    /// `keys` holds the vault key; `legacy` the pre-vault per-secret items.
+    pub fn open(
+        dir: &Path,
+        keys: &dyn SecretStore,
+        legacy: Box<dyn SecretStore>,
+    ) -> Result<VaultStore, SecretError> {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let key = match keys.get(VAULT_KEY)? {
+            Some(k) => b64
+                .decode(k.trim())
+                .ok()
+                .filter(|k| k.len() == 32)
+                .ok_or_else(|| SecretError("The keychain vault key is damaged.".into()))?,
+            None => {
+                let mut k = vec![0u8; 32];
+                getrandom::fill(&mut k).map_err(err)?;
+                keys.set(VAULT_KEY, &b64.encode(&k))?;
+                if keys.get(VAULT_KEY)?.is_none() {
+                    return Err(SecretError(
+                        "The keychain did not keep the vault key.".into(),
+                    ));
+                }
+                k
+            }
+        };
+        Ok(VaultStore {
+            file: FileStore::open_keyed(dir, VAULT_FILE, &key)?,
+            legacy,
+            checked: Mutex::new(Default::default()),
+        })
+    }
+}
+
+impl SecretStore for VaultStore {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        if let Some(v) = self.file.get(key)? {
+            return Ok(Some(v));
+        }
+        if !self.checked.lock().insert(key.to_string()) {
+            return Ok(None);
+        }
+        match self.legacy.get(key) {
+            Ok(Some(v)) => {
+                self.file.set(key, &v)?;
+                Ok(Some(v))
+            }
+            Ok(None) => Ok(None),
+            Err(e) => {
+                self.checked.lock().remove(key);
+                Err(e)
+            }
+        }
+    }
+
+    fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        self.checked.lock().insert(key.to_string());
+        self.file.set(key, value)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.file.delete(key)?;
+        // A legacy copy would come back on the next read.
+        self.checked.lock().insert(key.to_string());
+        self.legacy.delete(key)
+    }
+
+    fn kind(&self) -> StoreKind {
+        StoreKind::Keychain
+    }
+}
+
 // ------------------------------------------------------------------ memory
 
 #[derive(Default)]
@@ -271,11 +368,23 @@ impl SecretStore for MemoryStore {
 /// the file cannot be opened, secrets live in memory for this run only, and the
 /// returned notice says why.
 pub fn open_store(dir: &Path, keychain_ok: bool) -> (Arc<dyn SecretStore>, Option<String>) {
+    let mut notice = None;
     if keychain_ok {
-        return (Arc::new(KeyringStore::new("facterm")), None);
+        match VaultStore::open(
+            dir,
+            &KeyringStore::new("facterm"),
+            Box::new(KeyringStore::new("facterm")),
+        ) {
+            Ok(v) => return (Arc::new(v), None),
+            Err(e) => {
+                notice = Some(format!(
+                    "Keychain: {e} Passwords are kept in an encrypted file instead."
+                ))
+            }
+        }
     }
     match FileStore::open(dir) {
-        Ok(s) => (Arc::new(s), None),
+        Ok(s) => (Arc::new(s), notice),
         Err(e) => (
             Arc::new(MemoryStore::default()),
             Some(format!(
@@ -288,4 +397,39 @@ pub fn open_store(dir: &Path, keychain_ok: bool) -> (Arc<dyn SecretStore>, Optio
 /// [`open_store`] without the notice.
 pub fn select_store(dir: &Path, keychain_ok: bool) -> Arc<dyn SecretStore> {
     open_store(dir, keychain_ok).0
+}
+
+#[cfg(test)]
+mod vault_tests {
+    use super::*;
+
+    #[test]
+    fn vault_uses_one_key_item_and_migrates_legacy_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = MemoryStore::default();
+        let legacy = MemoryStore::default();
+        legacy.set("old", "pw-old").unwrap();
+        let v = VaultStore::open(dir.path(), &keys, Box::new(legacy)).unwrap();
+        v.set("new", "pw-new").unwrap();
+        assert_eq!(v.get("old").unwrap().as_deref(), Some("pw-old"));
+        assert_eq!(v.get("missing").unwrap(), None);
+        assert_eq!(
+            keys.map.lock().len(),
+            1,
+            "only the vault key lives in the keychain"
+        );
+        let raw = std::fs::read(dir.path().join(VAULT_FILE)).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("pw-"));
+
+        // Reopen with the same key: both secrets come from the file alone.
+        let v = VaultStore::open(dir.path(), &keys, Box::new(MemoryStore::default())).unwrap();
+        assert_eq!(v.get("old").unwrap().as_deref(), Some("pw-old"));
+        assert_eq!(v.get("new").unwrap().as_deref(), Some("pw-new"));
+        v.delete("new").unwrap();
+        assert_eq!(v.get("new").unwrap(), None);
+
+        // A damaged key is an error, not a silent new vault.
+        keys.set(VAULT_KEY, "nope").unwrap();
+        assert!(VaultStore::open(dir.path(), &keys, Box::new(MemoryStore::default())).is_err());
+    }
 }

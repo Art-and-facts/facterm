@@ -1,9 +1,10 @@
 //! File explorer column (baseline §9.7): list, sort, select, navigate, and
 //! file operations run in the background against the pane's file backend.
 
-use crate::theme::Tokens;
-use crate::ui::sidebar::elide;
-use egui::{Align2, FontFamily, FontId, Key, Sense, vec2};
+use crate::theme::{RADIUS_S, Tokens};
+use crate::ui::sidebar::{HEADER_H, NOTE, ROW_H, elide, header_tools, paint_row, row_fill_rect};
+use crate::ui::{icons, kit, tool_parts as parts};
+use egui::{Align2, FontId, Key, Rect, Sense, vec2};
 use facterm_core::files::{FileBackend, FileEntry, FsInfo, FsLabel, format_size, join, parent};
 use facterm_core::library::natural_cmp;
 use parking_lot::Mutex;
@@ -11,7 +12,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub const MAX_ROWS: usize = 4000;
-const ROW_H: f32 = 20.0;
+/// Where the content of a row starts and ends, from the panel's edges.
+const PAD: f32 = 14.0;
+/// Where a name starts, after its icon.
+const NAME_X: f32 = PAD + 24.0;
+/// Most transfers listed under the files.
+const MAX_TRANSFERS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Col {
@@ -195,6 +201,8 @@ pub struct ExplorerState {
     pub edit: Option<InlineEdit>,
     /// The file list owns the keyboard (clicked; cleared by a click elsewhere).
     pub focused: bool,
+    /// The keyboard moved the selection: bring its row into view.
+    reveal: bool,
     inbox: Arc<Mutex<Vec<Msg>>>,
     /// Identity of the backend this state was loaded from.
     backend_id: usize,
@@ -215,6 +223,7 @@ impl Default for ExplorerState {
             loading: false,
             edit: None,
             focused: false,
+            reveal: false,
             inbox: Arc::new(Mutex::new(Vec::new())),
             backend_id: 0,
         }
@@ -382,6 +391,43 @@ pub enum TransferCmd {
     ClearFinished,
 }
 
+/// The height of a transfer's row: one that runs has a progress bar.
+fn transfer_h(r: &TransferRow) -> f32 {
+    if r.outcome.is_none() && !r.cancelled {
+        ROW_H + 8.0
+    } else {
+        ROW_H
+    }
+}
+
+/// A one-line text field filling `rect`, outlined while it has the keyboard.
+fn line_edit(ui: &mut egui::Ui, rect: Rect, text: &mut String, t: &Tokens) -> egui::Response {
+    ui.painter().rect_filled(rect, RADIUS_S, t.field);
+    let resp = ui.put(
+        rect.shrink2(vec2(8.0, 0.0)),
+        egui::TextEdit::singleline(text)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .align(Align2::LEFT_CENTER)
+            .desired_width(rect.width() - 16.0)
+            .font(FontId::proportional(kit::BODY)),
+    );
+    let line = if resp.has_focus() { t.ring() } else { t.border };
+    kit::hairline(ui.painter(), rect, RADIUS_S, line);
+    resp
+}
+
+/// The row that takes a new name, in the place of the file it names.
+fn name_row(ui: &mut egui::Ui, width: f32, edit: &mut InlineEdit, t: &Tokens) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::hover());
+    let r = line_edit(ui, row_fill_rect(rect), &mut edit.text, t);
+    let r = parts::named(r, "Name");
+    if edit.focus {
+        r.request_focus();
+        edit.focus = false;
+    }
+}
+
 pub fn show(
     ui: &mut egui::Ui,
     st: &mut ExplorerState,
@@ -392,119 +438,156 @@ pub fn show(
     st.poll(c);
     let mut actions = Vec::new();
     let mut tcmds = Vec::new();
-    let small = FontId::new(10.5, FontFamily::Proportional);
-    let mono = FontId::new(11.5, FontFamily::Monospace);
+    let small = FontId::proportional(NOTE);
+    let font = FontId::proportional(kit::BODY);
     let width = ui.available_width();
+    ui.spacing_mut().item_spacing.y = 0.0;
 
-    // Header strip.
-    let (hdr, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
-    let (label, color) = match st.info.as_ref().map(|i| i.label) {
-        Some(FsLabel::Sftp) => ("SFTP · remote files", t.success),
-        Some(FsLabel::Local) => ("Local files", t.text_dim),
-        Some(FsLabel::Sim) => ("Simulated filesystem", t.warning),
-        None => ("Opening file view…", t.text_dim),
-    };
-    ui.painter()
-        .circle_filled(hdr.left_center() + vec2(10.0, 0.0), 3.0, color);
-    ui.painter().text(
-        hdr.left_center() + vec2(18.0, 0.0),
-        Align2::LEFT_CENTER,
-        label,
-        small.clone(),
-        t.text_dim,
-    );
-    let count = if st.loading {
-        "loading…".to_string()
-    } else {
-        format!("{} items", st.entries.len())
-    };
-    ui.painter().text(
-        hdr.right_center() - vec2(8.0, 0.0),
-        Align2::RIGHT_CENTER,
-        count,
-        small.clone(),
-        t.text_dim,
-    );
-    if st.info.is_none() {
-        if let Some(e) = &st.error {
-            ui.colored_label(t.danger, e);
-        }
-        return (actions, tcmds);
-    }
-
-    // Toolbar.
-    let sep = st.sep();
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let b = |ui: &mut egui::Ui, label: &str, tip: &str, enabled: bool| {
-            ui.add_enabled(
-                enabled,
-                egui::Button::new(egui::RichText::new(label).size(11.5)).small(),
-            )
-            .on_hover_text(tip)
-            .clicked()
+    // Header: what is shown, and what can be done with it.
+    let (hdr, _) = ui.allocate_exact_size(vec2(width, HEADER_H + 4.0), Sense::hover());
+    let has_sel = !st.selection.is_empty();
+    let mut tools_left = hdr.right() - PAD;
+    let mut tools_shown = 0.0;
+    if st.info.is_some() {
+        let eye = if st.show_hidden {
+            (icons::EYE, "Hide dotfiles", true)
+        } else {
+            (icons::EYE_SLASH, "Show dotfiles", true)
         };
-        if b(ui, "Up", "Parent folder (Backspace)", true) {
-            let p = parent(sep, &st.path);
-            st.navigate(c, p);
-        }
-        if b(ui, "Home", "Home folder", true) {
-            let h = st.info.as_ref().map(|i| i.home.clone()).unwrap_or_default();
-            st.navigate(c, h);
-        }
-        if b(ui, "Refresh", "Refresh (F5)", true) {
-            st.refresh(c);
-        }
-        ui.separator();
-        if b(ui, "Upload", "Upload files into this folder", true) {
-            actions.push(Action::UploadFiles);
-        }
-        if b(
+        let ([mkdir, upload, download, delete, cd, dot], shown) = header_tools(
             ui,
-            "Upload folder",
-            "Upload a folder into this folder",
-            true,
-        ) {
-            actions.push(Action::UploadFolder);
+            hdr,
+            has_sel,
+            [
+                (icons::FOLDER_PLUS, "New folder", true),
+                (icons::UPLOAD, "Upload", true),
+                (icons::DOWNLOAD, "Download the selection", has_sel),
+                (icons::TRASH, "Delete the selection (Del)", has_sel),
+                (
+                    icons::TERMINAL,
+                    "Change the terminal's folder to this one",
+                    true,
+                ),
+                eye,
+            ],
+            t,
+        );
+        tools_shown = shown;
+        if shown > 0.0 {
+            tools_left = mkdir.rect.left() - 8.0;
         }
-        let has_sel = !st.selection.is_empty();
-        if b(ui, "Download", "Download the selection", has_sel) {
-            actions.push(Action::Download(st.selection.iter().cloned().collect()));
-        }
-        if b(ui, "New folder", "Create a folder here", true) {
+        if mkdir.clicked() {
             st.edit = Some(InlineEdit {
                 renaming: None,
                 text: "new-folder".into(),
                 focus: true,
             });
         }
-        if b(ui, "Delete", "Delete the selection (Del)", has_sel) {
+        egui::Popup::menu(&upload).show(|ui| {
+            ui.set_min_width(200.0);
+            if kit::menu_item(ui, Some(icons::FILE_TEXT), "Upload files…", None, t).clicked() {
+                actions.push(Action::UploadFiles);
+            }
+            if kit::menu_item(ui, Some(icons::FOLDER), "Upload a folder…", None, t).clicked() {
+                actions.push(Action::UploadFolder);
+            }
+        });
+        if download.clicked() {
+            actions.push(Action::Download(st.selection.iter().cloned().collect()));
+        }
+        if delete.clicked() {
             actions.push(Action::Delete(st.selection.iter().cloned().collect()));
         }
-        ui.separator();
-        if b(
-            ui,
-            "cd here",
-            "Change the terminal's folder to this one",
-            true,
-        ) {
+        if cd.clicked() {
             actions.push(Action::CdHere(st.path.clone()));
         }
-        let eye = if st.show_hidden {
-            "Hide dotfiles"
-        } else {
-            "Show dotfiles"
-        };
-        if b(ui, eye, "Show or hide names starting with a dot", true) {
+        if dot.clicked() {
             st.show_hidden = !st.show_hidden;
         }
-    });
+    }
+    let title_font = kit::semibold(kit::BODY);
+    let title_x = hdr.left() + PAD;
+    let title = elide(ui, "Files", &title_font, tools_left - title_x);
+    if title != "…" {
+        let r = ui.painter().text(
+            egui::pos2(title_x, hdr.center().y),
+            Align2::LEFT_CENTER,
+            title,
+            title_font,
+            t.text,
+        );
+        let kind = match st.info.as_ref().map(|i| i.label) {
+            Some(FsLabel::Sftp) => "SFTP",
+            Some(FsLabel::Local) => "Local",
+            Some(FsLabel::Sim) => "Simulated",
+            None if st.error.is_some() => "",
+            None => "Opening…",
+        };
+        let note = match (&st.info, st.loading) {
+            (None, _) => kind.to_string(),
+            (Some(_), true) => format!("{kind} · loading…"),
+            (Some(_), false) if st.entries.len() == 1 => format!("{kind} · 1 item"),
+            (Some(_), false) => format!("{kind} · {} items", thousands(st.entries.len())),
+        };
+        // Half a word next to the buttons says nothing: all of it or none.
+        let x = r.right() + 8.0;
+        let note = ui.painter().layout_no_wrap(note, small.clone(), t.text_dim);
+        if x + note.size().x <= tools_left || tools_shown == 0.0 {
+            ui.painter().with_clip_rect(hdr).galley(
+                egui::pos2(x, hdr.center().y - note.size().y / 2.0),
+                note,
+                t.text_dim,
+            );
+        }
+    }
+    if st.info.is_none() {
+        if let Some(e) = &st.error {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(PAD as i8, 4))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(e).size(kit::META).color(t.danger))
+                            .wrap(),
+                    );
+                });
+        }
+        return (actions, tcmds);
+    }
 
-    // Path box.
-    let path_resp = ui.add_sized(
-        [width - 4.0, 22.0],
-        egui::TextEdit::singleline(&mut st.path_input).font(egui::TextStyle::Monospace),
+    // Path bar: up, home, the path, refresh.
+    let sep = st.sep();
+    let (bar, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+    let tool = |ui: &mut egui::Ui, x: f32, icon: char, label: &str| {
+        let r = Rect::from_center_size(egui::pos2(x, bar.center().y), vec2(26.0, 26.0));
+        let resp = ui.interact(r, ui.scope_id().with(("path-tool", label)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        kit::paint_icon_button(ui, r, &resp, icon, false, true, t);
+        if resp.has_focus() {
+            kit::hairline(ui.painter(), r, RADIUS_S, t.ring());
+        }
+        resp.on_hover_text(label).clicked()
+    };
+    if tool(
+        ui,
+        bar.left() + 20.0,
+        icons::CARET_UP,
+        "Parent folder (Backspace)",
+    ) {
+        let p = parent(sep, &st.path);
+        st.navigate(c, p);
+    }
+    if tool(ui, bar.left() + 47.0, icons::HOUSE, "Home folder") {
+        let h = st.info.as_ref().map(|i| i.home.clone()).unwrap_or_default();
+        st.navigate(c, h);
+    }
+    let field = Rect::from_min_max(
+        egui::pos2(bar.left() + 64.0, bar.top() + 1.0),
+        egui::pos2(bar.right() - 36.0, bar.bottom() - 1.0),
     );
+    let path_resp = parts::named(line_edit(ui, field, &mut st.path_input, t), "Folder");
+    if tool(ui, bar.right() - 20.0, icons::REFRESH, "Refresh (F5)") {
+        st.refresh(c);
+    }
     if path_resp.lost_focus() {
         if ui.input(|i| i.key_pressed(Key::Enter)) {
             let p = st.path_input.trim().to_string();
@@ -518,69 +601,104 @@ pub fn show(
         }
     }
 
-    if let Some(e) = st.error.clone() {
-        ui.horizontal(|ui| {
-            ui.colored_label(t.danger, egui::RichText::new(e).size(11.0));
-            if crate::ui::kit::icon_button_sized(
-                ui,
-                crate::ui::icons::X,
-                "Close",
-                false,
-                true,
-                22.0,
-                &crate::ui::kit::tokens(ui),
-            )
-            .clicked()
-            {
-                st.error = None;
-            }
-        });
+    if let Some(e) = &st.error {
+        let mut close = false;
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: PAD as i8,
+                right: 8,
+                top: 6,
+                bottom: 0,
+            })
+            .show(ui, |ui| {
+                // The button comes first so that a long message wraps beside it.
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 24.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        let x =
+                            kit::icon_button_sized(ui, icons::X, "Dismiss", false, true, 24.0, t);
+                        close = x.clicked();
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let text = egui::RichText::new(e).size(kit::META).color(t.danger);
+                            ui.add(egui::Label::new(text).wrap());
+                        });
+                    },
+                );
+            });
+        if close {
+            st.error = None;
+        }
     }
 
     // Column headers.
     let cols = visible_columns(width);
     let col_w = |col: Col| match col {
         Col::Name => 0.0,
-        Col::Size => 64.0,
-        Col::Modified => 108.0,
-        Col::Mode => 84.0,
+        Col::Size => 68.0,
+        Col::Modified => 116.0,
+        Col::Mode => 88.0,
         Col::Owner => 56.0,
     };
+    // Between a right-aligned size and the next column.
+    let gap = if cols.len() > 2 { 12.0 } else { 0.0 };
     let fixed: f32 = cols.iter().map(|c| col_w(*c)).sum();
-    let name_w = (width - fixed - 12.0).max(60.0);
-    let (hrow, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
-    let mut x = hrow.left() + 6.0;
+    let name_w = (width - fixed - 2.0 * PAD).max(60.0);
+    let (hrow, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+    let mut x = hrow.left() + PAD;
     for col in &cols {
         let w = if *col == Col::Name {
             name_w
         } else {
             col_w(*col)
         };
-        let r = egui::Rect::from_min_size(egui::pos2(x, hrow.top()), vec2(w, 18.0));
+        let r = Rect::from_min_size(egui::pos2(x, hrow.top()), vec2(w, hrow.height()));
         let resp = ui.interact(r, ui.scope_id().with(("col", *col as u8)), Sense::click());
-        let mut label = match col {
+        let label = match col {
             Col::Name => "Name",
             Col::Size => "Size",
             Col::Modified => "Modified (UTC)",
             Col::Mode => "Mode",
             Col::Owner => "Owner",
-        }
-        .to_string();
-        if st.sort.0 == *col {
-            label.push_str(if st.sort.1 { " ↑" } else { " ↓" });
-        }
-        let align = if *col == Col::Size {
-            Align2::RIGHT_CENTER
-        } else {
-            Align2::LEFT_CENTER
         };
-        let at = if *col == Col::Size {
-            r.right_center() - vec2(4.0, 0.0)
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                format!("Sort by {}", label.to_lowercase()),
+            )
+        });
+        let sorted_by = st.sort.0 == *col;
+        let color = if sorted_by || resp.hovered() || resp.has_focus() {
+            t.text
         } else {
-            r.left_center()
+            t.text_dim
         };
-        ui.painter()
-            .text(at, align, label, small.clone(), t.text_dim);
+        let (align, at) = if *col == Col::Size {
+            (Align2::RIGHT_CENTER, r.right_center() - vec2(gap, 0.0))
+        } else {
+            (Align2::LEFT_CENTER, r.left_center())
+        };
+        let drawn = ui.painter().text(at, align, label, small.clone(), color);
+        if sorted_by {
+            let caret = if st.sort.1 {
+                icons::CARET_UP
+            } else {
+                icons::CARET_DOWN
+            };
+            let x = if *col == Col::Size {
+                drawn.left() - 8.0
+            } else {
+                drawn.right() + 8.0
+            };
+            icons::paint(
+                ui.painter(),
+                egui::pos2(x, drawn.center().y),
+                caret,
+                10.0,
+                t.text_dim,
+            );
+        }
         if resp.clicked() {
             st.sort = if st.sort.0 == *col {
                 (*col, !st.sort.1)
@@ -595,7 +713,14 @@ pub fn show(
     let transfers_h = if transfers.is_empty() {
         0.0
     } else {
-        26.0 + 18.0 * transfers.len().min(8) as f32
+        HEADER_H
+            + 6.0
+            + transfers
+                .iter()
+                .rev()
+                .take(MAX_TRANSFERS)
+                .map(transfer_h)
+                .sum::<f32>()
     };
     let list_h = (ui.available_height() - transfers_h).max(40.0);
     let list_rect = egui::Rect::from_min_size(ui.cursor().min, vec2(width, list_h));
@@ -609,6 +734,7 @@ pub fn show(
     let mut open: Option<FileEntry> = None;
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list_rect));
     let mut menu_action: Option<(String, &'static str)> = None;
+    let reveal = std::mem::take(&mut st.reveal);
     egui::ScrollArea::vertical()
         .id_salt("files-list")
         .auto_shrink([false, false])
@@ -616,57 +742,58 @@ pub fn show(
             if let Some(edit) = st.edit.as_mut()
                 && edit.renaming.is_none()
             {
-                let r = ui.add_sized(
-                    [width - 8.0, ROW_H],
-                    egui::TextEdit::singleline(&mut edit.text),
+                name_row(ui, width, edit, t);
+            }
+            if rows.is_empty() && !st.loading && st.edit.is_none() {
+                let text = if st.entries.is_empty() {
+                    "This folder is empty."
+                } else {
+                    "Only dotfiles here, and they are hidden."
+                };
+                let (r, _) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::hover());
+                ui.painter().text(
+                    r.left_center() + vec2(PAD, 0.0),
+                    Align2::LEFT_CENTER,
+                    text,
+                    FontId::proportional(kit::META),
+                    t.text_dim,
                 );
-                if edit.focus {
-                    r.request_focus();
-                    edit.focus = false;
-                }
             }
             for e in rows.iter().take(MAX_ROWS) {
                 if let Some(edit) = st.edit.as_mut()
                     && edit.renaming.as_deref() == Some(e.name.as_str())
                 {
-                    let r = ui.add_sized(
-                        [width - 8.0, ROW_H],
-                        egui::TextEdit::singleline(&mut edit.text),
-                    );
-                    if edit.focus {
-                        r.request_focus();
-                        edit.focus = false;
-                    }
+                    name_row(ui, width, edit, t);
                     continue;
                 }
                 let (rect, resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
                 let selected = st.selection.contains(&e.name);
-                if selected {
-                    ui.painter().rect_filled(rect, 0.0, t.selected());
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, 0.0, t.hover);
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, true, selected, &e.name)
+                });
+                // The keyboard is on one row, even when several are selected.
+                let current = selected
+                    && (st.selection.len() == 1 || st.anchor.as_deref() == Some(e.name.as_str()));
+                if current && reveal {
+                    resp.scroll_to_me(None);
                 }
-                let mut x = rect.left() + 6.0;
-                // Type marker: folder icon or a small square for files.
-                if e.is_dir {
-                    super::icons::paint_fill(
-                        ui.painter(),
-                        egui::pos2(x + 6.0, rect.center().y),
-                        super::icons::FOLDER,
-                        13.0,
-                        t.accent,
-                    );
-                } else {
-                    ui.painter().rect_stroke(
-                        egui::Rect::from_center_size(
-                            egui::pos2(x + 6.0, rect.center().y),
-                            vec2(8.0, 10.0),
-                        ),
-                        1.0,
-                        egui::Stroke::new(1.0, t.text_dim),
-                        egui::StrokeKind::Middle,
-                    );
+                if !ui.is_rect_visible(rect) {
+                    continue;
                 }
+                let focused = (current && st.focused) || resp.has_focus();
+                paint_row(ui, rect, selected, resp.hovered(), focused, t);
+                let mut x = rect.left() + PAD;
+                icons::paint(
+                    ui.painter(),
+                    egui::pos2(x + 8.0, rect.center().y),
+                    if e.is_dir {
+                        icons::FOLDER
+                    } else {
+                        icons::FILE_TEXT
+                    },
+                    15.0,
+                    t.text_dim,
+                );
                 let mut name = e.name.clone();
                 if e.is_link {
                     name.push_str(" →");
@@ -676,12 +803,12 @@ pub fn show(
                 } else {
                     t.text
                 };
-                let shown = elide(ui, &name, &mono, name_w - 22.0);
+                let shown = elide(ui, &name, &font, name_w - (NAME_X - PAD) - 8.0);
                 ui.painter().text(
-                    egui::pos2(x + 16.0, rect.center().y),
+                    egui::pos2(rect.left() + NAME_X, rect.center().y),
                     Align2::LEFT_CENTER,
                     shown,
-                    mono.clone(),
+                    font.clone(),
                     fg,
                 );
                 x += name_w;
@@ -695,7 +822,7 @@ pub fn show(
                                 format_size(e.size)
                             },
                             Align2::RIGHT_CENTER,
-                            egui::pos2(x + w - 4.0, rect.center().y),
+                            egui::pos2(x + w - gap, rect.center().y),
                         ),
                         Col::Modified => (
                             fmt_time(e.mtime_ms),
@@ -708,7 +835,7 @@ pub fn show(
                             egui::pos2(x, rect.center().y),
                         ),
                         Col::Owner => (
-                            e.owner.clone(),
+                            elide(ui, &e.owner, &small, w),
                             Align2::LEFT_CENTER,
                             egui::pos2(x, rect.center().y),
                         ),
@@ -734,28 +861,50 @@ pub fn show(
                 let is_dir = e.is_dir;
                 let multi = st.selection.len() > 1;
                 resp.context_menu(|ui| {
-                    let mut item =
-                        |ui: &mut egui::Ui, label: &str, key: &'static str, enabled: bool| {
-                            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                    ui.set_min_width(210.0);
+                    let mut item = |ui: &mut egui::Ui,
+                                    icon: char,
+                                    label: &str,
+                                    shortcut: Option<&str>,
+                                    key: &'static str,
+                                    enabled: bool| {
+                        ui.add_enabled_ui(enabled, |ui| {
+                            if kit::menu_item(ui, Some(icon), label, shortcut, t).clicked() {
                                 menu_action = Some((name_c.clone(), key));
-                                ui.close();
                             }
-                        };
-                    item(ui, if is_dir { "Open" } else { "Download" }, "open", !multi);
-                    item(ui, "Download…", "download", true);
+                        });
+                    };
+                    if is_dir {
+                        item(ui, icons::FOLDER, "Open", Some("Enter"), "open", !multi);
+                    }
+                    item(ui, icons::DOWNLOAD, "Download…", None, "download", true);
                     ui.separator();
-                    item(ui, "Rename (F2)", "rename", !multi);
-                    item(ui, "Copy path", "copy", !multi);
-                    item(ui, "Delete… (Del)", "delete", true);
+                    item(ui, icons::PENCIL, "Rename", Some("F2"), "rename", !multi);
+                    item(ui, icons::COPY, "Copy path", None, "copy", !multi);
+                    item(ui, icons::TRASH, "Delete…", Some("Delete"), "delete", true);
                     ui.separator();
-                    item(ui, "Upload files…", "upload", true);
-                    item(ui, "New folder", "mkdir", true);
-                    item(ui, "Refresh (F5)", "refresh", true);
-                    item(ui, "cd here in terminal", "cd", true);
+                    item(ui, icons::UPLOAD, "Upload files…", None, "upload", true);
+                    item(ui, icons::FOLDER_PLUS, "New folder", None, "mkdir", true);
+                    item(ui, icons::REFRESH, "Refresh", Some("F5"), "refresh", true);
+                    item(
+                        ui,
+                        icons::TERMINAL,
+                        "Go to this folder in the terminal",
+                        None,
+                        "cd",
+                        true,
+                    );
                 });
             }
             if let Some(m) = cap_message(total) {
-                ui.label(egui::RichText::new(m).color(t.text_dim).size(11.0));
+                let (r, _) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::hover());
+                ui.painter().text(
+                    r.left_center() + vec2(PAD, 0.0),
+                    Align2::LEFT_CENTER,
+                    m,
+                    FontId::proportional(kit::META),
+                    t.text_dim,
+                );
             }
         });
     ui.allocate_rect(list_rect, Sense::hover());
@@ -850,7 +999,7 @@ pub fn show(
             });
         }
     }
-    if st.focused && !ui.ctx().egui_wants_keyboard_input() && st.edit.is_none() {
+    if st.focused && kit::keys_free(ui) && st.edit.is_none() {
         let keys: Vec<(Key, egui::Modifiers)> = ui.input(|i| {
             i.events
                 .iter()
@@ -923,87 +1072,143 @@ pub fn show(
                     if !m.shift {
                         st.anchor = Some(order[next].to_string());
                     }
+                    st.reveal = true;
                 }
                 _ => {}
             }
         }
     }
 
-    // Transfers.
     if !transfers.is_empty() {
-        ui.separator();
-        let active = transfers
-            .iter()
-            .filter(|r| r.outcome.is_none() && !r.cancelled)
-            .count();
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!("TRANSFERS · {active} active"))
-                    .size(10.5)
-                    .color(t.text_dim),
-            );
-            if ui
-                .add(
-                    egui::Button::new(egui::RichText::new("clear finished").size(10.5))
-                        .frame(false),
-                )
-                .clicked()
-            {
-                tcmds.push(TransferCmd::ClearFinished);
-            }
-        });
-        for r in transfers.iter().rev().take(8) {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(if r.up { "↑" } else { "↓" }).color(t.text_dim));
-                ui.label(egui::RichText::new(&r.name).size(11.0));
-                ui.with_layout(
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| match (&r.outcome, r.cancelled) {
-                        (_, true) => {
-                            ui.label(
-                                egui::RichText::new("cancelled")
-                                    .size(10.5)
-                                    .color(t.text_dim),
-                            );
-                        }
-                        (Some(Ok(())), _) => {
-                            ui.label(
-                                egui::RichText::new(format_size(r.total))
-                                    .size(10.5)
-                                    .color(t.success),
-                            );
-                        }
-                        (Some(Err(e)), _) => {
-                            ui.label(egui::RichText::new("failed").size(10.5).color(t.danger))
-                                .on_hover_text(e);
-                        }
-                        (None, _) => {
-                            if crate::ui::kit::icon_button_sized(
-                                ui,
-                                crate::ui::icons::X,
-                                "Cancel",
-                                false,
-                                true,
-                                22.0,
-                                &crate::ui::kit::tokens(ui),
-                            )
-                            .clicked()
-                            {
-                                tcmds.push(TransferCmd::Cancel(r.id));
-                            }
-                            let pct = (r.transferred * 100).checked_div(r.total).unwrap_or(0);
-                            ui.label(
-                                egui::RichText::new(format!("{pct}%"))
-                                    .size(10.5)
-                                    .color(t.text_dim),
-                            );
-                        }
-                    },
-                );
-            });
-        }
+        tcmds = transfers_list(ui, transfers, t);
     }
     (actions, tcmds)
+}
+
+/// The uploads and downloads under the file list, newest first.
+fn transfers_list(ui: &mut egui::Ui, transfers: &[TransferRow], t: &Tokens) -> Vec<TransferCmd> {
+    let mut out = Vec::new();
+    let width = ui.available_width();
+    let small = FontId::proportional(NOTE);
+    let active = transfers
+        .iter()
+        .filter(|r| r.outcome.is_none() && !r.cancelled)
+        .count();
+    let (hdr, _) = ui.allocate_exact_size(vec2(width, HEADER_H), Sense::hover());
+    let title = ui.painter().text(
+        hdr.left_center() + vec2(PAD, 0.0),
+        Align2::LEFT_CENTER,
+        "Transfers",
+        kit::semibold(kit::META),
+        t.text,
+    );
+    if active > 0 {
+        ui.painter().text(
+            egui::pos2(title.right() + 8.0, hdr.center().y),
+            Align2::LEFT_CENTER,
+            format!("{active} active"),
+            small.clone(),
+            t.text_dim,
+        );
+    }
+    if active < transfers.len() {
+        let galley =
+            ui.painter()
+                .layout_no_wrap("Clear finished".into(), small.clone(), t.text_dim);
+        let r = Rect::from_center_size(
+            egui::pos2(hdr.right() - PAD - galley.size().x / 2.0, hdr.center().y),
+            galley.size() + vec2(12.0, 8.0),
+        );
+        let resp = ui.interact(r, ui.scope_id().with("clear-finished"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear finished"));
+        let color = if resp.hovered() { t.text } else { t.text_dim };
+        if resp.hovered() {
+            ui.painter().rect_filled(r, RADIUS_S, t.selected());
+        }
+        if resp.has_focus() {
+            kit::hairline(ui.painter(), r, RADIUS_S, t.ring());
+        }
+        ui.painter().galley_with_override_text_color(
+            r.center() - galley.size() / 2.0,
+            galley,
+            color,
+        );
+        if resp.clicked() {
+            out.push(TransferCmd::ClearFinished);
+        }
+    }
+    for r in transfers.iter().rev().take(MAX_TRANSFERS) {
+        if transfer_row(ui, width, r, t) {
+            out.push(TransferCmd::Cancel(r.id));
+        }
+    }
+    out
+}
+
+/// One upload or download. True when its cancel button was clicked.
+fn transfer_row(ui: &mut egui::Ui, width: f32, r: &TransferRow, t: &Tokens) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, transfer_h(r)), Sense::hover());
+    let line = Rect::from_min_size(rect.min, vec2(width, ROW_H));
+    let mid = line.center().y;
+    let small = FontId::proportional(NOTE);
+    let mut right = line.right() - PAD;
+    let mut cancel = false;
+    let (note, color) = match (&r.outcome, r.cancelled) {
+        (_, true) => ("Cancelled".to_string(), t.text_dim),
+        (Some(Ok(())), _) => (format_size(r.total), t.text_dim),
+        (Some(Err(e)), _) => {
+            resp.on_hover_text(e);
+            ("Failed".to_string(), t.danger)
+        }
+        (None, _) => {
+            let b = Rect::from_center_size(egui::pos2(right - 6.0, mid), vec2(22.0, 22.0));
+            let x = ui.interact(b, ui.scope_id().with(("cancel", r.id)), Sense::click());
+            let label = format!("Cancel {}", r.name);
+            x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+            kit::paint_icon_button(ui, b, &x, icons::X, false, true, t);
+            if x.has_focus() {
+                kit::hairline(ui.painter(), b, RADIUS_S, t.ring());
+            }
+            cancel = x.on_hover_text("Cancel").clicked();
+            right = b.left() - 6.0;
+            let done = if r.total == 0 {
+                0.0
+            } else {
+                (r.transferred as f32 / r.total as f32).min(1.0)
+            };
+            let track = Rect::from_min_max(
+                egui::pos2(rect.left() + PAD, line.bottom()),
+                egui::pos2(rect.right() - PAD, line.bottom() + 3.0),
+            );
+            ui.painter().rect_filled(track, 1.5, t.selected());
+            if done > 0.0 {
+                let bar =
+                    Rect::from_min_size(track.min, vec2((track.width() * done).max(3.0), 3.0));
+                ui.painter().rect_filled(bar, 1.5, t.accent);
+            }
+            (format!("{}%", (done * 100.0) as u32), t.text_dim)
+        }
+    };
+    icons::paint(
+        ui.painter(),
+        egui::pos2(line.left() + PAD + 8.0, mid),
+        if r.up { icons::UPLOAD } else { icons::DOWNLOAD },
+        15.0,
+        t.text_dim,
+    );
+    let note = ui.painter().text(
+        egui::pos2(right, mid),
+        Align2::RIGHT_CENTER,
+        note,
+        small,
+        color,
+    );
+    let font = FontId::proportional(kit::META);
+    let x = line.left() + NAME_X;
+    let name = elide(ui, &r.name, &font, note.left() - 8.0 - x);
+    ui.painter()
+        .text(egui::pos2(x, mid), Align2::LEFT_CENTER, name, font, t.text);
+    cancel
 }
 
 #[cfg(test)]
@@ -1133,5 +1338,44 @@ mod tests {
     fn times_are_formatted() {
         assert_eq!(fmt_time(0), "");
         assert_eq!(fmt_time(1_798_761_599_000), "2026-12-31 23:59");
+    }
+
+    fn transfer(id: u64, name: &str, outcome: Option<Result<(), String>>) -> TransferRow {
+        TransferRow {
+            id,
+            name: name.into(),
+            up: id.is_multiple_of(2),
+            transferred: 340,
+            total: 1000,
+            outcome,
+            cancelled: false,
+        }
+    }
+
+    #[test]
+    fn a_transfer_can_be_cancelled_and_finished_ones_cleared() {
+        use egui_kittest::kittest::Queryable;
+        let out = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = out.clone();
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::new_ui(move |ui| {
+            if !std::mem::replace(&mut fonts, true) {
+                crate::fonts::install_fonts(ui.ctx());
+                return;
+            }
+            let rows = [
+                transfer(1, "a.cfg", Some(Ok(()))),
+                transfer(2, "b.cfg", None),
+            ];
+            let cmds = transfers_list(ui, &rows, &crate::theme::DARK);
+            seen.borrow_mut().extend(cmds);
+        });
+        h.run_steps(2);
+        h.get_by_label("Cancel b.cfg").click();
+        h.run_steps(2);
+        assert!(matches!(out.borrow()[..], [TransferCmd::Cancel(2)]));
+        h.get_by_label("Clear finished").click();
+        h.run_steps(2);
+        assert!(matches!(out.borrow()[..], [_, TransferCmd::ClearFinished]));
     }
 }

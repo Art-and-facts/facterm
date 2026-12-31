@@ -2,6 +2,7 @@
 
 use crate::settings::{TftpPrefs, low_port_hint};
 use crate::theme::Tokens;
+use crate::ui::{icons, kit, tool_parts as parts};
 use facterm_core::files::format_size;
 use facterm_tftp::{TftpEvent, TftpState};
 
@@ -31,6 +32,68 @@ pub fn url_hint(running: std::net::SocketAddr, lan_ip: Option<std::net::IpAddr>)
     }
 }
 
+/// One transfer: direction, file, peer, and how it went.
+fn transfer(ui: &mut egui::Ui, e: &TftpEvent, t: &Tokens) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), parts::ROW),
+        egui::Sense::hover(),
+    );
+    let [dir, file, peer, state] = parts::columns(rect, [16.0, 0.0, 112.0, 148.0]);
+    let (icon, tip) = if e.write {
+        (icons::UPLOAD, "Upload from the device")
+    } else {
+        (icons::DOWNLOAD, "Download to the device")
+    };
+    parts::cell(ui, dir, icons::rich(icon, 14.0).color(t.text_dim), false).on_hover_text(tip);
+    parts::cell(ui, file, parts::mono(&e.file), false);
+    parts::cell(
+        ui,
+        peer,
+        parts::mono(e.peer.ip().to_string()).color(t.text_dim),
+        false,
+    );
+    match &e.state {
+        TftpState::Done => {
+            let mut ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(state)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            ui.label(icons::rich(icons::CHECK_CIRCLE, 14.0).color(t.success));
+            ui.label(parts::meta(format!("Done · {}", format_size(e.bytes)), t));
+        }
+        TftpState::Error(m) => {
+            let mut ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(state)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            ui.label(icons::rich(icons::WARNING_CIRCLE, 14.0).color(t.danger));
+            ui.label(parts::meta("Failed", t)).on_hover_text(m);
+        }
+        TftpState::Active => match e.total.filter(|n| *n > 0) {
+            Some(total) => {
+                let done = (e.bytes as f32 / total as f32).clamp(0.0, 1.0);
+                let [bar, pct] = parts::columns(state, [0.0, 36.0]);
+                let bar = egui::Rect::from_center_size(bar.center(), egui::vec2(bar.width(), 4.0));
+                ui.painter().rect_filled(bar, 2.0, t.hover);
+                let filled = egui::vec2(bar.width() * done, bar.height());
+                ui.painter()
+                    .rect_filled(egui::Rect::from_min_size(bar.min, filled), 2.0, t.accent);
+                parts::cell(
+                    ui,
+                    pct,
+                    parts::meta(format!("{:.0} %", done * 100.0), t),
+                    true,
+                );
+            }
+            None => {
+                parts::cell(ui, state, parts::meta(format_size(e.bytes), t), true);
+            }
+        },
+    }
+}
+
 pub fn show(
     ctx: &egui::Context,
     open: &mut bool,
@@ -38,171 +101,118 @@ pub fn show(
     v: &View,
     t: &Tokens,
 ) -> Option<Action> {
-    use crate::ui::{icons, kit};
     let mut action = None;
-    let mut close = false;
-    egui::Window::new("TFTP server")
-        .open(open)
-        .title_bar(false)
-        .collapsible(false)
+    parts::window(ctx, "TFTP server", open, [560.0, 300.0])
         .resizable(false)
-        .default_width(580.0)
         .show(ctx, |ui| {
-            ui.set_width(560.0);
-            // Header: title, status pill, close.
-            ui.horizontal(|ui| {
-                kit::title(ui, "TFTP server");
-                ui.add_space(6.0);
-                let (text, color) = if v.running.is_some() {
-                    ("RUNNING", t.success)
-                } else {
-                    ("STOPPED", t.text_dim)
-                };
-                kit::chip(ui, text, color);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if kit::icon_button(ui, icons::X, "Close", false, t).clicked() {
-                        close = true;
-                    }
-                });
-            });
-            ui.add_space(10.0);
+            ui.set_width(560.0_f32.min(ctx.content_rect().width() - 56.0));
             let editable = v.running.is_none();
-            ui.add_enabled_ui(editable, |ui| {
-                ui.horizontal(|ui| {
-                    kit::field_label(ui, "Folder", 100.0);
-                    let mut root = p.root.clone().unwrap_or_default();
-                    if ui
-                        .add_sized(
-                            [360.0, 28.0],
-                            egui::TextEdit::singleline(&mut root).hint_text("folder to serve"),
-                        )
-                        .changed()
-                    {
-                        p.root = Some(root).filter(|r| !r.trim().is_empty());
-                    }
-                    if kit::icon_button(ui, icons::FOLDER_SIMPLE, "Browse…", false, t).clicked()
-                        && let Some(dir) = rfd::FileDialog::new()
-                            .set_title("Folder to serve over TFTP")
-                            .pick_folder()
-                    {
-                        p.root = Some(dir.to_string_lossy().into_owned());
-                    }
-                });
-                ui.horizontal(|ui| {
-                    kit::field_label(ui, "Listen on", 100.0);
-                    ui.add_sized([150.0, 28.0], egui::TextEdit::singleline(&mut p.bind))
-                        .on_hover_text("0.0.0.0 = every network interface");
-                    ui.label("port");
-                    let mut port = p.port.to_string();
-                    if ui
-                        .add_sized([64.0, 28.0], egui::TextEdit::singleline(&mut port))
-                        .changed()
-                        && let Ok(n) = port.trim().parse::<u16>()
-                    {
-                        p.port = n;
-                    }
-                });
-                kit::toggle_row(
-                    ui,
-                    &mut p.allow_write,
-                    "Allow uploads",
-                    Some("Devices can write files into the folder."),
-                    t,
-                );
-            });
-            if editable && let Some(h) = low_port_hint(p.port) {
-                ui.colored_label(t.warning, h);
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| match v.running {
-                Some(addr) => {
-                    if kit::danger_button(ui, "Stop", t).clicked() {
-                        action = Some(Action::Stop);
-                    }
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(url_hint(addr, v.lan_ip))
-                            .monospace()
-                            .color(t.success),
-                    );
-                }
-                None => {
-                    let ready = p.root.is_some();
-                    let r = ui.add_enabled_ui(ready, |ui| {
-                        kit::primary_button_icon(ui, icons::PLAY, "Start", t)
+            kit::card(ui, t, |ui| {
+                ui.add_space(4.0);
+                ui.add_enabled_ui(editable, |ui| {
+                    parts::form_row(ui, "Folder", |ui| {
+                        let mut root = p.root.clone().unwrap_or_default();
+                        let width = ui.available_width() - 36.0;
+                        let edit =
+                            egui::TextEdit::singleline(&mut root).hint_text("Folder to serve");
+                        if parts::named(parts::field(ui, edit, width, t), "Folder").changed() {
+                            p.root = Some(root).filter(|r| !r.trim().is_empty());
+                        }
+                        if kit::icon_button(ui, icons::FOLDER_SIMPLE, "Browse…", false, t).clicked()
+                            && let Some(dir) = rfd::FileDialog::new()
+                                .set_title("Folder to serve over TFTP")
+                                .pick_folder()
+                        {
+                            p.root = Some(dir.to_string_lossy().into_owned());
+                        }
                     });
-                    if r.inner
+                    parts::form_row(ui, "Listen on", |ui| {
+                        let bind = egui::TextEdit::singleline(&mut p.bind);
+                        parts::named(parts::field(ui, bind, 160.0, t), "Listen on")
+                            .on_hover_text("0.0.0.0 = every network interface");
+                        ui.label(egui::RichText::new("port").color(t.text_dim));
+                        let mut port = p.port.to_string();
+                        let edit = egui::TextEdit::singleline(&mut port);
+                        if parts::named(parts::field(ui, edit, 64.0, t), "Port").changed()
+                            && let Ok(n) = port.trim().parse::<u16>()
+                        {
+                            p.port = n;
+                        }
+                    });
+                    kit::card_line(ui, t);
+                    kit::toggle_row(
+                        ui,
+                        &mut p.allow_write,
+                        "Allow uploads",
+                        Some("Devices can write files into the folder."),
+                        t,
+                    );
+                });
+                ui.add_space(4.0);
+            });
+            if editable && let Some(h) = low_port_hint(&p.bind, p.port) {
+                parts::notice(ui, icons::WARNING, t.warning, h);
+            }
+            if let Some(e) = v.error {
+                parts::error(ui, e, t);
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                match v.running {
+                    Some(addr) => {
+                        parts::status(ui, t.success, "Running", t);
+                        ui.label(parts::mono(url_hint(addr, v.lan_ip)));
+                    }
+                    None => {
+                        let text = if p.root.is_some() {
+                            "Stopped"
+                        } else {
+                            "Stopped. Choose a folder to start."
+                        };
+                        parts::status(ui, t.text_dim, text, t);
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if v.running.is_some() {
+                        if kit::secondary_button_icon(ui, icons::STOP, "Stop", t).clicked() {
+                            action = Some(Action::Stop);
+                        }
+                    } else if ui
+                        .add_enabled_ui(p.root.is_some(), |ui| {
+                            kit::primary_button_icon(ui, icons::PLAY, "Start", t)
+                        })
+                        .inner
                         .on_disabled_hover_text("Choose a folder first")
                         .clicked()
                     {
                         action = Some(Action::Start);
                     }
-                }
-            });
-            if let Some(e) = v.error {
-                ui.colored_label(t.danger, e);
-            }
-            ui.add_space(12.0);
-            kit::section_header(ui, "Transfers", t);
-            if v.log.is_empty() {
-                ui.label(egui::RichText::new("No transfers yet.").color(t.text_dim));
-            }
-            egui::ScrollArea::vertical()
-                .max_height(240.0)
-                .show(ui, |ui| {
-                    for e in v.log.iter().rev() {
-                        ui.horizontal(|ui| {
-                            let (icon, tip) = if e.write {
-                                (icons::UPLOAD, "Upload from the device")
-                            } else {
-                                (icons::DOWNLOAD, "Download to the device")
-                            };
-                            ui.label(icons::rich(icon, 14.0).color(t.text_dim))
-                                .on_hover_text(tip);
-                            ui.monospace(&e.file);
-                            ui.label(
-                                egui::RichText::new(e.peer.ip().to_string()).color(t.text_dim),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| match &e.state {
-                                    TftpState::Done => {
-                                        ui.label(
-                                            icons::rich(icons::CHECK_CIRCLE, 13.0).color(t.success),
-                                        );
-                                        ui.colored_label(t.success, format_size(e.bytes));
-                                    }
-                                    TftpState::Error(m) => {
-                                        ui.label(
-                                            icons::rich(icons::WARNING_CIRCLE, 13.0)
-                                                .color(t.danger),
-                                        );
-                                        ui.colored_label(t.danger, "failed").on_hover_text(m);
-                                    }
-                                    TftpState::Active => match e.total.filter(|t| *t > 0) {
-                                        Some(tot) => {
-                                            let frac =
-                                                (e.bytes as f32 / tot as f32).clamp(0.0, 1.0);
-                                            ui.add(
-                                                egui::ProgressBar::new(frac)
-                                                    .desired_width(120.0)
-                                                    .corner_radius(crate::theme::RADIUS_S)
-                                                    .show_percentage(),
-                                            );
-                                        }
-                                        None => {
-                                            ui.label(format_size(e.bytes));
-                                        }
-                                    },
-                                },
-                            );
-                        });
-                    }
                 });
+            });
+            ui.add_space(4.0);
+            kit::section_header(ui, "Transfers", t);
+            kit::card(ui, t, |ui| {
+                if v.log.is_empty() {
+                    parts::help(
+                        ui,
+                        "No transfer yet. Start the server, then copy a file from the device.",
+                        t,
+                    );
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(200.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for (i, e) in v.log.iter().rev().enumerate() {
+                            if i > 0 {
+                                kit::card_line(ui, t);
+                            }
+                            transfer(ui, e, t);
+                        }
+                    });
+            });
         });
-    if close {
-        *open = false;
-    }
     action
 }
 

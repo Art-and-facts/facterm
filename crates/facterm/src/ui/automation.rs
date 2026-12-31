@@ -5,7 +5,7 @@
 
 use crate::headless::Link;
 use crate::theme::Tokens;
-use crate::ui::{icons, kit};
+use crate::ui::{icons, kit, tool_parts as parts};
 use facterm_core::profile::SessionProfile;
 use facterm_core::snippets::{
     RiskLevel, RunHistory, RunMode, RunPlan, RunRecord, Snippet, SnippetLibrary, TargetRef,
@@ -186,6 +186,340 @@ fn risk_color(l: RiskLevel, t: &Tokens) -> egui::Color32 {
     }
 }
 
+fn risk_word(l: RiskLevel) -> &'static str {
+    match l {
+        RiskLevel::Safe => "Safe",
+        RiskLevel::Caution => "Caution",
+        RiskLevel::Dangerous => "Dangerous",
+    }
+}
+
+fn new_snippet(st: &mut AutomationUi) {
+    let s = Snippet::new("New snippet", "uptime", now());
+    st.selected = Some(s.id.clone());
+    st.lib.upsert(s, now());
+    st.dirty = true;
+    st.confirm = false;
+}
+
+fn library(ui: &mut egui::Ui, st: &mut AutomationUi, t: &Tokens) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        ui.set_height(30.0);
+        if kit::icon_button_sized(ui, icons::PLUS, "New snippet", false, true, 30.0, t).clicked() {
+            new_snippet(st);
+        }
+        kit::search_field(
+            ui,
+            &mut st.filter,
+            "Search snippets",
+            egui::Id::unique("snip-filter"),
+            t,
+        );
+    });
+    ui.add_space(4.0);
+    let mut picked = None;
+    egui::ScrollArea::vertical()
+        .id_salt("snips")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let found = st.lib.search(&st.filter);
+            if found.is_empty() && !st.filter.trim().is_empty() {
+                parts::help(ui, "No snippet matches.", t);
+            }
+            for s in found {
+                let on = st.selected.as_deref() == Some(&s.id);
+                let r = ui
+                    .push_id(&s.id, |ui| {
+                        parts::row(ui, &s.name, on, parts::ROW_TALL, t, |ui| {
+                            let risk = s.risk().level;
+                            let word = if s.folder.is_empty() {
+                                risk_word(risk).to_string()
+                            } else {
+                                format!("{} · {}", risk_word(risk), s.folder)
+                            };
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.spacing_mut().interact_size.y = 0.0;
+                                ui.add_space(5.0);
+                                ui.add(egui::Label::new(&s.name).truncate());
+                                parts::status(ui, risk_color(risk, t), &word, t);
+                            });
+                        })
+                    })
+                    .inner;
+                if r.clicked() {
+                    picked = Some(s.id.clone());
+                }
+            }
+        });
+    if picked.is_some() {
+        st.selected = picked;
+        st.confirm = false;
+    }
+}
+
+/// Name, folder, commands and description of the snippet `id`.
+fn snippet_form(ui: &mut egui::Ui, st: &mut AutomationUi, s: &mut Snippet, t: &Tokens) {
+    let before = s.clone();
+    parts::form_row(ui, "Name", |ui| {
+        let width = ui.available_width() - 36.0;
+        let edit = egui::TextEdit::singleline(&mut s.name);
+        parts::named(parts::field(ui, edit, width, t), "Name");
+        if kit::icon_button(ui, icons::TRASH, "Delete snippet", false, t).clicked() {
+            st.lib.remove(&s.id);
+            st.selected = None;
+            st.dirty = true;
+        }
+    });
+    if st.selected.is_none() {
+        return;
+    }
+    parts::form_row(ui, "Folder", |ui| {
+        let width = ui.available_width();
+        let edit = egui::TextEdit::singleline(&mut s.folder).hint_text("None");
+        parts::named(parts::field(ui, edit, width, t), "Folder");
+    });
+    parts::form_row(ui, "Description", |ui| {
+        let width = ui.available_width();
+        let edit = egui::TextEdit::singleline(&mut s.description).hint_text("What it is for");
+        parts::named(parts::field(ui, edit, width, t), "Description");
+    });
+    let edit = egui::TextEdit::multiline(&mut s.body)
+        .font(egui::FontId::monospace(kit::BODY))
+        .desired_rows(5)
+        .hint_text("One command per line");
+    parts::named(parts::text_area(ui, edit, t), "Commands");
+    if *s != before {
+        st.lib.upsert(s.clone(), now());
+        st.dirty = true;
+        st.confirm = false;
+    }
+    let risk = s.risk();
+    ui.horizontal_wrapped(|ui| {
+        parts::status(ui, risk_color(risk.level, t), risk_word(risk.level), t);
+        for r in risk.reasons.iter().take(3) {
+            ui.label(parts::meta(format!("· {r}"), t));
+        }
+    });
+}
+
+/// Where and how the snippet runs.
+fn run_options(
+    ui: &mut egui::Ui,
+    st: &mut AutomationUi,
+    s: &Snippet,
+    ssh: &[&SessionProfile],
+    t: &Tokens,
+) {
+    ui.add_space(4.0);
+    if ssh.is_empty() {
+        parts::help(
+            ui,
+            "No SSH session is saved yet. Save one to run snippets on it.",
+            t,
+        );
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("targets")
+        .max_height(96.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                for p in ssh {
+                    let mut on = st.targets.contains(&p.id);
+                    if parts::check(ui, &mut on, &p.name, t).changed() {
+                        if on {
+                            st.targets.insert(p.id.clone());
+                        } else {
+                            st.targets.remove(&p.id);
+                        }
+                    }
+                }
+            });
+        });
+    for v in s.variables().into_iter().filter(|v| !v.builtin) {
+        parts::form_row(ui, &v.name, |ui| {
+            let width = ui.available_width();
+            let e = st
+                .values
+                .entry(v.name.clone())
+                .or_insert_with(|| v.default.clone().unwrap_or_default());
+            let edit = egui::TextEdit::singleline(e);
+            parts::named(parts::field(ui, edit, width, t), &v.name);
+        });
+    }
+    kit::card_line(ui, t);
+    parts::form_row(ui, "Order", |ui| {
+        kit::segmented(
+            ui,
+            &mut st.parallel,
+            &[(false, None, "One by one"), (true, None, "In parallel")],
+            t,
+        );
+        if st.parallel {
+            if st.max == 0 {
+                st.max = 4;
+            }
+            ui.label(egui::RichText::new("at most").color(t.text_dim));
+            let max = ui.add(egui::DragValue::new(&mut st.max).range(1..=64));
+            parts::named(max, "Sessions at the same time");
+        }
+    });
+    kit::card_line(ui, t);
+    kit::toggle_row(
+        ui,
+        &mut st.stop_on_error,
+        "Stop at the first error",
+        Some("The sessions left are skipped."),
+        t,
+    );
+    ui.add_space(4.0);
+}
+
+fn run_ui(
+    ui: &mut egui::Ui,
+    st: &mut AutomationUi,
+    s: &Snippet,
+    ssh: &[&SessionProfile],
+    t: &Tokens,
+) {
+    kit::section_header(ui, "Run on", t);
+    kit::card(ui, t, |ui| run_options(ui, st, s, ssh, t));
+    let targets: Vec<TargetRef> = ssh
+        .iter()
+        .filter(|p| st.targets.contains(&p.id))
+        .map(|p| {
+            let sp = p.ssh().cloned().unwrap_or_default();
+            TargetRef {
+                session_id: p.id.clone(),
+                name: p.name.clone(),
+                host: sp.host,
+                user: sp.username,
+            }
+        })
+        .collect();
+    let risk = s.risk().level;
+    if risk != RiskLevel::Safe
+        && let Some(first) = targets.first()
+    {
+        parts::notice(
+            ui,
+            icons::WARNING,
+            risk_color(risk, t),
+            &format!(
+                "Read what will run on {}. Shown as it runs on {}:",
+                parts::plural(targets.len(), "session"),
+                first.name
+            ),
+        );
+        let rendered = facterm_core::snippets::render_for(&s.body, &st.values, first, now())
+            .unwrap_or_else(|m| format!("(missing values: {})", m.0.join(", ")));
+        parts::code_frame(ui, t, |ui| {
+            ui.add(egui::Label::new(parts::mono(rendered)).wrap());
+        });
+        parts::check(
+            ui,
+            &mut st.confirm,
+            "I reviewed these commands and want to run them",
+            t,
+        );
+    }
+    let can = !targets.is_empty() && st.run.is_none() && (risk == RiskLevel::Safe || st.confirm);
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let why = if st.run.is_some() {
+            "A run is in progress"
+        } else if targets.is_empty() {
+            "Choose a session first"
+        } else {
+            "Review the commands first"
+        };
+        let go = ui
+            .add_enabled_ui(can, |ui| {
+                kit::primary_button_icon(ui, icons::PLAY, "Run", t)
+            })
+            .inner
+            .on_disabled_hover_text(why);
+        if go.clicked() && can {
+            let plan = RunPlan {
+                targets,
+                mode: if st.parallel {
+                    RunMode::Parallel {
+                        max_concurrency: st.max.max(1),
+                    }
+                } else {
+                    RunMode::Sequential
+                },
+                stop_on_error: st.stop_on_error,
+                ..RunPlan::default()
+            };
+            st.run = Some(Run {
+                snippet: s.clone(),
+                plan,
+                values: st.values.clone(),
+                started: now(),
+                results: None,
+                total: 0,
+                done: Default::default(),
+            });
+            st.confirm = false;
+        }
+        if let Some(r) = &st.run {
+            ui.spinner();
+            ui.label(match &r.results {
+                None => "Connecting…".to_string(),
+                Some(x) => format!("{} of {} done", x.lock().len(), r.total),
+            });
+        }
+    });
+}
+
+fn results(ui: &mut egui::Ui, rec: &RunRecord, t: &Tokens) {
+    let (ok, fail) = rec.summary();
+    kit::section_header(ui, &format!("Last run: {}", rec.snippet_name), t);
+    kit::card(ui, t, |ui| {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            parts::status(ui, t.success, &format!("{ok} succeeded"), t);
+            if fail > 0 {
+                parts::status(ui, t.danger, &format!("{fail} failed"), t);
+            }
+        });
+        let groups = compare_outputs(&rec.results);
+        if groups.len() > 1 {
+            parts::notice(
+                ui,
+                icons::GIT_DIFF,
+                t.warning,
+                &format!("The sessions gave {} different outputs.", groups.len()),
+            );
+        }
+        for g in &groups {
+            let title = format!(
+                "{}: {}",
+                parts::plural(g.targets.len(), "session"),
+                g.targets.join(", ")
+            );
+            ui.collapsing(title, |ui| {
+                parts::code_frame(ui, t, |ui| {
+                    ui.add(egui::Label::new(parts::mono(&g.output)).wrap());
+                });
+            });
+        }
+        for r in rec.results.iter().filter(|r| !r.success()) {
+            let why = match (&r.error, r.exit) {
+                (Some(e), _) => e.clone(),
+                (None, Some(code)) => format!("ended with exit code {code}"),
+                (None, None) => "ended without an exit code".into(),
+            };
+            parts::error(ui, &format!("{}: {why}", r.target.name), t);
+        }
+        ui.add_space(4.0);
+    });
+}
+
 pub fn show(
     ctx: &egui::Context,
     open: &mut bool,
@@ -193,169 +527,57 @@ pub fn show(
     ssh: &[&SessionProfile],
     t: &Tokens,
 ) {
-    egui::Window::new("Snippets and automation")
-        .open(open)
-        .collapsible(false)
-        .default_size([960.0, 600.0])
+    parts::window(ctx, "Snippets and automation", open, [900.0, 600.0])
+        .min_width(620.0)
         .show(ctx, |ui| {
-            ui.horizontal_top(|ui| {
-                // Library.
-                ui.vertical(|ui| {
-                    ui.set_width(220.0);
-                    kit::search_field(ui, &mut st.filter, "Search snippets", egui::Id::unique("snip-filter"), t);
-                    if kit::secondary_button_icon(ui, icons::PLUS, "New snippet", t).clicked() {
-                        let s = Snippet::new("New snippet", "uptime", now());
-                        st.selected = Some(s.id.clone());
-                        st.lib.upsert(s, now());
-                        st.dirty = true;
+            let [mut left, mut right] = parts::split(ui, 220.0, t);
+            library(&mut left, st, t);
+            let ui = &mut right;
+            let Some(mut s) = st.selected.as_ref().and_then(|id| st.lib.get(id)).cloned() else {
+                st.selected = None;
+                let text = if st.lib.snippets.is_empty() {
+                    "No snippet yet. A snippet is a set of commands you can run on several sessions at once."
+                } else {
+                    "Choose a snippet on the left, or create one."
+                };
+                parts::empty(ui, icons::CODE, text, t, |ui| {
+                    if kit::primary_button_icon(ui, icons::PLUS, "New snippet", t).clicked() {
+                        new_snippet(st);
                     }
-                    egui::ScrollArea::vertical().id_salt("snips").max_height(460.0).show(ui, |ui| {
-                        for s in st.lib.search(&st.filter) {
-                            let r = s.risk();
-                            ui.horizontal(|ui| {
-                                let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                                ui.painter().circle_filled(rect.center(), 3.5, risk_color(r.level, t));
-                                let label = if s.folder.is_empty() { s.name.clone() } else { format!("{}/{}", s.folder, s.name) };
-                                if ui.selectable_label(st.selected.as_deref() == Some(&s.id), label).clicked() {
-                                    st.selected = Some(s.id.clone());
-                                    st.confirm = false;
-                                }
-                            });
-                        }
-                    });
-                });
-                ui.separator();
-                let Some(id) = st.selected.clone() else {
-                    ui.label(egui::RichText::new("Choose or create a snippet. Use {{name}} or {{name|default}} for values asked at run time; {{host}}, {{user}}, {{session}} and {{date}} are filled per session.").color(t.text_dim));
-                    return;
-                };
-                let Some(mut s) = st.lib.get(&id).cloned() else {
-                    st.selected = None;
-                    return;
-                };
-                ui.vertical(|ui| {
-                    let before = s.clone();
-                    ui.horizontal(|ui| {
-                        kit::field_label(ui, "Name", 80.0);
-                        ui.add_sized([240.0, 24.0], egui::TextEdit::singleline(&mut s.name));
-                        kit::field_label(ui, "Folder", 50.0);
-                        ui.add_sized([160.0, 24.0], egui::TextEdit::singleline(&mut s.folder));
-                        if kit::icon_button(ui, icons::TRASH, "Delete snippet", false, t).clicked() {
-                            st.lib.remove(&id);
-                            st.selected = None;
-                            st.dirty = true;
-                        }
-                    });
-                    ui.add_sized(
-                        [ui.available_width(), 110.0],
-                        egui::TextEdit::multiline(&mut s.body).font(egui::TextStyle::Monospace).hint_text("one command per line"),
+                    ui.add_space(8.0);
+                    ui.set_max_width(420.0);
+                    parts::help(
+                        ui,
+                        "Write {{name}} or {{name|default}} for a value asked at run time. {{host}}, {{user}}, {{session}} and {{date}} are filled for each session.",
+                        t,
                     );
-                    ui.add(egui::TextEdit::singleline(&mut s.description).hint_text("description").desired_width(f32::INFINITY));
-                    if s != before {
-                        st.lib.upsert(s.clone(), now());
-                        st.dirty = true;
-                        st.confirm = false;
-                    }
-                    let risk = s.risk();
-                    ui.horizontal(|ui| {
-                        kit::chip(ui, match risk.level {
-                            RiskLevel::Safe => "safe",
-                            RiskLevel::Caution => "caution",
-                            RiskLevel::Dangerous => "dangerous",
-                        }, risk_color(risk.level, t));
-                        for r in risk.reasons.iter().take(3) {
-                            ui.label(egui::RichText::new(r).size(11.0).color(t.text_dim));
-                        }
-                    });
-                    ui.separator();
-                    // Targets.
-                    ui.label(egui::RichText::new("Run on").strong());
-                    egui::ScrollArea::vertical().id_salt("targets").max_height(90.0).show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            for p in ssh {
-                                let mut on = st.targets.contains(&p.id);
-                                if ui.checkbox(&mut on, &p.name).changed() {
-                                    if on { st.targets.insert(p.id.clone()); } else { st.targets.remove(&p.id); }
-                                }
-                            }
-                        });
-                    });
-                    let vars: Vec<_> = s.variables().into_iter().filter(|v| !v.builtin).collect();
-                    for v in &vars {
-                        ui.horizontal(|ui| {
-                            kit::field_label(ui, &v.name, 120.0);
-                            let e = st.values.entry(v.name.clone()).or_insert_with(|| v.default.clone().unwrap_or_default());
-                            ui.add_sized([220.0, 22.0], egui::TextEdit::singleline(e));
-                        });
-                    }
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut st.parallel, "Parallel");
-                        if st.parallel {
-                            if st.max == 0 { st.max = 4; }
-                            ui.label("at most");
-                            ui.add(egui::DragValue::new(&mut st.max).range(1..=64));
-                        }
-                        ui.checkbox(&mut st.stop_on_error, "Stop at the first error");
-                    });
-                    let targets: Vec<TargetRef> = ssh
-                        .iter()
-                        .filter(|p| st.targets.contains(&p.id))
-                        .map(|p| {
-                            let sp = p.ssh().cloned().unwrap_or_default();
-                            TargetRef { session_id: p.id.clone(), name: p.name.clone(), host: sp.host, user: sp.username }
-                        })
-                        .collect();
-                    if risk.level != RiskLevel::Safe && !targets.is_empty() {
-                        egui::Frame::new().fill(t.card).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                            ui.colored_label(risk_color(risk.level, t), "Preview of what will run:");
-                            let first = &targets[0];
-                            let rendered = facterm_core::snippets::render_for(&s.body, &st.values, first, now())
-                                .unwrap_or_else(|m| format!("(missing values: {})", m.0.join(", ")));
-                            ui.label(egui::RichText::new(format!("on {} ({} session(s) in total):\n{rendered}", first.name, targets.len())).monospace().size(11.0));
-                            ui.checkbox(&mut st.confirm, "I reviewed these commands and want to run them");
-                        });
-                    }
-                    let busy = st.run.is_some();
-                    let can = !targets.is_empty() && !busy && (risk.level == RiskLevel::Safe || st.confirm);
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled_ui(can, |ui| kit::primary_button_icon(ui, icons::PLAY, "Run", t)).inner.clicked() && can {
-                            let plan = RunPlan {
-                                targets,
-                                mode: if st.parallel { RunMode::Parallel { max_concurrency: st.max.max(1) } } else { RunMode::Sequential },
-                                stop_on_error: st.stop_on_error,
-                                ..RunPlan::default()
-                            };
-                            st.run = Some(Run { snippet: s.clone(), plan, values: st.values.clone(), started: now(), results: None, total: 0, done: Default::default() });
-                            st.confirm = false;
-                        }
-                        if let Some(r) = &st.run {
-                            ui.spinner();
-                            let n = r.results.as_ref().map_or(0, |x| x.lock().len());
-                            ui.label(if r.results.is_none() { "connecting…".to_string() } else { format!("{n} / {} done", r.total) });
-                        }
-                    });
-                    ui.separator();
-                    // Results.
-                    if let Some(rec) = &st.last {
-                        let (ok, fail) = rec.summary();
-                        ui.label(egui::RichText::new(format!("Last run: {} — {ok} succeeded, {fail} failed", rec.snippet_name)).strong());
-                        egui::ScrollArea::vertical().id_salt("results").max_height(200.0).show(ui, |ui| {
-                            let groups = compare_outputs(&rec.results);
-                            if groups.len() > 1 {
-                                ui.label(egui::RichText::new(format!("{} different outputs:", groups.len())).color(t.warning));
-                            }
-                            for g in &groups {
-                                ui.collapsing(format!("{} session(s): {}", g.targets.len(), g.targets.join(", ")), |ui| {
-                                    ui.label(egui::RichText::new(&g.output).monospace().size(11.0));
-                                });
-                            }
-                            for r in rec.results.iter().filter(|r| !r.success()) {
-                                ui.colored_label(t.danger, format!("{}: {}", r.target.name, r.error.clone().unwrap_or_else(|| format!("exit {:?}", r.exit))));
-                            }
-                        });
-                    }
-                    ui.label(egui::RichText::new(format!("{} run(s) in the history (outputs redacted).", st.history.runs.len())).size(11.0).color(t.text_dim));
                 });
-            });
+                return;
+            };
+            egui::ScrollArea::vertical()
+                .id_salt("snippet")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    // Room for the scroll bar and the focus outlines.
+                    ui.set_width(ui.available_width() - 8.0);
+                    snippet_form(ui, st, &mut s, t);
+                    if st.selected.is_none() {
+                        return;
+                    }
+                    ui.add_space(4.0);
+                    run_ui(ui, st, &s, ssh, t);
+                    if let Some(rec) = &st.last {
+                        ui.add_space(4.0);
+                        results(ui, rec, t);
+                    }
+                    parts::help(
+                        ui,
+                        &format!(
+                            "{} in the history (outputs redacted).",
+                            parts::plural(st.history.runs.len(), "run")
+                        ),
+                        t,
+                    );
+                });
         });
 }
