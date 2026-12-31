@@ -213,7 +213,7 @@ fn shots() {
 
 use crate::shortcuts::{Os, match_shortcut};
 use crate::ui::dialogs::Pending;
-use egui::{Event, Key, Modifiers, PointerButton, Pos2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use facterm_core::layout::{PaneNode, SplitDir};
 use facterm_core::profile::TagColor;
@@ -661,6 +661,76 @@ fn shortcuts_close_the_sheet_they_opened() {
     assert!(a.h.state().palette.is_some());
     a.press(AppCommand::OpenPalette);
     assert!(a.h.state().palette.is_none());
+}
+
+/// The slider moves with the size it sets: applied while it is held, each
+/// step puts another value under the pointer, and every terminal is resized.
+#[test]
+fn sizes_apply_when_the_slider_is_let_go() {
+    use egui_kittest::kittest::NodeT as _;
+    let mut a = app(1200.0, 800.0);
+    let pane = a.open("web-01");
+    a.h.state_mut().settings_section = crate::ui::settings::Section::Appearance;
+    a.run(AppCommand::OpenSettings).frames(20);
+    let rail = |a: &TestApp, name: &str| {
+        a.h.query_all_by_label(name)
+            .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Slider)
+            .unwrap()
+            .rect()
+    };
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let sizes = |a: &TestApp| (a.h.ctx.zoom_factor(), a.h.state().sizes[&pane]);
+    for name in ["Interface size", "Terminal font size"] {
+        let r = rail(&a, name);
+        let before = sizes(&a);
+        // A window keeps its pixels when the zoom changes, and so does the
+        // pointer that rests on them.
+        let hold = r.left_center() + vec2(r.width() * 0.75, 0.0);
+        let mut seen = vec![before];
+        a.h.event(Event::PointerMoved(r.center()));
+        a.h.event(button(r.center(), true));
+        for _ in 0..12 {
+            let zoom = a.h.ctx.zoom_factor();
+            a.h.set_size(vec2(1200.0, 800.0) / zoom);
+            a.h.event(Event::PointerMoved(hold / zoom));
+            a.h.step();
+            if *seen.last().unwrap() != sizes(&a) {
+                seen.push(sizes(&a));
+            }
+        }
+        assert_eq!(seen, [before], "{name} while held");
+        a.h.event(button(hold, false));
+        a.frames(3);
+        assert_ne!(sizes(&a), before, "{name} once let go");
+        a.h.state_mut().settings.ui_scale = 1.0;
+        a.frames(3);
+    }
+    // Typing "120" passes by 1 % and 12 %.
+    a.h.set_size(vec2(1200.0, 800.0));
+    a.frames(3);
+    let at =
+        a.h.query_all_by_label("Interface size")
+            .find(|n| n.accesskit_node().role() == egui::accesskit::Role::SpinButton)
+            .unwrap()
+            .rect()
+            .center();
+    a.h.event(Event::PointerMoved(at));
+    a.h.event(button(at, true));
+    a.h.step();
+    a.h.event(button(at, false));
+    a.frames(2);
+    a.h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    for c in ["1", "2", "0"] {
+        a.type_text(c);
+        assert_eq!(a.h.ctx.zoom_factor(), 1.0, "typed {c}");
+    }
+    a.key(Key::Enter);
+    assert!((a.h.ctx.zoom_factor() - 1.2).abs() < 0.001);
 }
 
 #[test]

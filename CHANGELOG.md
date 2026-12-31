@@ -24,6 +24,7 @@
 
 ### Fixed
 - Dragging a tab to reorder it works again.
+- The interface size and terminal font size apply when their slider is let go. The interface size used to jump about and stutter under the pointer.
 - Keys typed while a question is on screen no longer reach the device behind it.
 - Side panels leave room for the terminal in a narrow window; the sidebar makes way first.
 - Agent connector: a request with a wrong token gets its "401" answer on Windows instead of a reset connection.

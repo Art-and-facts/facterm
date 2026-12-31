@@ -868,6 +868,34 @@ pub fn name_field(r: &egui::Response, name: &str) {
     r.ctx.accesskit_node_builder(r.id, |n| n.set_label(name));
 }
 
+/// Edits a size with a number and a slider, and applies it once they are let
+/// go. Both sizes here move the slider or resize every terminal, on the remote
+/// side too: applied on the way, the slider would run from under the pointer.
+fn size(
+    ui: &mut egui::Ui,
+    name: &str,
+    value: &mut f32,
+    number: impl FnOnce(&mut egui::Ui, &mut f32) -> egui::Response,
+    slider: impl FnOnce(&mut egui::Ui, &mut f32) -> egui::Response,
+) {
+    let id = ui.scope_id().with(("held", name));
+    let pass = ui.ctx().cumulative_pass_nr();
+    // A value left behind by a sheet closed halfway is not taken up again.
+    let mut v = ui
+        .data(|d| d.get_temp::<(u64, f32)>(id))
+        .filter(|(at, _)| at + 1 >= pass)
+        .map_or(*value, |(_, v)| v);
+    let n = number(ui, &mut v);
+    let s = slider(ui, &mut v);
+    let held = n.has_focus() || n.is_pointer_button_down_on() || s.is_pointer_button_down_on();
+    if held {
+        ui.data_mut(|d| d.insert_temp(id, (pass, v)));
+    } else {
+        ui.data_mut(|d| d.remove::<(u64, f32)>(id));
+        *value = v;
+    }
+}
+
 fn slider(
     ui: &mut egui::Ui,
     value: &mut f32,
@@ -875,7 +903,7 @@ fn slider(
     step: f64,
     name: &str,
     t: &Tokens,
-) {
+) -> egui::Response {
     ui.spacing_mut().slider_width = 140.0;
     // The rail is drawn in the fill of a resting control, which a card hides.
     ui.visuals_mut().widgets.inactive.bg_fill = t.text_dim.gamma_multiply(0.45);
@@ -884,8 +912,9 @@ fn slider(
         .step_by(step)
         .show_value(false)
         .trailing_fill(true);
-    ui.add(slider)
-        .widget_info(|| WidgetInfo::slider(true, v, name));
+    let r = ui.add(slider);
+    r.widget_info(|| WidgetInfo::slider(true, v, name));
+    r
 }
 
 /// A dot per accent, in its real colour.
@@ -1060,27 +1089,36 @@ fn section_body(
                 });
                 page.row(ui, "accent", |ui| accents(ui, &mut s.accent, s.tint, t));
                 page.row(ui, "ui_scale", |ui| {
-                    let percent = egui::DragValue::new(&mut s.ui_scale)
-                        .speed(0.01)
-                        .custom_formatter(|v, _| format!("{:.0} %", v * 100.0))
-                        .custom_parser(|v| {
-                            let v: f64 = v.trim().trim_end_matches('%').trim().parse().ok()?;
-                            Some(v / 100.0)
-                        });
-                    number(ui, percent, 0.8..=1.5, "Interface size");
-                    slider(ui, &mut s.ui_scale, 0.8..=1.5, 0.05, "Interface size", t);
+                    let name = "Interface size";
+                    let percent = |ui: &mut egui::Ui, v: &mut f32| {
+                        let edit = egui::DragValue::new(v)
+                            .speed(0.01)
+                            .custom_formatter(|v, _| format!("{:.0} %", v * 100.0))
+                            .custom_parser(|v| {
+                                let v: f64 = v.trim().trim_end_matches('%').trim().parse().ok()?;
+                                Some(v / 100.0)
+                            });
+                        number(ui, edit, 0.8..=1.5, name)
+                    };
+                    size(ui, name, &mut s.ui_scale, percent, |ui, v| {
+                        slider(ui, v, 0.8..=1.5, 0.05, name, t)
+                    });
                 });
                 page.toggle(ui, "reduce_motion", &mut s.reduce_motion);
             });
             page.group(ui, "Terminals", |page, ui| {
                 page.row(ui, "font_size", |ui| {
-                    let px = egui::DragValue::new(&mut s.font_size)
-                        .speed(0.1)
-                        .max_decimals(0)
-                        .suffix(" px");
-                    number(ui, px, FONT_MIN..=FONT_MAX, "Terminal font size");
-                    let range = FONT_MIN..=FONT_MAX;
-                    slider(ui, &mut s.font_size, range, 1.0, "Terminal font size", t);
+                    let name = "Terminal font size";
+                    let px = |ui: &mut egui::Ui, v: &mut f32| {
+                        let edit = egui::DragValue::new(v)
+                            .speed(0.1)
+                            .max_decimals(0)
+                            .suffix(" px");
+                        number(ui, edit, FONT_MIN..=FONT_MAX, name)
+                    };
+                    size(ui, name, &mut s.font_size, px, |ui, v| {
+                        slider(ui, v, FONT_MIN..=FONT_MAX, 1.0, name, t)
+                    });
                 });
                 page.toggle(ui, "dim_inactive", &mut s.dim_inactive);
                 let (value, when) = if t.dark {
